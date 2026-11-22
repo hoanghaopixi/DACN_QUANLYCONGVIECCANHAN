@@ -7,6 +7,7 @@
 --   - Tên thuộc tính: Viết hoa các âm (PascalCase), không dùng dấu gạch dưới _
 -- ==============================================================================
 
+DROP TABLE IF EXISTS khunggiotiet CASCADE;
 DROP TABLE IF EXISTS nhatkythoiquen CASCADE;
 DROP TABLE IF EXISTS xacthucotp CASCADE;
 DROP TABLE IF EXISTS thongbao CASCADE;
@@ -274,6 +275,22 @@ CREATE TABLE xacthucotp (
     "NgayTao" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 18. Bảng KHUNGGIO (Cấu hình khung giờ cố định cá nhân kèm ghi chú để AI nhận diện lịch)
+CREATE TABLE khunggio (
+    "id" BIGSERIAL PRIMARY KEY,
+    "NguoiDungId" BIGINT NOT NULL REFERENCES nguoidung("id") ON DELETE CASCADE,
+    "TenKhungGio" VARCHAR(100) NOT NULL,           -- Tiết 1, Tiết 2, Ca sáng...
+    "SoThuTu" INT NOT NULL,                        -- 1, 2, 3...
+    "GioBatDau" TIME NOT NULL,                     -- 07:30:00
+    "GioKetThuc" TIME NOT NULL,                    -- 08:20:00
+    "GhiChu" VARCHAR(255),                         -- vd: Đi học - tiết 2 (AI đọc cột này để xác định khung giờ cho lịch)
+    "LoaiKhungGio" VARCHAR(50) DEFAULT 'HOC_TAP',  -- HOC_TAP, CONG_VIEC, SINH_HOAT
+    "KichHoat" BOOLEAN DEFAULT TRUE,
+    "NgayTao" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    "NgayCapNhat" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_khunggio_nguoidung_sothutu UNIQUE ("NguoiDungId", "SoThuTu")
+);
+
 -- ==============================================================================
 -- INDEXES TỐI ƯU HÓA HIỆU NĂNG TRUY VẤN
 -- ==============================================================================
@@ -287,6 +304,7 @@ CREATE INDEX idx_thongbao_nguoidung_dadoc ON thongbao("NguoiDungId", "DaDoc");
 CREATE INDEX idx_nhatkythoiquen_nguoidung ON nhatkythoiquen("NguoiDungId");
 CREATE INDEX idx_nhatkythoiquen_congviec ON nhatkythoiquen("CongViecId");
 CREATE INDEX idx_xacthucotp_email_loai ON xacthucotp("Email", "LoaiOtp");
+CREATE INDEX idx_khunggio_nguoidung ON khunggio("NguoiDungId", "SoThuTu");
 
 -- ==============================================================================
 -- DỮ LIỆU MẪU BAN ĐẦU (SEED DATA)

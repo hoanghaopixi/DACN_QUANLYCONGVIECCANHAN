@@ -156,9 +156,7 @@ public class AuthDto {
     @NoArgsConstructor
     @AllArgsConstructor
     public static class GoogleLoginRequest {
-        private String idToken;
-        private String email;
-        private String fullName;
-        private String avatarUrl;
+        @NotBlank(message = "Thiếu thông tin xác thực Google")
+        private String accessToken;
     }
 }

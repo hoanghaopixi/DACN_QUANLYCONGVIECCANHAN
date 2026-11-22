@@ -89,12 +89,12 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
     setErrorMessage(null);
     setIsSendingRegisterOtp(true);
     try {
-      await authService.sendRegisterOtp({
+      const res = await authService.sendRegisterOtp({
         fullName: fullName.trim(),
         email: email.trim(),
       });
       setResendCountdown(60);
-      setSuccessMessage('✓ Đã gửi lại mã OTP mới đến ' + email.trim() + '. Vui lòng kiểm tra hộp thư!');
+      setSuccessMessage(res.message || '✓ Đã gửi lại mã OTP mới đến ' + email.trim() + '. Vui lòng kiểm tra hộp thư!');
     } catch (err: any) {
       const msg = formatAuthErrorMessage(err);
       setErrorMessage(msg);

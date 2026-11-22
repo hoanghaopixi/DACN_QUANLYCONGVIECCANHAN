@@ -18,6 +18,9 @@ public class EmailService {
     @Value("${spring.mail.username:}")
     private String fromEmail;
 
+    @Value("${spring.mail.password:}")
+    private String mailPassword;
+
     public boolean sendOtpEmail(String toEmail, String otpCode) {
         return sendOtpEmail(toEmail, otpCode, null);
     }
@@ -28,11 +31,11 @@ public class EmailService {
      */
     public boolean sendOtpEmail(String toEmail, String otpCode, String recipientName) {
         JavaMailSender mailSender = mailSenderProvider.getIfAvailable();
-        if (mailSender == null || fromEmail == null || fromEmail.isBlank()) {
-            log.warn("=== [SMARTTASK EMAIL SERVICE - LOCAL MOCK] ===");
-            log.warn("Chưa cấu hình tài khoản SMTP (spring.mail.username).");
+        if (mailSender == null || fromEmail == null || fromEmail.isBlank() || mailPassword == null || mailPassword.isBlank()) {
+            log.warn("=== [SMARTTASK EMAIL SERVICE - LOCAL MOCK (FORGOT_PASSWORD)] ===");
+            log.warn("Chưa cấu hình tài khoản hoặc mật khẩu ứng dụng SMTP (spring.mail.password).");
             log.warn("Mã OTP gửi đến [{}]: >>> {} <<< (Hiệu lực: 5 phút)", toEmail, otpCode);
-            log.warn("==============================================");
+            log.warn("===============================================================");
             return false;
         }
 
@@ -52,9 +55,9 @@ public class EmailService {
             return true;
         } catch (Exception e) {
             log.warn("Gửi email qua SMTP thất bại: {}. Kích hoạt chế độ ghi nhận OTP cục bộ.", e.getMessage());
-            log.warn("=== [SMARTTASK EMAIL SERVICE - LOCAL FALLBACK] ===");
+            log.warn("=== [SMARTTASK EMAIL SERVICE - LOCAL FALLBACK (FORGOT_PASSWORD)] ===");
             log.warn("Mã OTP gửi đến [{}]: >>> {} <<< (Hiệu lực: 5 phút)", toEmail, otpCode);
-            log.warn("==================================================");
+            log.warn("====================================================================");
             return false;
         }
     }
@@ -64,9 +67,9 @@ public class EmailService {
      */
     public boolean sendRegisterOtpEmail(String toEmail, String otpCode, String recipientName) {
         JavaMailSender mailSender = mailSenderProvider.getIfAvailable();
-        if (mailSender == null || fromEmail == null || fromEmail.isBlank()) {
+        if (mailSender == null || fromEmail == null || fromEmail.isBlank() || mailPassword == null || mailPassword.isBlank()) {
             log.warn("=== [SMARTTASK EMAIL SERVICE - LOCAL MOCK (REGISTER)] ===");
-            log.warn("Chưa cấu hình tài khoản SMTP (spring.mail.username).");
+            log.warn("Chưa cấu hình tài khoản hoặc mật khẩu ứng dụng SMTP (spring.mail.password).");
             log.warn("Mã OTP Đăng ký gửi đến [{}]: >>> {} <<< (Hiệu lực: 5 phút)", toEmail, otpCode);
             log.warn("=========================================================");
             return false;

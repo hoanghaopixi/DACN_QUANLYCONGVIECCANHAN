@@ -31,7 +31,7 @@ Cơ sở dữ liệu được định nghĩa chuẩn hóa 3NF tại [CSDL_CHI_TI
 
 ### 2.1. Quy ước đặt tên bất biến (Naming Conventions):
 - **Tên bảng**: 100% chữ thường (lowercase), **tuyệt đối không dùng dấu gạch dưới `_`**.  
-  *Danh sách bảng chuẩn: `nguoidung`, `congviec`, `khoithoigian`, `danhmuc`, `khonggianlamviec`, `the`, `congvieccon`, `caidatnguoidung`, `thongbao`, `nhatkynangsuat`, `nhatkythoiquen`, `phientaptrung`, `nhacnho`, `nhatkyai`, `vaitro`, `vaitronguoidung`.*
+  *Danh sách bảng chuẩn: `nguoidung`, `congviec`, `khoithoigian`, `danhmuc`, `khonggianlamviec`, `the`, `congvieccon`, `caidatnguoidung`, `thongbao`, `nhatkynangsuat`, `nhatkythoiquen`, `phientaptrung`, `nhacnho`, `nhatkyai`, `vaitro`, `vaitronguoidung`, `khunggio`.*
 - **Tên thuộc tính (cột)**: Viết hoa từng từ (PascalCase), **tuyệt đối không dùng dấu gạch dưới `_`**.  
   *Ví dụ: `HoVaTen`, `NgayTao`, `HanChot`, `TieuDe`, `MaMau`, `TrangThai`, `MucDoUuTien`, `GocPhanTu`, `KhoaRiengTu`, `ThoiLuongUocTinh`, `LapLai`...*
 - **Cấu hình JPA**: Bắt buộc sử dụng `PhysicalNamingStrategyStandardImpl` trong `application.properties` để Hibernate giữ nguyên tên cột PascalCase khi sinh câu truy vấn:
@@ -83,6 +83,8 @@ Cơ sở dữ liệu được định nghĩa chuẩn hóa 3NF tại [CSDL_CHI_TI
     - Lưu trữ lịch sử tải lên hình nền / video cá nhân hóa của người dùng.
 14. **`XacThucOtp` (Bảng `xacthucotp`, file `XacThucOtp.java`)**:
     - Quản lý mã xác thực OTP 6 số gửi qua Gmail, hết hạn 5 phút, đếm số lần thử (tối đa 5 lần) phục vụ đặt lại mật khẩu an toàn.
+15. **`KhungGio` (Bảng `khunggio`, file `KhungGio.java`)**:
+    - Quản lý danh sách khung giờ cố định cá nhân của người dùng (`TenKhungGio`, `SoThuTu`, `GioBatDau`, `GioKetThuc`, `GhiChu`, `LoaiKhungGio`, `KichHoat`). Cột `GhiChu` (ví dụ: *"Đi học - tiết 2"*) giúp Gemini AI tự động quy đổi thời khóa biểu và lịch trình sang giờ bắt đầu/kết thúc chính xác, lưu đồng bộ vĩnh viễn trên đám mây.
 
 ---
 
@@ -118,7 +120,7 @@ app.jwt.expiration-ms=86400000
 
 # Google Gemini API
 gemini.api.key=${GEMINI_API_KEY:}
-gemini.api.model=${GEMINI_API_MODEL:gemini-1.5-flash}
+gemini.api.model=${GEMINI_API_MODEL:gemini-3.5-flash-lite}
 gemini.api.url=https://generativelanguage.googleapis.com/v1beta/models
 
 # CORS Origins
@@ -221,10 +223,15 @@ app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://loc
 | | `POST /api/timeblocks` | Tạo khối thời gian mới |
 | | `PUT /api/timeblocks/{id}` | Cập nhật giờ/ngày/kéo thả khối thời gian |
 | | `DELETE /api/timeblocks/{id}` | Xóa khối thời gian |
+| | `GET /api/schedule/time-slots` | Lấy danh sách khung giờ cố định (`khunggio`) của user |
+| | `PUT /api/schedule/time-slots` | Lưu/cập nhật toàn bộ khung giờ cố định kèm ghi chú cho AI |
+| | `POST /api/schedule/time-slots/reset-default` | Khôi phục danh sách khung giờ chuẩn mặc định |
 | **AI** | `POST /api/ai/auto-schedule` | Tự động phân bổ lịch trình thông minh bằng Gemini AI |
 | | `POST /api/ai/parse-task` | Bóc tách ngôn ngữ tự nhiên thành thuộc tính công việc |
 | | `POST /api/ai/tasks/{taskId}/breakdown` | Phân rã task có sẵn thành các bước con |
 | | `POST /api/ai/breakdown` | Phân rã công việc trực tiếp từ prompt |
+| | `POST /api/ai/import-schedule/preview` | Trích xuất thời khóa biểu từ ảnh/file sang danh sách sự kiện |
+| | `POST /api/ai/import-schedule/apply` | Áp dụng thời khóa biểu sau khi tinh chỉnh vào lịch trình |
 | **Workspaces**| `GET /api/workspaces` | Lấy danh sách không gian làm việc của user |
 | | `POST /api/workspaces` | Tạo không gian làm việc mới |
 | | `PUT /api/workspaces/{id}` | Cập nhật tên/icon workspace |

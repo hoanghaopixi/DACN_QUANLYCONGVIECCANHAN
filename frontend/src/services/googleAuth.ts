@@ -2,28 +2,6 @@ import { authService, AuthResponse } from './authService';
 
 export const GOOGLE_CLIENT_ID = '465213819257-jqupte1qp12afa0bpngr44dsv49utdll.apps.googleusercontent.com';
 
-export interface GoogleUserProfile {
-  sub: string;
-  name: string;
-  given_name?: string;
-  family_name?: string;
-  picture?: string;
-  email: string;
-  email_verified?: boolean;
-}
-
-export async function fetchGoogleUserInfo(accessToken: string): Promise<GoogleUserProfile> {
-  const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
-  if (!res.ok) {
-    throw new Error('Không thể lấy thông tin tài khoản từ Google.');
-  }
-  return res.json();
-}
-
 /**
  * Mở cửa sổ trình duyệt (browser popup) của Google để người dùng chọn tài khoản và đăng nhập.
  * Tuyệt đối không dùng prompt hay hộp thoại hệ thống.
@@ -77,13 +55,7 @@ export function openGoogleLoginPopup(): Promise<AuthResponse> {
             }
             if (tokenResponse?.access_token) {
               try {
-                const userInfo = await fetchGoogleUserInfo(tokenResponse.access_token);
-                const authResult = await authService.loginWithGoogle({
-                  idToken: userInfo.sub || tokenResponse.access_token,
-                  email: userInfo.email,
-                  fullName: userInfo.name || userInfo.email.split('@')[0],
-                  avatarUrl: userInfo.picture,
-                });
+                const authResult = await authService.loginWithGoogle({ accessToken: tokenResponse.access_token });
                 isSettled = true;
                 resolve(authResult);
               } catch (err) {
@@ -150,13 +122,7 @@ export function openGoogleLoginPopup(): Promise<AuthResponse> {
             popup.close();
 
             if (accessToken) {
-              const userInfo = await fetchGoogleUserInfo(accessToken);
-              const authResult = await authService.loginWithGoogle({
-                idToken: userInfo.sub || accessToken,
-                email: userInfo.email,
-                fullName: userInfo.name || userInfo.email.split('@')[0],
-                avatarUrl: userInfo.picture,
-              });
+              const authResult = await authService.loginWithGoogle({ accessToken });
               resolve(authResult);
             } else {
               reject(new Error('Không tìm thấy token trong phản hồi từ Google.'));

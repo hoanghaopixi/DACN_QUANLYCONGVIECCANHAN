@@ -15,6 +15,12 @@ public interface TimeBlockRepository extends JpaRepository<KhoiThoiGian, Long> {
     List<KhoiThoiGian> findByUserIdAndStartTimeBeforeAndEndTimeAfter(
             Long userId, OffsetDateTime dayEnd, OffsetDateTime dayStart);
 
+    @Query("select b from KhoiThoiGian b where b.userId = :userId and b.startTime < :end and b.endTime > :start " +
+            "and (b.status is null or upper(b.status) not in ('CANCELLED', 'CANCELED', 'DELETED'))")
+    List<KhoiThoiGian> findActiveOverlaps(@Param("userId") Long userId,
+                                          @Param("start") OffsetDateTime start,
+                                          @Param("end") OffsetDateTime end);
+
     @Query("select distinct b.taskId from KhoiThoiGian b where b.userId = :userId and b.taskId is not null " +
             "and (b.status is null or upper(b.status) not in ('CANCELLED', 'CANCELED', 'DELETED'))")
     List<Long> findScheduledTaskIdsByUserId(@Param("userId") Long userId);

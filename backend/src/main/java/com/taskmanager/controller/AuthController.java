@@ -32,7 +32,7 @@ public class AuthController {
     }
 
     @PostMapping("/google")
-    public ResponseEntity<AuthDto.AuthResponse> loginWithGoogle(@RequestBody AuthDto.GoogleLoginRequest request) {
+    public ResponseEntity<AuthDto.AuthResponse> loginWithGoogle(@RequestBody @Valid AuthDto.GoogleLoginRequest request) {
         return ResponseEntity.ok(authService.loginWithGoogle(request));
     }
 

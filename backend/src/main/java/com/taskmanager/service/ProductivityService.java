@@ -131,52 +131,41 @@ public class ProductivityService {
                 .map(t -> mapToTaskItemDto(t, categoryMap))
                 .toList();
 
-        // 7. AI Coach feedback generation
+        // Productivity reports are the one permitted automatic AI call: opening a report is an explicit feature action.
         String aiFeedback = generateFallbackFeedback(score, completedCount, totalTasksToday, totalFocusMinutes);
         String aiStrengths = generateFallbackStrengths(onTimeRate.doubleValue(), completedCount, totalFocusMinutes);
         String aiTips = generateFallbackTips(overdueCount, totalFocusMinutes, totalTasksToday);
+        boolean aiFeedbackGenerated = false;
 
         if (geminiApiClient.isConfigured()) {
             try {
                 String completedTitles = completedTodayList.stream()
                         .map(CongViec::getTitle)
+                        .filter(Objects::nonNull)
                         .limit(3)
                         .collect(Collectors.joining(", "));
-
                 String prompt = String.format(
-                        "Dữ liệu năng suất ngày %s: Hoàn thành: %d việc (%s). Tổng kế hoạch: %d việc. Thời gian làm việc tập trung: %d phút (%d phiên). Việc trễ hạn: %d. Tỷ lệ đúng hạn: %s%%. Điểm năng suất: %d/100. Chuỗi ngày liên tục: %d.",
-                        reportDate, completedCount, completedTitles.isBlank() ? "không có" : completedTitles, totalTasksToday, totalFocusMinutes, totalFocusSessions, overdueCount, onTimeRate, score, streak);
+                        "Số liệu năng suất ngày %s: hoàn thành %d/%d công việc (%s); tập trung %d phút qua %d phiên; trễ hạn %d; đúng hạn %s%%; điểm %d/100; chuỗi %d ngày.",
+                        reportDate, completedCount, totalTasksToday,
+                        completedTitles.isBlank() ? "không có" : completedTitles,
+                        totalFocusMinutes, totalFocusSessions, overdueCount, onTimeRate, score, streak);
+                String systemInstruction = "Bạn là huấn luyện viên năng suất cá nhân của SmartTask. "
+                        + "Dựa trên số liệu, trả về duy nhất JSON hợp lệ gồm các chuỗi feedback, strengths, tips. "
+                        + "Mỗi nội dung ngắn gọn, khích lệ và không bịa thêm dữ liệu.";
 
-                String systemInstruction = "Vai trò: Bạn là AI Huấn luyện viên Năng suất Cá nhân (Productivity Coach) của SmartTask AI.\n"
-                        + "Nhiệm vụ: Dựa vào số liệu thực tế, hãy đưa ra đánh giá khích lệ, phân tích điểm mạnh và lời khuyên thiết thực cho ngày mai.\n"
-                        + "Trả về đúng định dạng JSON:\n"
-                        + "{\n"
-                        + "  \"feedback\": \"Đánh giá tổng quan 1-2 câu ngắn gọn, truyền cảm hứng và bám sát số liệu\",\n"
-                        + "  \"strengths\": \"1 điểm mạnh nổi bật nhất của người dùng hôm nay\",\n"
-                        + "  \"tips\": \"1-2 lời khuyên hành động cụ thể cho ngày mai\"\n"
-                        + "}";
-
-                Optional<String> jsonOpt = geminiApiClient.generateJsonResponse(systemInstruction, prompt);
-                if (jsonOpt.isPresent()) {
-                    String clean = jsonOpt.get().trim();
-                    if (clean.startsWith("```json")) clean = clean.substring(7);
-                    if (clean.startsWith("```")) clean = clean.substring(3);
-                    if (clean.endsWith("```")) clean = clean.substring(0, clean.length() - 3);
-                    clean = clean.trim();
-
-                    JsonNode node = objectMapper.readTree(clean);
-                    if (node.has("feedback") && !node.path("feedback").asString().isBlank()) {
-                        aiFeedback = node.path("feedback").asString();
-                    }
-                    if (node.has("strengths") && !node.path("strengths").asString().isBlank()) {
-                        aiStrengths = node.path("strengths").asString();
-                    }
-                    if (node.has("tips") && !node.path("tips").asString().isBlank()) {
-                        aiTips = node.path("tips").asString();
+                Optional<String> generated = geminiApiClient.generateJsonResponse(systemInstruction, prompt);
+                if (generated.isPresent()) {
+                    JsonNode node = objectMapper.readTree(stripJsonCodeFence(generated.get()));
+                    String feedback = readAiText(node, "feedback", "", 600);
+                    if (!feedback.isBlank()) {
+                        aiFeedback = feedback;
+                        aiStrengths = readAiText(node, "strengths", aiStrengths, 300);
+                        aiTips = readAiText(node, "tips", aiTips, 500);
+                        aiFeedbackGenerated = true;
                     }
                 }
             } catch (Exception e) {
-                log.warn("Lỗi khi sinh nhận xét AI Coach qua Gemini ({}).", e.getClass().getSimpleName());
+                log.warn("Không thể tạo nhận xét AI Coach ({}).", e.getClass().getSimpleName());
             }
         }
 
@@ -213,6 +202,7 @@ public class ProductivityService {
                 .onTimeRate(onTimeRate)
                 .overdueTaskCount(overdueCount)
                 .productivityScore(score)
+                .aiFeedbackGenerated(aiFeedbackGenerated)
                 .currentStreakDays(streak)
                 .completedTaskItems(completedItems)
                 .pendingTaskItems(pendingItems)
@@ -222,6 +212,20 @@ public class ProductivityService {
                 .pastWeekTrends(trends)
                 .categoryDistribution(catDist)
                 .build();
+    }
+
+    private String stripJsonCodeFence(String text) {
+        String clean = text == null ? "" : text.trim();
+        if (clean.startsWith("```json")) clean = clean.substring(7);
+        else if (clean.startsWith("```")) clean = clean.substring(3);
+        if (clean.endsWith("```")) clean = clean.substring(0, clean.length() - 3);
+        return clean.trim();
+    }
+
+    private String readAiText(JsonNode node, String field, String fallback, int maxLength) {
+        String value = node.path(field).asString("").trim();
+        if (value.isBlank()) return fallback;
+        return value.length() <= maxLength ? value : value.substring(0, maxLength).trim();
     }
 
     private boolean isCompletedOnDate(CongViec t, LocalDate date) {

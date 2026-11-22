@@ -60,10 +60,7 @@ export interface ResetPasswordPayload {
 }
 
 export interface GoogleLoginPayload {
-  idToken?: string;
-  email: string;
-  fullName?: string;
-  avatarUrl?: string;
+  accessToken: string;
 }
 
 export interface OtpResponse {

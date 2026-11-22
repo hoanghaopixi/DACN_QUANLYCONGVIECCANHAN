@@ -309,10 +309,30 @@ Quản lý vòng đời mã xác thực một lần (OTP 6 số), thời gian hi
 | `Email` | `VARCHAR(120)` | NOT NULL | | Địa chỉ Gmail tiếp nhận mã xác thực. |
 | `MaOtp` | `VARCHAR(10)` | NOT NULL | | Mã OTP 6 chữ số ngẫu nhiên an toàn. |
 | `LoaiOtp` | `VARCHAR(30)` | NOT NULL | `'FORGOT_PASSWORD'` | Loại nghiệp vụ: `'FORGOT_PASSWORD'`, `'VERIFY_EMAIL'`. |
-| `ThoiGianHetHan` | `TIMESTAMPTZ` | NOT NULL | | Hạn sử dụng mã (mặc định 5 phút kể từ lúc gửi). |
+| `HetHanLuc` | `TIMESTAMPTZ` | NOT NULL | | Hạn sử dụng mã (mặc định 5 phút kể từ lúc gửi). |
 | `DaSuDung` | `BOOLEAN` | NOT NULL | `FALSE` | Đánh dấu đã sử dụng để chống dùng lại mã cũ. |
 | `SoLanThu` | `INT` | NOT NULL | `0` | Đếm số lần nhập sai. Tự động khóa mã sau 5 lần thử. |
 | `NgayTao` | `TIMESTAMPTZ` | NOT NULL | `CURRENT_TIMESTAMP` | Thời điểm phát sinh mã OTP. |
+
+---
+
+### 2.16. Bảng `khunggio` (Cấu hình khung giờ cố định cá nhân kèm ghi chú để AI nhận diện lịch)
+Lưu trữ khung giờ cố định (KhungGio) theo từng tiết học, ca học hoặc khung giờ sinh hoạt của người dùng. Cột `GhiChu` (ví dụ: *"7h30 | 8h20 | Đi học - tiết 2"*) giúp AI đọc và tự động xác định giờ nào tương ứng với khung giờ cho lịch/môn học gì khi trích xuất thời khóa biểu mà không bị mất cấu hình khi đăng nhập trên các thiết bị khác nhau.
+
+| Tên trường | Kiểu dữ liệu | Ràng buộc | Giá trị mặc định | Giải thích ý nghĩa & Nghiệp vụ |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `BIGSERIAL` | PRIMARY KEY | Tự tăng | Khóa chính định danh duy nhất khung giờ. |
+| `NguoiDungId` | `BIGINT` | NOT NULL, FK | | Khóa ngoại liên kết tới bảng `nguoidung("id")` (xóa theo tầng CASCADE). |
+| `TenKhungGio` | `VARCHAR(100)` | NOT NULL | | Tên khung giờ hiển thị (ví dụ: *"Tiết 1"*, *"Tiết 2"*, *"Học sáng"*, *"Tập gym"*). |
+| `SoThuTu` | `INT` | NOT NULL | | Số thứ tự khung giờ (1, 2, 3...) phục vụ sắp xếp thời gian biểu. |
+| `GioBatDau` | `TIME` | NOT NULL | | Giờ bắt đầu khung giờ (ví dụ: `07:30:00`, `12:30:00`). |
+| `GioKetThuc` | `TIME` | NOT NULL | | Giờ kết thúc khung giờ (ví dụ: `08:20:00`, `16:35:00`). |
+| `GhiChu` | `VARCHAR(255)` | NULL | NULL | Ghi chú để AI xác định giờ nào sẽ là khung giờ cho lịch gì (ví dụ: *"Đi học - tiết 2"*, *"Học chính khóa"*). |
+| `LoaiKhungGio` | `VARCHAR(50)` | NULL | `'HOC_TAP'` | Phân loại khung giờ: `'HOC_TAP'`, `'CONG_VIEC'`, `'SINH_HOAT'`. |
+| `KichHoat` | `BOOLEAN` | NOT NULL | `TRUE` | Trạng thái kích hoạt khung giờ này trong bảng tra cứu AI. |
+| `NgayTao` | `TIMESTAMPTZ` | NOT NULL | `CURRENT_TIMESTAMP` | Thời điểm tạo cấu hình khung giờ. |
+| `NgayCapNhat` | `TIMESTAMPTZ` | NOT NULL | `CURRENT_TIMESTAMP` | Thời điểm cập nhật khung giờ lần gần nhất. |
+| **Ràng buộc duy nhất** | `UNIQUE ("NguoiDungId", "SoThuTu")` | | | Đảm bảo mỗi người dùng không bị trùng số thứ tự khung giờ. |
 
 ---
 

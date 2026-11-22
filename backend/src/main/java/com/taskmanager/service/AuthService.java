@@ -9,9 +9,8 @@ import com.taskmanager.repository.MediaHistoryRepository;
 import com.taskmanager.repository.RoleRepository;
 import com.taskmanager.repository.UserRepository;
 import com.taskmanager.security.JwtTokenService;
+import com.taskmanager.security.GoogleIdentityVerifier;
 import com.taskmanager.util.UploadedMediaValidator;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.authentication.BadCredentialsException;
@@ -26,7 +25,6 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class AuthService {
 
-    private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
 
     private final UserRepository userRepository;
@@ -36,6 +34,7 @@ public class AuthService {
     private final JwtTokenService jwtTokenService;
     private final com.taskmanager.repository.XacThucOtpRepository xacthucOtpRepository;
     private final EmailService emailService;
+    private final GoogleIdentityVerifier googleIdentityVerifier;
 
     public AuthDto.AuthResponse login(AuthDto.LoginRequest request) {
         if (request == null) {
@@ -124,32 +123,38 @@ public class AuthService {
             throw new IllegalArgumentException("Địa chỉ email này đã được sử dụng. Vui lòng đăng nhập hoặc dùng email khác.");
         }
 
-        // Nếu người dùng cung cấp mã OTP (xác thực OTP đăng ký)
-        if (request.getOtp() != null && !request.getOtp().trim().isEmpty()) {
-            String inputOtp = request.getOtp().trim();
-            com.taskmanager.entity.XacThucOtp otp = xacthucOtpRepository
-                    .findTopByEmailAndOtpTypeAndIsUsedFalseOrderByCreatedAtDesc(trimmedEmail.toLowerCase(), "REGISTER")
-                    .orElseThrow(() -> new IllegalArgumentException("Mã OTP không hợp lệ hoặc đã hết hạn. Vui lòng yêu cầu gửi lại mã."));
-
-            if (otp.getExpiresAt().isBefore(java.time.OffsetDateTime.now())) {
-                throw new IllegalArgumentException("Mã OTP đã hết hạn (chỉ có hiệu lực trong 5 phút). Vui lòng yêu cầu mã mới.");
-            }
-
-            if (otp.getAttempts() != null && otp.getAttempts() >= 5) {
-                throw new IllegalArgumentException("Mã OTP đã bị khóa do nhập sai quá 5 lần. Vui lòng gửi yêu cầu lấy mã mới.");
-            }
-
-            if (!otp.getOtpCode().equals(inputOtp)) {
-                otp.setAttempts((otp.getAttempts() == null ? 0 : otp.getAttempts()) + 1);
-                xacthucOtpRepository.save(otp);
-                int remain = Math.max(0, 5 - otp.getAttempts());
-                throw new BadCredentialsException("Mã OTP không chính xác. Bạn còn " + remain + " lần thử.");
-            }
-
-            // Đánh dấu OTP đã sử dụng
-            otp.setIsUsed(true);
-            xacthucOtpRepository.save(otp);
+        // Bắt buộc xác thực mã OTP khi đăng ký tài khoản
+        String rawOtp = request.getOtp();
+        if (rawOtp == null || rawOtp.trim().isEmpty()) {
+            throw new IllegalArgumentException("Vui lòng nhập mã xác thực OTP gồm 6 chữ số đã được gửi qua email.");
         }
+        String inputOtp = rawOtp.trim();
+        if (!inputOtp.matches("\\d{6}")) {
+            throw new IllegalArgumentException("Mã OTP phải có đúng 6 chữ số.");
+        }
+
+        com.taskmanager.entity.XacThucOtp otp = xacthucOtpRepository
+                .findTopByEmailAndOtpTypeAndIsUsedFalseOrderByCreatedAtDesc(trimmedEmail.toLowerCase(), "REGISTER")
+                .orElseThrow(() -> new IllegalArgumentException("Mã OTP không hợp lệ hoặc đã hết hạn. Vui lòng yêu cầu gửi lại mã."));
+
+        if (otp.getExpiresAt().isBefore(java.time.OffsetDateTime.now())) {
+            throw new IllegalArgumentException("Mã OTP đã hết hạn (chỉ có hiệu lực trong 5 phút). Vui lòng yêu cầu mã mới.");
+        }
+
+        if (otp.getAttempts() != null && otp.getAttempts() >= 5) {
+            throw new IllegalArgumentException("Mã OTP đã bị khóa do nhập sai quá 5 lần. Vui lòng gửi yêu cầu lấy mã mới.");
+        }
+
+        if (!otp.getOtpCode().equals(inputOtp)) {
+            otp.setAttempts((otp.getAttempts() == null ? 0 : otp.getAttempts()) + 1);
+            xacthucOtpRepository.save(otp);
+            int remain = Math.max(0, 5 - otp.getAttempts());
+            throw new BadCredentialsException("Mã OTP không chính xác. Bạn còn " + remain + " lần thử.");
+        }
+
+        // Đánh dấu OTP đã sử dụng
+        otp.setIsUsed(true);
+        xacthucOtpRepository.save(otp);
 
         VaiTro userRole = roleRepository.findByName("ROLE_USER")
                 .orElseGet(() -> roleRepository.save(VaiTro.builder().name("ROLE_USER").description("User").build()));
@@ -413,16 +418,14 @@ public class AuthService {
                 .build();
         xacthucOtpRepository.save(otp);
 
-        log.info("🔐 [SMARTTASK REGISTER OTP] Email: {} | Họ tên: {} | Mã OTP: >>> {} <<< (Hiệu lực: 5 phút)", trimmedEmail, rawFullName.trim(), otpCode);
-
         // Gửi email qua EmailService
         emailService.sendRegisterOtpEmail(trimmedEmail, otpCode, rawFullName.trim());
 
         java.util.Map<String, Object> result = new java.util.HashMap<>();
         result.put("success", true);
-        result.put("message", "Mã xác thực OTP đã được gửi đến email của bạn. Vui lòng kiểm tra hộp thư đến (hoặc hòm thư rác).");
         result.put("email", trimmedEmail);
         result.put("expiresInSeconds", 300);
+        result.put("message", "Mã xác thực OTP đã được gửi đến email " + trimmedEmail + ". Vui lòng kiểm tra hộp thư đến (hoặc hòm thư rác).");
         return result;
     }
 
@@ -460,8 +463,6 @@ public class AuthService {
                     .build();
             xacthucOtpRepository.save(otp);
 
-            log.info("🔐 [SMARTTASK FORGOT PASSWORD OTP] Email: {} | Mã OTP: >>> {} <<< (Hiệu lực: 5 phút)", trimmedEmail, otpCode);
-
             String recipientName = userRepository.findByEmailIgnoreCase(trimmedEmail)
                     .or(() -> userRepository.findByEmail(trimmedEmail))
                     .map(NguoiDung::getFullName)
@@ -473,9 +474,9 @@ public class AuthService {
 
         java.util.Map<String, Object> result = new java.util.HashMap<>();
         result.put("success", true);
-        result.put("message", "Mã xác nhận OTP đã được gửi đến email của bạn. Vui lòng kiểm tra hộp thư đến (hoặc hòm thư rác).");
         result.put("email", trimmedEmail);
         result.put("expiresInSeconds", 300);
+        result.put("message", "Mã xác nhận OTP đã được gửi đến email của bạn. Vui lòng kiểm tra hộp thư đến (hoặc hòm thư rác).");
         return result;
     }
 
@@ -529,8 +530,15 @@ public class AuthService {
             throw new IllegalArgumentException("Mã OTP đã hết hạn. Vui lòng yêu cầu mã mới.");
         }
 
-        if (!otp.getOtpCode().equals(inputOtp)) {
-            throw new BadCredentialsException("Mã OTP không chính xác. Vui lòng kiểm tra lại.");
+        if (otp.getAttempts() != null && otp.getAttempts() >= 5) {
+            throw new IllegalArgumentException("Mã OTP đã bị khóa do nhập sai quá 5 lần. Vui lòng gửi yêu cầu lấy mã mới.");
+        }
+
+        if (!inputOtp.matches("\\d{6}") || !otp.getOtpCode().equals(inputOtp)) {
+            otp.setAttempts((otp.getAttempts() == null ? 0 : otp.getAttempts()) + 1);
+            xacthucOtpRepository.save(otp);
+            int remain = Math.max(0, 5 - otp.getAttempts());
+            throw new BadCredentialsException("Mã OTP không chính xác. Bạn còn " + remain + " lần thử.");
         }
 
         NguoiDung user = userRepository.findByEmailIgnoreCase(trimmedEmail)
@@ -549,18 +557,17 @@ public class AuthService {
     }
 
     public AuthDto.AuthResponse loginWithGoogle(AuthDto.GoogleLoginRequest request) {
-        if (request == null || request.getEmail() == null || request.getEmail().isBlank()) {
-            throw new IllegalArgumentException("Thông tin tài khoản Google không hợp lệ");
+        if (request == null || request.getAccessToken() == null || request.getAccessToken().isBlank()) {
+            throw new BadCredentialsException("Tài khoản Google không hợp lệ.");
         }
-        String trimmedEmail = request.getEmail().trim().toLowerCase();
+        GoogleIdentityVerifier.VerifiedGoogleUser googleUser = googleIdentityVerifier.verifyAccessToken(request.getAccessToken());
+        String trimmedEmail = googleUser.email();
         if (!EMAIL_PATTERN.matcher(trimmedEmail).matches()) {
-            throw new IllegalArgumentException("Email Google không hợp lệ");
+            throw new BadCredentialsException("Tài khoản Google không hợp lệ.");
         }
-
-        String rawFullName = request.getFullName();
-        String fullName = (rawFullName != null && !rawFullName.trim().isEmpty()) ? rawFullName.trim() : "Google User";
-        String avatarUrl = request.getAvatarUrl();
-        String googleId = resolveGoogleId(request.getIdToken(), trimmedEmail);
+        String fullName = googleUser.fullName().isBlank() ? "Google User" : googleUser.fullName();
+        String avatarUrl = googleUser.avatarUrl();
+        String googleId = googleUser.subject();
 
         // Tìm người dùng theo googleId hoặc theo email
         NguoiDung user = userRepository.findByGoogleId(googleId)
@@ -568,6 +575,17 @@ public class AuthService {
                 .orElse(null);
 
         if (user != null) {
+            if (!Boolean.TRUE.equals(user.getIsActive())) {
+                throw new BadCredentialsException("Tài khoản Google không hợp lệ.");
+            }
+            if (user.getGoogleId() != null && !user.getGoogleId().isBlank()
+                    && !user.getGoogleId().equals(googleId)) {
+                throw new BadCredentialsException("Tài khoản Google không hợp lệ.");
+            }
+            if ((user.getGoogleId() == null || user.getGoogleId().isBlank())
+                    && !googleUser.authoritativeEmail()) {
+                throw new BadCredentialsException("Hãy đăng nhập bằng mật khẩu để liên kết tài khoản Google.");
+            }
             if (user.getGoogleId() == null || user.getGoogleId().isBlank()) {
                 user.setGoogleId(googleId);
             }
@@ -618,46 +636,4 @@ public class AuthService {
                 .build();
     }
 
-    private String resolveGoogleId(String idToken, String email) {
-        if (idToken != null && !idToken.isBlank()) {
-            String trimmedToken = idToken.trim();
-            // Nếu là Google ID token dạng JWT (header.payload.signature)
-            if (trimmedToken.contains(".")) {
-                try {
-                    String[] parts = trimmedToken.split("\\.");
-                    if (parts.length >= 2) {
-                        byte[] decoded = java.util.Base64.getUrlDecoder().decode(parts[1]);
-                        String payload = new String(decoded, java.nio.charset.StandardCharsets.UTF_8);
-                        JsonNode node = JSON_MAPPER.readTree(payload);
-                        if (node.hasNonNull("sub")) {
-                            String sub = node.get("sub").asString();
-                            if (sub != null && !sub.isBlank()) {
-                                return sub.length() > 100 ? sub.substring(0, 100) : sub;
-                            }
-                        }
-                    }
-                } catch (Exception e) {
-                    log.warn("Không thể giải mã sub từ Google ID token: {}", e.getMessage());
-                }
-            }
-            // Nếu token có độ dài hợp lệ (<= 100 ký tự)
-            if (trimmedToken.length() <= 100) {
-                return trimmedToken;
-            }
-            // Nếu token quá dài (e.g. Access token), băm SHA-256 để đảm bảo duy nhất và <= 100 ký tự
-            try {
-                java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
-                byte[] hash = md.digest(trimmedToken.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                StringBuilder hex = new StringBuilder("g_hash_");
-                for (byte b : hash) {
-                    hex.append(String.format("%02x", b));
-                }
-                return hex.toString();
-            } catch (Exception ignored) {
-                return ("google_" + email).substring(0, Math.min(100, ("google_" + email).length()));
-            }
-        }
-        String fallback = "google_" + email;
-        return fallback.length() > 100 ? fallback.substring(0, 100) : fallback;
-    }
 }

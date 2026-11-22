@@ -1,16 +1,18 @@
 import { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Sparkles, Mic, MicOff, ArrowUp, Calendar as CalendarIcon,
   Flag, AlertTriangle, BookOpen, ExternalLink, Loader2, CheckCircle2, Clock,
-  Edit3, PlusCircle, ShieldAlert, ShieldCheck, HelpCircle, Zap, Check, Bot,
-  PanelRightClose, PanelRightOpen
+  Edit3, PlusCircle, ShieldAlert, ShieldCheck, HelpCircle, Check, Bot,
+  PanelRightClose, PanelRightOpen, Upload, FileText, X, Plus
 } from 'lucide-react';
 import { TimeBlock } from '../types';
-import { aiService, AiParseTaskResponse } from '../services/aiService';
+import { aiService, AiParseTaskResponse, ScheduleImportPreview } from '../services/aiService';
 import { checkWorkHoursConstraint } from '../utils/workHoursConstraint';
 import { WorkspaceItem, workspaceService } from '../services/workspaceService';
 import { aiPrivacyService } from '../services/aiPrivacyService';
 import AiPrivacyModal from './AiPrivacyModal';
+import { KhungGioModal } from './KhungGioModal';
 
 interface AIAssistantPanelProps {
   onScheduleTask: (newTask: Partial<TimeBlock>) => Promise<any> | void;
@@ -18,6 +20,7 @@ interface AIAssistantPanelProps {
   currentDate?: Date;
   activeWorkspace?: WorkspaceItem | null;
   onShowToast?: (msg: string) => void;
+  onImportApplied?: () => Promise<void> | void;
   width?: number;
   onResetWidth?: () => void;
   isCollapsed?: boolean;
@@ -30,6 +33,7 @@ export default function AIAssistantPanel({
   currentDate,
   activeWorkspace,
   onShowToast,
+  onImportApplied,
   width = 300,
   onResetWidth: _onResetWidth,
   isCollapsed = false,
@@ -84,6 +88,273 @@ export default function AIAssistantPanel({
     }
   });
   const [justCompletedToast, setJustCompletedToast] = useState<string | null>(null);
+  const [scheduleFiles, setScheduleFiles] = useState<File[]>([]);
+  const [scheduleImagePreviews, setScheduleImagePreviews] = useState<Array<{ file: File; url: string }>>([]);
+  const [activeImagePreview, setActiveImagePreview] = useState<string | null>(null);
+  const [schedulePreview, setSchedulePreview] = useState<ScheduleImportPreview | null>(null);
+  const [scheduleActions, setScheduleActions] = useState<Record<string, 'IMPORT' | 'SKIP' | 'REPLACE' | 'MOVE_EXISTING'>>({});
+  const [scheduleImportLoading, setScheduleImportLoading] = useState(false);
+  const [scheduleApplyLoading, setScheduleApplyLoading] = useState(false);
+  const [scheduleImportError, setScheduleImportError] = useState<string | null>(null);
+  const scheduleFileInputRef = useRef<HTMLInputElement>(null);
+
+  const isScheduleImage = (file: File) =>
+    /^image\/(png|jpeg|webp)$/i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name);
+
+  const isMultimodalAttachment = (file: File) =>
+    isScheduleImage(file) || file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+
+  const addScheduleFiles = (incoming: File[]) => {
+    if (!incoming.length) return;
+    const combined = [...scheduleFiles, ...incoming];
+    if (combined.length > 5) {
+      setScheduleImportError('Mỗi lần có thể đính kèm tối đa 5 tệp.');
+      return;
+    }
+    if (combined.some((file) => file.size > 10 * 1024 * 1024)) {
+      setScheduleImportError('Mỗi tệp không được vượt quá 10 MB.');
+      return;
+    }
+    if (combined.reduce((sum, file) => sum + file.size, 0) > 20 * 1024 * 1024) {
+      setScheduleImportError('Tổng dung lượng tệp không được vượt quá 20 MB.');
+      return;
+    }
+    const multimodalCount = combined.filter(isMultimodalAttachment).length;
+    if (multimodalCount !== combined.length && combined.length > 1) {
+      setScheduleImportError('Có thể ghép nhiều ảnh/PDF, hoặc đính kèm một tệp DOCX/XLSX/TXT riêng.');
+      return;
+    }
+    setScheduleFiles(combined);
+    setSchedulePreview(null);
+    setScheduleActions({});
+    setScheduleImportError(null);
+  };
+
+  const [isPeriodModalOpen, setIsPeriodModalOpen] = useState(false);
+
+  const getEntryDatePart = (isoStr: string) => {
+    try {
+      const d = new Date(isoStr);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    } catch {
+      return '';
+    }
+  };
+
+  const getEntryTimePart = (isoStr: string) => {
+    try {
+      const d = new Date(isoStr);
+      const h = String(d.getHours()).padStart(2, '0');
+      const m = String(d.getMinutes()).padStart(2, '0');
+      return `${h}:${m}`;
+    } catch {
+      return '08:00';
+    }
+  };
+
+  const updateEntryField = (entryKey: string, field: 'title' | 'date' | 'startTime' | 'endTime' | 'note', val: string) => {
+    setSchedulePreview((prev) => {
+      if (!prev) return null;
+      const newEntries = prev.entries.map((entry) => {
+        if (entry.key !== entryKey) return entry;
+        if (field === 'title') return { ...entry, title: val };
+        if (field === 'note') return { ...entry, note: val };
+        if (field === 'date') {
+          const curStart = new Date(entry.startTime);
+          const curEnd = new Date(entry.endTime);
+          const startHours = String(curStart.getHours()).padStart(2, '0');
+          const startMins = String(curStart.getMinutes()).padStart(2, '0');
+          const endHours = String(curEnd.getHours()).padStart(2, '0');
+          const endMins = String(curEnd.getMinutes()).padStart(2, '0');
+          return {
+            ...entry,
+            startTime: `${val}T${startHours}:${startMins}:00+07:00`,
+            endTime: `${val}T${endHours}:${endMins}:00+07:00`,
+          };
+        }
+        if (field === 'startTime') {
+          const curStart = new Date(entry.startTime);
+          const y = curStart.getFullYear();
+          const m = String(curStart.getMonth() + 1).padStart(2, '0');
+          const d = String(curStart.getDate()).padStart(2, '0');
+          return { ...entry, startTime: `${y}-${m}-${d}T${val}:00+07:00` };
+        }
+        if (field === 'endTime') {
+          const curEnd = new Date(entry.endTime);
+          const y = curEnd.getFullYear();
+          const m = String(curEnd.getMonth() + 1).padStart(2, '0');
+          const d = String(curEnd.getDate()).padStart(2, '0');
+          return { ...entry, endTime: `${y}-${m}-${d}T${val}:00+07:00` };
+        }
+        return entry;
+      });
+      return { ...prev, entries: newEntries };
+    });
+  };
+
+  const removeEntry = (entryKey: string) => {
+    setSchedulePreview((prev) => {
+      if (!prev) return null;
+      const filtered = prev.entries.filter((e) => e.key !== entryKey);
+      return { ...prev, entries: filtered };
+    });
+    setScheduleActions((prev) => {
+      const clone = { ...prev };
+      delete clone[entryKey];
+      return clone;
+    });
+  };
+
+  const addManualEntry = () => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    const newKey = `manual-${Date.now()}`;
+    const newEntry = {
+      key: newKey,
+      title: 'Môn học mới',
+      startTime: `${y}-${m}-${d}T07:30:00+07:00`,
+      endTime: `${y}-${m}-${d}T11:40:00+07:00`,
+      note: '',
+      confidence: 1.0,
+      conflicts: [],
+    };
+    setSchedulePreview((prev) => {
+      if (!prev) {
+        return {
+          entries: [newEntry],
+          sourceName: 'Thủ công',
+          message: 'Đã thêm mục lịch mới',
+          modelUsed: 'manual',
+        };
+      }
+      return {
+        ...prev,
+        entries: [...prev.entries, newEntry],
+      };
+    });
+    setScheduleActions((prev) => ({ ...prev, [newKey]: 'IMPORT' }));
+  };
+
+  useEffect(() => {
+    const previews = scheduleFiles.filter(isScheduleImage).map((file) => ({ file, url: URL.createObjectURL(file) }));
+    setScheduleImagePreviews(previews);
+    return () => previews.forEach((preview) => URL.revokeObjectURL(preview.url));
+  }, [scheduleFiles]);
+
+  useEffect(() => {
+    if (!activeImagePreview) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setActiveImagePreview(null);
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [activeImagePreview]);
+
+  const analyzeScheduleFile = async () => {
+    if (!scheduleFiles.length || scheduleImportLoading || !isCurrentWsAllowed) return;
+    const targetWorkspaceId = activeWorkspace?.id ?? workspaces[0]?.id;
+    if (!targetWorkspaceId) {
+      setScheduleImportError('Tài khoản chưa có không gian làm việc để lưu lịch.');
+      return;
+    }
+    if (!aiPrivacyService.isWorkspaceAllowed(targetWorkspaceId, workspaces)) {
+      setScheduleImportError('Không gian làm việc đích đang khóa quyền với AI.');
+      return;
+    }
+    setScheduleImportLoading(true);
+    setScheduleImportError(null);
+    setSchedulePreview(null);
+    setScheduleActions({});
+    try {
+      const promptToSend = inputText.trim();
+      const preview = await aiService.previewScheduleImport(scheduleFiles, promptToSend);
+      setSchedulePreview(preview);
+      const initialActions: Record<string, 'IMPORT' | 'SKIP' | 'REPLACE' | 'MOVE_EXISTING'> = Object.fromEntries(
+        preview.entries.map((entry) => [
+          entry.key, entry.conflicts.length > 0 ? 'SKIP' : 'IMPORT',
+        ])
+      );
+      setScheduleActions(initialActions);
+
+      // Nếu toggle "Tự động thêm vào lịch mà không cần xác nhận" đang bật và không có xung đột
+      if (autoSchedule && preview.entries.length > 0) {
+        const hasConflicts = preview.entries.some((e) => e.conflicts.length > 0);
+        if (!hasConflicts) {
+          try {
+            setScheduleApplyLoading(true);
+            const result = await aiService.applyScheduleImport(
+              targetWorkspaceId,
+              preview.entries.map((entry) => ({
+                key: entry.key,
+                action: 'IMPORT',
+                title: entry.title,
+                startTime: entry.startTime,
+                endTime: entry.endTime,
+                note: entry.note,
+              }))
+            );
+            setSchedulePreview(null);
+            setScheduleFiles([]);
+            setInputText('');
+            setActiveImagePreview(null);
+            if (scheduleFileInputRef.current) scheduleFileInputRef.current.value = '';
+            await onImportApplied?.();
+            onShowToast?.(`Đã tự động thêm thành công ${result.imported} lịch vào lịch trình.`);
+            return;
+          } catch (autoErr: any) {
+            console.error('Lỗi khi tự động áp dụng lịch:', autoErr);
+          } finally {
+            setScheduleApplyLoading(false);
+          }
+        }
+      }
+    } catch (error: any) {
+      setScheduleImportError(error?.response?.data?.message || 'Không thể phân tích tệp. Hãy thử ảnh rõ hơn hoặc tệp khác.');
+    } finally {
+      setScheduleImportLoading(false);
+    }
+  };
+
+  const applySchedulePreview = async () => {
+    if (!schedulePreview || scheduleApplyLoading) return;
+    const workspaceId = activeWorkspace?.id ?? workspaces[0]?.id;
+    if (!workspaceId) {
+      setScheduleImportError('Tài khoản chưa có không gian làm việc để lưu lịch.');
+      return;
+    }
+    if (!aiPrivacyService.isWorkspaceAllowed(workspaceId, workspaces)) {
+      setScheduleImportError('Không gian làm việc đích đang khóa quyền với AI.');
+      return;
+    }
+    setScheduleApplyLoading(true);
+    setScheduleImportError(null);
+    try {
+      const result = await aiService.applyScheduleImport(workspaceId, schedulePreview.entries.map((entry) => ({
+        key: entry.key,
+        action: scheduleActions[entry.key] || (entry.conflicts.length ? 'SKIP' : 'IMPORT'),
+        title: entry.title,
+        startTime: entry.startTime,
+        endTime: entry.endTime,
+        note: entry.note,
+      })));
+      setSchedulePreview(null);
+      setScheduleFiles([]);
+      setInputText('');
+      setActiveImagePreview(null);
+      if (scheduleFileInputRef.current) scheduleFileInputRef.current.value = '';
+      await onImportApplied?.();
+      onShowToast?.(`Đã nhập ${result.imported} lịch; bỏ qua ${result.skipped}, dời ${result.movedExisting} lịch cũ.`);
+    } catch (error: any) {
+      setScheduleImportError(error?.response?.data?.message || 'Không thể lưu bản nhập. Hãy phân tích lại để cập nhật xung đột.');
+    } finally {
+      setScheduleApplyLoading(false);
+    }
+  };
 
   const recognitionRef = useRef<any>(null);
   const latestTranscriptRef = useRef<string>('');
@@ -335,6 +606,10 @@ export default function AIAssistantPanel({
 
   // Handle Send button click
   const handleSend = () => {
+    if (scheduleFiles.length) {
+      void analyzeScheduleFile();
+      return;
+    }
     executeAiParse(inputText);
   };
 
@@ -811,20 +1086,12 @@ export default function AIAssistantPanel({
             }}
             title={autoSchedule ? 'Đang bật tự động thêm vào lịch' : 'Bật tự động thêm vào lịch mà không cần xác nhận'}
           >
-            <Zap
-              size={14}
-              style={{
-                color: autoSchedule ? '#10B981' : '#94A3B8',
-                transition: 'color 0.2s',
-                flexShrink: 0,
-              }}
-            />
             <span
               className="ai-auto-toggle-text"
               style={{
                 fontSize: isCompact ? '0.74rem' : '0.78rem',
                 fontWeight: 600,
-                color: autoSchedule ? '#15803D' : '#475569',
+                color: autoSchedule ? '#34D399' : '#64748B',
                 transition: 'color 0.2s',
                 lineHeight: 1.3,
                 overflow: 'hidden',
@@ -883,6 +1150,16 @@ export default function AIAssistantPanel({
         <div style={{ padding: isCompact ? '0 12px 14px' : '0 20px 14px' }}>
           <div
             className="ai-input-card-box"
+            onPaste={(event) => {
+              const pastedFiles = Array.from(event.clipboardData.items)
+                .filter((item) => item.kind === 'file' && (item.type.startsWith('image/') || /^image\/(png|jpeg|webp)$/i.test(item.type)))
+                .map((item) => item.getAsFile())
+                .filter((file): file is File => file !== null);
+              if (pastedFiles.length) {
+                if (!event.clipboardData.getData('text/plain')) event.preventDefault();
+                addScheduleFiles(pastedFiles);
+              }
+            }}
             style={{
               background: '#FFFFFF',
               border: isListening
@@ -909,23 +1186,37 @@ export default function AIAssistantPanel({
                 ref={textareaRef}
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
+                onPaste={(event) => {
+                  const pastedFiles = Array.from(event.clipboardData.items)
+                    .filter((item) => item.kind === 'file' && (item.type.startsWith('image/') || /^image\/(png|jpeg|webp)$/i.test(item.type)))
+                    .map((item) => item.getAsFile())
+                    .filter((file): file is File => file !== null);
+                  if (pastedFiles.length) {
+                    if (!event.clipboardData.getData('text/plain')) event.preventDefault();
+                    addScheduleFiles(pastedFiles);
+                  }
+                }}
                 onFocus={() => setIsFocused(true)}
                 onBlur={() => setIsFocused(false)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
-                    if (!isLoading && inputText.trim()) {
+                    if (!isLoading && !scheduleImportLoading && (inputText.trim() || scheduleFiles.length)) {
                       handleSend();
                     }
                   }
                 }}
                 rows={2}
                 placeholder={
-                  isMini
-                    ? 'Gõ hoặc nói việc...'
-                    : isCompact
-                      ? 'Nhập công việc...'
-                      : 'Nói hoặc gõ công việc cần làm... (Ví dụ: Đọc sách sáng mai lúc 8h)'
+                  scheduleFiles.length > 0
+                    ? (isCompact
+                        ? 'Lưu ý cho AI (vd: Thiệp cưới, tiệc tối...)'
+                        : 'Nhập ghi chú thêm cho AI nếu cần (vd: Thiệp cưới bạn thân, tiệc tối...)')
+                    : isMini
+                      ? 'Gõ hoặc nói việc...'
+                      : isCompact
+                        ? 'Nhập công việc...'
+                        : 'Nói hoặc gõ công việc cần làm... (Ví dụ: Đọc sách sáng mai lúc 8h)'
                 }
                 style={{
                   width: '100%',
@@ -934,7 +1225,7 @@ export default function AIAssistantPanel({
                   resize: 'none',
                   fontSize: isCompact ? '0.82rem' : '0.88rem',
                   fontFamily: 'inherit',
-                  color: 'inherit',
+                  color: 'var(--text-1, #0F172A)',
                   lineHeight: 1.5,
                   background: 'transparent',
                   paddingRight: inputText ? 28 : 0,
@@ -947,6 +1238,7 @@ export default function AIAssistantPanel({
               {inputText && (
                 <button
                   type="button"
+                  className="ai-clear-input-btn"
                   onClick={() => {
                     setInputText('');
                     textareaRef.current?.focus();
@@ -970,14 +1262,6 @@ export default function AIAssistantPanel({
                     transition: 'all 0.15s',
                   }}
                   title="Xóa nhanh (Clear)"
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.background = '#E2E8F0';
-                    e.currentTarget.style.color = '#0F172A';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.background = '#F1F5F9';
-                    e.currentTarget.style.color = '#64748B';
-                  }}
                 >
                   ✕
                 </button>
@@ -1069,7 +1353,7 @@ export default function AIAssistantPanel({
               </div>
             )}
 
-            {/* Bottom actions row: Mic button + Send button */}
+            {/* Bottom actions row: file, microphone, and send, following the input mockup. */}
             <div
               style={{
                 display: 'flex',
@@ -1079,7 +1363,28 @@ export default function AIAssistantPanel({
                 gap: 8,
               }}
             >
-              {/* Mic button with text matching mockup */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <input
+                ref={scheduleFileInputRef}
+                type="file"
+                accept=".docx,.xlsx,.txt,.pdf,.png,.jpg,.jpeg,.webp"
+                multiple
+                style={{ display: 'none' }}
+                onChange={(event) => {
+                  addScheduleFiles(Array.from(event.target.files || []));
+                  event.target.value = '';
+                }}
+              />
+              <button type="button" onClick={() => scheduleFileInputRef.current?.click()}
+                disabled={!isCurrentWsAllowed || scheduleImportLoading || scheduleApplyLoading}
+                className="ai-mic-btn-normal"
+                aria-label="Chọn tệp thời khóa biểu"
+                title="Tải ảnh / tệp: Thiệp mời sự kiện, Chữ viết tay sổ ghi chép, Thời khóa biểu (PNG, JPG, PDF, XLSX, DOCX)"
+                style={{ width: 36, minWidth: 36, height: 34, flex: '0 0 36px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, border: '1px solid #E2E8F0', borderRadius: 8, background: scheduleFiles.length ? '#F3E8FF' : '#F8FAFC', color: '#475569', cursor: !isCurrentWsAllowed || scheduleImportLoading ? 'not-allowed' : 'pointer', padding: 0 }}>
+                <Upload size={16} style={{ color: '#6C5CE7' }} />
+              </button>
+
+              {/* Mic button */}
               <button
                 onClick={toggleListening}
                 className="ai-mic-btn-normal"
@@ -1087,9 +1392,14 @@ export default function AIAssistantPanel({
                   display: 'flex',
                   alignItems: 'center',
                   gap: 5,
-                  padding: isCompact || isLoading ? '6px 8px' : '7px 12px',
+                  height: 34,
+                  width: 36,
+                  minWidth: 36,
+                  flex: '0 0 36px',
+                  justifyContent: 'center',
+                  padding: 0,
                   borderRadius: 8,
-                  fontSize: isCompact || isLoading ? '0.78rem' : '0.82rem',
+                  fontSize: '0.76rem',
                   color: isListening ? '#DC2626' : '#475569',
                   background: isListening ? '#FEF2F2' : '#F8FAFC',
                   border: '1px solid',
@@ -1105,47 +1415,104 @@ export default function AIAssistantPanel({
                 {isListening ? (
                   <>
                     <MicOff size={15} style={{ color: '#DC2626' }} />
-                    <span className="ai-mic-label">{isUltraCompact ? 'Dừng' : 'Dừng thu âm'}</span>
                   </>
                 ) : (
                   <>
                     <Mic size={15} style={{ color: '#6C5CE7' }} />
-                    <span className="ai-mic-label">{isUltraCompact ? 'Nói' : 'Nhập giọng nói'}</span>
                   </>
                 )}
               </button>
+              </div>
 
               {/* Send button */}
               <button
+                className="ai-chat-send-btn"
                 onClick={handleSend}
-                disabled={isLoading || !inputText.trim()}
+                disabled={isLoading || scheduleImportLoading || scheduleApplyLoading || (!inputText.trim() && !scheduleFiles.length) || (!!scheduleFiles.length && !isCurrentWsAllowed)}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
-                  gap: 5,
-                  padding: isMini ? '6px 10px' : isCompact || isLoading ? '7px 12px' : '7px 18px',
-                  background: isLoading ? '#94A3B8' : !inputText.trim() ? '#E2E8F0' : '#6C5CE7',
-                  color: !inputText.trim() && !isLoading ? '#94A3B8' : '#FFFFFF',
+                  justifyContent: 'center',
+                  gap: (width ?? 300) < 260 ? 0 : 4,
+                  width: (width ?? 300) < 260 ? 36 : undefined,
+                  minWidth: (width ?? 300) < 260 ? 36 : 68,
+                  height: 34,
+                  padding: (width ?? 300) < 260 ? 0 : '6px 12px',
+                  background: isLoading || scheduleImportLoading ? '#94A3B8' : (!inputText.trim() && !scheduleFiles.length) ? '#E2E8F0' : '#6C5CE7',
+                  color: (!inputText.trim() && !scheduleFiles.length) && !isLoading && !scheduleImportLoading ? '#94A3B8' : '#FFFFFF',
                   borderRadius: 8,
                   fontSize: '0.83rem',
                   fontWeight: 600,
-                  boxShadow: !inputText.trim() || isLoading ? 'none' : '0 1px 3px rgba(108,92,231,0.3)',
-                  cursor: isLoading || !inputText.trim() ? 'not-allowed' : 'pointer',
+                  boxShadow: (!inputText.trim() && !scheduleFiles.length) || isLoading || scheduleImportLoading ? 'none' : '0 1px 3px rgba(108,92,231,0.3)',
+                  cursor: isLoading || scheduleImportLoading || (!inputText.trim() && !scheduleFiles.length) ? 'not-allowed' : 'pointer',
                   border: 'none',
                   transition: 'all 0.2s',
                   whiteSpace: 'nowrap',
                   flexShrink: 0,
                 }}
-                title="Nhấn để phân tích và lập lịch"
+                title={scheduleFiles.length ? 'Phân tích thời khóa biểu / thiệp mời đính kèm' : 'Nhấn để phân tích và lập lịch'}
               >
-                {isLoading ? (
+                {isLoading || scheduleImportLoading ? (
                   <Loader2 size={15} className="animate-spin" />
                 ) : (
                   <ArrowUp size={15} strokeWidth={2.5} />
                 )}
-                {!isMini && <span>{isLoading ? 'Đang gửi...' : 'Gửi'}</span>}
+                {(width ?? 300) >= 260 && (
+                  <span>
+                    {scheduleImportLoading ? 'Đang phân tích...' : isLoading ? 'Đang gửi...' : scheduleFiles.length ? 'Phân tích' : 'Gửi'}
+                  </span>
+                )}
               </button>
             </div>
+            {!!scheduleFiles.length && (
+              <>
+                <div
+                  style={{
+                    background: 'linear-gradient(135deg, #F5F3FF, #EDE9FE)',
+                    border: '1px solid #DDD6FE',
+                    borderRadius: 8,
+                    padding: '6px 10px',
+                    fontSize: '0.71rem',
+                    color: '#5B21B6',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    lineHeight: 1.35,
+                  }}
+                >
+                  <Sparkles size={13} style={{ color: '#7C3AED', flexShrink: 0 }} />
+                  <span>
+                    <strong>OCR AI:</strong> Tự động nhận diện chữ viết tay, ưu tiên ngày Dương lịch trên thiệp mời và ước lượng thời lượng hợp lý.
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, overflowX: 'auto', padding: '2px 0', maxWidth: '100%' }}>
+                  {scheduleFiles.map((file, index) => {
+                    const preview = scheduleImagePreviews.find((item) => item.file === file);
+                    return (
+                      <div key={`${file.name}-${index}`} style={{ position: 'relative', width: 54, height: 54, flex: '0 0 54px' }}>
+                        {preview ? (
+                          <button type="button" onClick={() => setActiveImagePreview(preview.url)} aria-label={`Xem ảnh ${file.name}`} title="Bấm để xem ảnh lớn"
+                            style={{ width: 54, height: 54, border: '1px solid #CBD5E1', borderRadius: 8, padding: 0, overflow: 'hidden', background: '#F8FAFC', cursor: 'zoom-in' }}>
+                            <img src={preview.url} alt={`Ảnh đính kèm ${index + 1}`} style={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }} />
+                          </button>
+                        ) : (
+                          <div title={file.name} style={{ width: 54, height: 54, border: '1px solid #DDD6FE', borderRadius: 8, background: '#FAF9FF', color: '#6C5CE7', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+                            <FileText size={19} />
+                            <span style={{ maxWidth: 48, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '0.55rem' }}>{file.name}</span>
+                          </div>
+                        )}
+                        <button type="button" aria-label={`Bỏ tệp ${file.name}`} onClick={() => {
+                          setScheduleFiles((current) => current.filter((_, fileIndex) => fileIndex !== index));
+                          setSchedulePreview(null);
+                          setScheduleImportError(null);
+                          if (scheduleFileInputRef.current) scheduleFileInputRef.current.value = '';
+                        }} style={{ position: 'absolute', top: -5, right: -5, width: 18, height: 18, border: '1px solid #fff', borderRadius: '50%', background: '#334155', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0, cursor: 'pointer' }}><X size={11} /></button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </div>
 
           {/* Input helper shortcut hint */}
@@ -1162,11 +1529,232 @@ export default function AIAssistantPanel({
                 padding: '0 4px',
               }}
             >
-              <span>Nhấn <b>Enter</b> để gửi, <b>Shift+Enter</b> xuống dòng</span>
+              <span><b>Enter</b> gửi · <b>Shift+Enter</b> xuống dòng · <b>Ctrl+V</b> dán ảnh</span>
               {inputText.trim() && <span>{inputText.trim().length} ký tự</span>}
             </div>
           )}
         </div>
+
+        {(scheduleImportError || schedulePreview) && (
+          <section className={`ai-schedule-preview-section ${scheduleImportError ? 'has-error' : ''}`} style={{ margin: '0 20px 14px', padding: 12, border: '1px solid', borderColor: scheduleImportError ? '#FECACA' : '#DDD6FE', borderRadius: 12, background: scheduleImportError ? '#FEF2F2' : '#FAF9FF' }}>
+            {scheduleImportError && <div role="alert" className="ai-schedule-error-text" style={{ color: '#B91C1C', fontSize: '0.75rem', marginBottom: schedulePreview ? 8 : 0, fontWeight: 500 }}>{scheduleImportError}</div>}
+            {schedulePreview && <>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap', gap: 6 }}>
+                <div>
+                  <div className="ai-schedule-preview-msg" style={{ color: 'var(--text-1, #0F172A)', fontSize: '0.8rem', fontWeight: 700 }}>
+                    {schedulePreview.message} ({schedulePreview.entries.length} mục)
+                  </div>
+                  <div style={{ fontSize: '0.68rem', color: 'var(--text-3, #64748B)', marginTop: 2 }}>
+                    Tùy chỉnh giờ, ngày hoặc tên bên dưới trước khi lưu:
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    onClick={() => setIsPeriodModalOpen(true)}
+                    title="Cài đặt khung giờ cố định và ghi chú cho AI (vd: 7h30 | 8h20 | Đi học - tiết 2)"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      background: 'rgba(108, 92, 231, 0.1)',
+                      color: '#6C5CE7',
+                      border: '1px solid rgba(108, 92, 231, 0.25)',
+                      borderRadius: 6,
+                      padding: '4px 8px',
+                      fontSize: '0.7rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Clock size={13} /> Khung giờ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={addManualEntry}
+                    title="Thêm một mục lịch thủ công"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      background: 'var(--bg-secondary, #F1F5F9)',
+                      color: 'var(--text-1, #334155)',
+                      border: '1px solid var(--border-color, #CBD5E1)',
+                      borderRadius: 6,
+                      padding: '4px 8px',
+                      fontSize: '0.7rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Plus size={13} /> Thêm mục
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {schedulePreview.entries.map((entry) => (
+                  <article key={entry.key} className="ai-schedule-entry-card" style={{ border: '1px solid', borderColor: entry.conflicts.length ? '#FDBA74' : 'var(--border-color, #DDD6FE)', borderRadius: 10, padding: 10, background: 'var(--bg-card, #FFFFFF)' }}>
+                    {/* Title & Delete Header */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+                      <input
+                        type="text"
+                        value={entry.title}
+                        onChange={(e) => updateEntryField(entry.key, 'title', e.target.value)}
+                        placeholder="Tên môn học / công việc"
+                        className="ai-schedule-title-input"
+                        style={{
+                          flex: 1,
+                          padding: '5px 8px',
+                          borderRadius: 6,
+                          border: '1px solid var(--border-color, #CBD5E1)',
+                          background: 'var(--bg-secondary, #F8FAFC)',
+                          color: 'var(--text-1, #0F172A)',
+                          fontSize: '0.82rem',
+                          fontWeight: 700,
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => removeEntry(entry.key)}
+                        title="Bỏ qua / Xóa mục này"
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          color: '#EF4444',
+                          cursor: 'pointer',
+                          padding: 4,
+                          borderRadius: 4,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <X size={16} />
+                      </button>
+                    </div>
+
+                    {/* Date and Time Pickers Row */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 120 }}>
+                        <CalendarIcon size={14} style={{ color: 'var(--text-3, #64748B)', flexShrink: 0 }} />
+                        <input
+                          type="date"
+                          value={getEntryDatePart(entry.startTime)}
+                          onChange={(e) => updateEntryField(entry.key, 'date', e.target.value)}
+                          className="ai-schedule-date-input"
+                          style={{
+                            width: '100%',
+                            padding: '4px 6px',
+                            borderRadius: 6,
+                            border: '1px solid var(--border-color, #CBD5E1)',
+                            background: 'var(--bg-secondary, #F8FAFC)',
+                            color: 'var(--text-1, #0F172A)',
+                            fontSize: '0.74rem',
+                          }}
+                        />
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1.2, minWidth: 140 }}>
+                        <Clock size={14} style={{ color: 'var(--text-3, #64748B)', flexShrink: 0 }} />
+                        <input
+                          type="time"
+                          value={getEntryTimePart(entry.startTime)}
+                          onChange={(e) => updateEntryField(entry.key, 'startTime', e.target.value)}
+                          className="ai-schedule-time-input"
+                          style={{
+                            flex: 1,
+                            padding: '4px 5px',
+                            borderRadius: 6,
+                            border: '1px solid var(--border-color, #CBD5E1)',
+                            background: 'var(--bg-secondary, #F8FAFC)',
+                            color: 'var(--text-1, #0F172A)',
+                            fontSize: '0.74rem',
+                          }}
+                        />
+                        <span style={{ fontSize: '0.72rem', color: 'var(--text-3, #94A3B8)' }}>-</span>
+                        <input
+                          type="time"
+                          value={getEntryTimePart(entry.endTime)}
+                          onChange={(e) => updateEntryField(entry.key, 'endTime', e.target.value)}
+                          className="ai-schedule-time-input"
+                          style={{
+                            flex: 1,
+                            padding: '4px 5px',
+                            borderRadius: 6,
+                            border: '1px solid var(--border-color, #CBD5E1)',
+                            background: 'var(--bg-secondary, #F8FAFC)',
+                            color: 'var(--text-1, #0F172A)',
+                            fontSize: '0.74rem',
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Note / Room Input */}
+                    <input
+                      type="text"
+                      placeholder="Ghi chú (phòng học, giảng viên, v.v.)"
+                      value={entry.note || ''}
+                      onChange={(e) => updateEntryField(entry.key, 'note', e.target.value)}
+                      className="ai-schedule-note-input"
+                      style={{
+                        width: '100%',
+                        marginBottom: 6,
+                        padding: '4px 8px',
+                        borderRadius: 6,
+                        border: '1px solid var(--border-color, #CBD5E1)',
+                        background: 'var(--bg-secondary, #F8FAFC)',
+                        color: 'var(--text-2, #475569)',
+                        fontSize: '0.72rem',
+                      }}
+                    />
+
+                    {/* Conflict alert if any */}
+                    {entry.conflicts.length > 0 && (
+                      <div style={{ marginBottom: 6, color: '#C2410C', fontSize: '0.68rem', background: 'rgba(251, 146, 60, 0.1)', padding: '4px 6px', borderRadius: 4, border: '1px solid rgba(251, 146, 60, 0.3)' }}>
+                        <strong>⚠️ Trùng giờ:</strong> {entry.conflicts.map((c) => `${c.title} (${new Date(c.startTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}–${new Date(c.endTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })})`).join(', ')}
+                      </div>
+                    )}
+
+                    {/* Action selector */}
+                    <select
+                      aria-label={`Cách xử lý ${entry.title}`}
+                      value={scheduleActions[entry.key] || (entry.conflicts.length ? 'SKIP' : 'IMPORT')}
+                      onChange={(event) => setScheduleActions((prev) => ({ ...prev, [entry.key]: event.target.value as any }))}
+                      className="ai-schedule-action-select"
+                      style={{
+                        width: '100%',
+                        border: '1px solid var(--border-color, #CBD5E1)',
+                        borderRadius: 6,
+                        padding: '5px 8px',
+                        background: 'var(--bg-secondary, #F8FAFC)',
+                        color: 'var(--text-1, #334155)',
+                        fontSize: '0.72rem',
+                        fontWeight: 500,
+                      }}
+                    >
+                      {entry.conflicts.length === 0 ? (
+                        <option value="IMPORT">✓ Nhập lịch này</option>
+                      ) : (
+                        <>
+                          <option value="REPLACE">⚡ Thay thế lịch đang trùng</option>
+                          <option value="MOVE_EXISTING">🕒 Dời lịch cũ sang giờ trống</option>
+                        </>
+                      )}
+                      <option value="SKIP">✕ Bỏ qua lịch này</option>
+                    </select>
+                  </article>
+                ))}
+              </div>
+
+              <button type="button" onClick={applySchedulePreview} disabled={scheduleApplyLoading || schedulePreview.entries.length === 0}
+                style={{ width: '100%', marginTop: 10, border: 'none', borderRadius: 8, background: scheduleApplyLoading ? '#94A3B8' : '#16A34A', color: '#fff', padding: '9px 12px', fontSize: '0.78rem', fontWeight: 700, cursor: scheduleApplyLoading ? 'wait' : 'pointer', boxShadow: '0 2px 6px rgba(22, 163, 74, 0.3)' }}>
+                {scheduleApplyLoading ? 'Đang lưu lịch…' : 'Xác nhận và áp dụng vào lịch trình'}
+              </button>
+            </>}
+          </section>
+        )}
 
         {/* ── AI Thinking & Shimmering Transition State ── */}
         {isLoading && (
@@ -2263,11 +2851,28 @@ export default function AIAssistantPanel({
       )}
 
       {/* ── AI Workspace Privacy Permission Modal ── */}
+      {activeImagePreview && createPortal(
+        <div role="dialog" aria-modal="true" aria-label="Xem ảnh đính kèm" onClick={() => setActiveImagePreview(null)}
+          style={{ position: 'fixed', inset: 0, zIndex: 2147483000, background: 'rgba(8, 12, 22, 0.78)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, cursor: 'zoom-out' }}>
+          <button type="button" aria-label="Đóng ảnh xem trước" onClick={() => setActiveImagePreview(null)}
+            style={{ position: 'absolute', top: 20, right: 20, width: 40, height: 40, border: '1px solid rgba(255,255,255,0.35)', borderRadius: '50%', background: 'rgba(15,23,42,0.72)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
+            <X size={20} />
+          </button>
+          <img src={activeImagePreview} alt="Ảnh thời khóa biểu đã đính kèm" onClick={(event) => event.stopPropagation()}
+            style={{ maxWidth: 'min(92vw, 1200px)', maxHeight: '88vh', objectFit: 'contain', borderRadius: 8, boxShadow: '0 16px 64px rgba(0,0,0,0.45)', cursor: 'default' }} />
+        </div>,
+        document.body
+      )}
       <AiPrivacyModal
         isOpen={showPrivacyModal}
         onClose={() => setShowPrivacyModal(false)}
         workspaces={workspaces}
         activeWorkspace={activeWorkspace || null}
+        onShowToast={onShowToast}
+      />
+      <KhungGioModal
+        isOpen={isPeriodModalOpen}
+        onClose={() => setIsPeriodModalOpen(false)}
         onShowToast={onShowToast}
       />
     </aside>

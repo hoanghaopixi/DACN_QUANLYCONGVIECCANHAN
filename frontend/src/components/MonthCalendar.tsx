@@ -21,7 +21,9 @@ interface MonthCalendarProps {
   isPrivacyUnlocked?: boolean;
   unlockedScheduleIds?: Set<number>;
   onUnlockSingle?: (id: number) => void;
+  onLockSingle?: (id: number) => void;
   onUnlockSuccess?: () => void;
+  onTogglePrivacyLock?: () => void;
 }
 
 interface HoveredMonthDay {
@@ -45,7 +47,7 @@ export default function MonthCalendar({
   isPrivacyUnlocked = false,
   unlockedScheduleIds,
   onUnlockSingle,
-  onUnlockSuccess,
+  onLockSingle,
 }: MonthCalendarProps) {
   const [hoveredDay, setHoveredDay] = useState<HoveredMonthDay | null>(null);
   const [popoverPosition, setPopoverPosition] = useState<CSSProperties | null>(null);
@@ -539,14 +541,15 @@ export default function MonthCalendar({
                         style={{
                           display: 'flex',
                           alignItems: 'center',
-                          gap: 4,
-                          padding: '2px 5px',
-                          borderRadius: 4,
-                          fontSize: '0.72rem',
-                          fontWeight: 500,
-                          backgroundColor: `${color}26`,
-                          borderLeft: `2.5px solid ${color}`,
-                          color: 'var(--text)',
+                          gap: 5,
+                          padding: '3px 6px',
+                          borderRadius: 5,
+                          fontSize: '0.78rem',
+                          fontWeight: 650,
+                          backgroundColor: `${color}24`,
+                          border: `1px solid ${color}55`,
+                          borderLeft: `3.5px solid ${color}`,
+                          color: '#0F172A',
                           cursor: 'pointer',
                           whiteSpace: 'nowrap',
                           overflow: 'hidden',
@@ -554,12 +557,13 @@ export default function MonthCalendar({
                           minWidth: 0,
                           maxWidth: '100%',
                           transition: 'transform 0.1s',
+                          textRendering: 'geometricPrecision',
                         }}
                       >
-                        <span style={{ fontSize: '0.66rem', color: color, fontWeight: 700, flexShrink: 0 }}>
+                        <span style={{ fontSize: '0.72rem', color: '#1E293B', fontWeight: 750, flexShrink: 0 }}>
                           {timeStr}
                         </span>
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 }}>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0, fontWeight: 650, color: '#0F172A' }}>
                           {task.title}
                         </span>
                       </div>
@@ -762,7 +766,7 @@ export default function MonthCalendar({
             <button type="button" className="event-btn-action event-btn-delete" title="Xóa công việc khỏi lịch" onClick={() => onDeleteTask?.(task.id)}><Trash2 size={11} /></button>
             <button type="button" className="event-btn-action event-btn-duplicate" title="Nhân bản công việc sang các ngày tiếp theo" onClick={() => onDuplicateTask?.(task)}><Copy size={11} /></button>
             <button type="button" className={`event-btn-action event-btn-complete ${task.status === 'COMPLETED' ? 'is-done' : ''}`} title="Đánh dấu hoàn tất công việc" onClick={() => onToggleTaskStatus?.(task.id, task.status === 'COMPLETED' ? 'TODO' : 'COMPLETED')}><Check size={11} /><span>{task.status === 'COMPLETED' ? 'Đã xong' : 'Hoàn tất'}</span></button>
-            {task.isLocked && <button type="button" className="event-btn-action event-btn-unlock" title="Mở khóa chế độ riêng tư" onClick={() => onToggleTaskLock?.(task.id, false)}><EyeLockIcon locked={false} size={11} /><span>Mở khóa</span></button>}
+            {task.isLocked && <button type="button" className="event-btn-action event-btn-unlock" title="Khóa lại để ẩn lịch trình này" onClick={() => { if (onLockSingle) onLockSingle(task.id); else onToggleTaskLock?.(task.id, false); }}><EyeLockIcon locked={false} size={11} /><span>Khóa lại</span></button>}
           </>}
           </div>
         </div>;
@@ -779,8 +783,9 @@ export default function MonthCalendar({
           const taskId = activeLockedTaskId;
           setActiveLockedTaskId(null);
           setActiveLockedTaskRect(null);
-          if (taskId !== null && onUnlockSingle) onUnlockSingle(taskId);
-          else onUnlockSuccess?.();
+          if (taskId !== null && onUnlockSingle) {
+            onUnlockSingle(taskId);
+          }
         }}
       />
     </div>

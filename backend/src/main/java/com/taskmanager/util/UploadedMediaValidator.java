@@ -8,7 +8,7 @@ import java.io.InputStream;
 public final class UploadedMediaValidator {
 
     private static final long MAX_IMAGE_BYTES = 10L * 1024 * 1024;
-    private static final long MAX_VIDEO_BYTES = 25L * 1024 * 1024;
+    private static final long MAX_VIDEO_BYTES = 50L * 1024 * 1024;
 
     private UploadedMediaValidator() {}
 
@@ -39,12 +39,11 @@ public final class UploadedMediaValidator {
             }
         }
         if (file.getSize() > MAX_VIDEO_BYTES) {
-            throw new IllegalArgumentException("Video không được vượt quá 25 MB.");
+            throw new IllegalArgumentException("Video không được vượt quá 50 MB.");
         }
         if (header.length >= 8 && asciiAt(header, 4, "ftyp")) return new DetectedMedia(".mp4", "VIDEO");
         if (startsWith(header, 0x1A, 0x45, 0xDF, 0xA3)) return new DetectedMedia(".webm", "VIDEO");
-        if (startsWithAscii(header, "OggS")) return new DetectedMedia(".ogg", "VIDEO");
-        throw new IllegalArgumentException("Chỉ nhận ảnh JPEG, PNG, GIF, WebP hoặc video MP4, WebM, Ogg hợp lệ.");
+        throw new IllegalArgumentException("Chỉ nhận ảnh JPEG, PNG, GIF, WebP hoặc video MP4, WebM hợp lệ.");
     }
 
     private static void requireFile(MultipartFile file, long maxBytes) {

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { CheckCircle2, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { CheckCircle2, X, AlertTriangle, Check } from 'lucide-react';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
 import CalendarControls from './components/CalendarControls';
@@ -153,16 +154,43 @@ export default function App() {
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [viewMode, setViewMode] = useState<ViewMode>('week');
 
-  const navigateTo = (nav: string) => runViewTransition(() => setActiveNav(nav));
-  const selectCategoryAndNavigate = (categoryName: string | null) => runViewTransition(() => {
-    setSelectedCategory(categoryName);
-    setActiveNav('calendar');
-  });
-  const selectWorkspaceAndNavigate = (workspace: WorkspaceItem) => runViewTransition(() => {
-    setSelectedCategory(null);
-    setActiveWorkspace(workspace);
-    setActiveNav('calendar');
-  });
+  const [isSettingsDirty, setIsSettingsDirty] = useState(false);
+  const [showUnsavedExitModal, setShowUnsavedExitModal] = useState(false);
+  const [pendingNav, setPendingNav] = useState<string | null>(null);
+  const settingsSaveRef = useRef<(() => Promise<void>) | null>(null);
+  const settingsCancelRef = useRef<(() => void) | null>(null);
+
+  const navigateTo = (nav: string) => {
+    if (activeNav === 'settings' && isSettingsDirty && nav !== 'settings') {
+      setPendingNav(nav);
+      setShowUnsavedExitModal(true);
+      return;
+    }
+    runViewTransition(() => setActiveNav(nav));
+  };
+  const selectCategoryAndNavigate = (categoryName: string | null) => {
+    if (activeNav === 'settings' && isSettingsDirty) {
+      setPendingNav('calendar');
+      setShowUnsavedExitModal(true);
+      return;
+    }
+    runViewTransition(() => {
+      setSelectedCategory(categoryName);
+      setActiveNav('calendar');
+    });
+  };
+  const selectWorkspaceAndNavigate = (workspace: WorkspaceItem) => {
+    if (activeNav === 'settings' && isSettingsDirty) {
+      setPendingNav('calendar');
+      setShowUnsavedExitModal(true);
+      return;
+    }
+    runViewTransition(() => {
+      setSelectedCategory(null);
+      setActiveWorkspace(workspace);
+      setActiveNav('calendar');
+    });
+  };
   const [searchQuery, setSearchQuery] = useState('');
   const [focusedCalendarTaskId, setFocusedCalendarTaskId] = useState<number | null>(null);
   // Calendar navigation date state (defaults to real current time: new Date())
@@ -173,11 +201,9 @@ export default function App() {
   const [unlockedScheduleIds, setUnlockedScheduleIds] = useState<Set<number>>(() => new Set());
 
   const handleTogglePrivacyLock = () => {
-    if (isPrivacyUnlocked || unlockedScheduleIds.size > 0) {
-      setIsPrivacyUnlocked(false);
-      setUnlockedScheduleIds(new Set());
-      showToast('Đã khóa lại tất cả lịch trình bí mật!');
-    }
+    setIsPrivacyUnlocked(false);
+    setUnlockedScheduleIds(new Set());
+    showToast('Đã khóa lại tất cả lịch trình bí mật!');
   };
 
   const handleUnlockSuccess = () => {
@@ -188,6 +214,25 @@ export default function App() {
   const handleUnlockSingleSchedule = (scheduleId: number) => {
     setUnlockedScheduleIds((prev) => new Set(prev).add(scheduleId));
     showToast('Đã mở khóa lịch trình này!');
+  };
+
+  const handleLockSingleSchedule = (scheduleId: number) => {
+    if (isPrivacyUnlocked) {
+      // Khi đang mở khóa toàn cục, nếu khóa lại 1 lịch trình cụ thể:
+      // Giữ lại các lịch trình bí mật khác đang hiển thị, chỉ khóa riêng lịch trình này
+      const otherLockedIds = timeBlocks
+        .filter((b) => b.isLocked && b.id !== scheduleId)
+        .map((b) => b.id);
+      setUnlockedScheduleIds(new Set(otherLockedIds));
+      setIsPrivacyUnlocked(false);
+    } else {
+      setUnlockedScheduleIds((prev) => {
+        const next = new Set(prev);
+        next.delete(scheduleId);
+        return next;
+      });
+    }
+    showToast('Đã khóa lại lịch trình này vào chế độ riêng tư!');
   };
 
 
@@ -274,16 +319,16 @@ export default function App() {
   const [editingBlock, setEditingBlock] = useState<any>(null);
   const [isAutoScheduleModalOpen, setIsAutoScheduleModalOpen] = useState(false);
 
-  const openTaskModal = (block: any) => runViewTransition(() => {
+  const openTaskModal = (block: any) => {
     setEditingBlock(block);
     setIsModalOpen(true);
-  });
-  const closeTaskModal = () => runViewTransition(() => setIsModalOpen(false));
-  const openCategoryModal = (category: Category | null) => runViewTransition(() => {
+  };
+  const closeTaskModal = () => setIsModalOpen(false);
+  const openCategoryModal = (category: Category | null) => {
     setEditingCategory(category);
     setIsCategoryModalOpen(true);
-  });
-  const closeCategoryModal = () => runViewTransition(() => setIsCategoryModalOpen(false));
+  };
+  const closeCategoryModal = () => setIsCategoryModalOpen(false);
 
   // ── Load Real Data from PostgreSQL via Spring Boot Backend for the Active Workspace ──
   const loadData = useCallback(async (wsId?: number) => {
@@ -911,6 +956,9 @@ export default function App() {
               onLogout={handleLogout}
               onShowToast={showToast}
               onBackToCalendar={() => navigateTo('calendar')}
+              onDirtyChange={(dirty) => setIsSettingsDirty(dirty)}
+              onSaveRef={(saveFn) => { settingsSaveRef.current = saveFn; }}
+              onCancelRef={(cancelFn) => { settingsCancelRef.current = cancelFn; }}
             />
           </div>
         ) : (
@@ -1036,6 +1084,8 @@ export default function App() {
                         unlockedScheduleIds={unlockedScheduleIds}
                         onUnlockSingle={handleUnlockSingleSchedule}
                         onUnlockSuccess={handleUnlockSuccess}
+                        onLockSingle={handleLockSingleSchedule}
+                        onTogglePrivacyLock={handleTogglePrivacyLock}
                       />
                     ) : (
                       <WeeklyCalendar
@@ -1057,6 +1107,7 @@ export default function App() {
                         unlockedScheduleIds={unlockedScheduleIds}
                         onUnlockSingle={handleUnlockSingleSchedule}
                         onUnlockSuccess={handleUnlockSuccess}
+                        onLockSingle={handleLockSingleSchedule}
                         onTogglePrivacyLock={handleTogglePrivacyLock}
                       />
                     )}
@@ -1100,6 +1151,7 @@ export default function App() {
                 currentDate={currentDate}
                 activeWorkspace={activeWorkspace}
                 onShowToast={showToast}
+                onImportApplied={() => loadData(activeWorkspace?.id)}
                 onScheduleTask={handleScheduleFromAI}
                 onEditTaskDetails={(info) => {
                   openTaskModal({
@@ -1199,6 +1251,81 @@ export default function App() {
             <X size={15} />
           </button>
         </div>
+      )}
+
+      {/* ── Modal Cảnh báo thay đổi chưa lưu khi chuyển trang (Navigation Exit) ── */}
+      {showUnsavedExitModal && typeof document !== 'undefined' && createPortal(
+        <div className="settings-custom-modal-backdrop" onClick={() => setShowUnsavedExitModal(false)}>
+          <div className="settings-custom-modal" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+            <div className="settings-modal-header">
+              <div className="settings-modal-title-group">
+                <AlertTriangle size={20} style={{ color: '#F59E0B' }} />
+                <h3 className="settings-modal-title">Bạn có thay đổi chưa lưu</h3>
+              </div>
+              <button
+                type="button"
+                className="close-btn"
+                onClick={() => setShowUnsavedExitModal(false)}
+                title="Đóng"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="settings-modal-body">
+              <p className="settings-modal-desc">
+                Bạn vừa thay đổi cài đặt hoặc cấu hình khung giờ mà chưa lưu lại. Bạn có muốn lưu các thiết lập này trước khi rời đi không?
+              </p>
+            </div>
+
+            <div className="settings-modal-footer">
+              <button
+                type="button"
+                className="btn-modal-cancel"
+                onClick={() => {
+                  setShowUnsavedExitModal(false);
+                  setPendingNav(null);
+                }}
+              >
+                Ở lại
+              </button>
+              <button
+                type="button"
+                className="btn-modal-discard"
+                onClick={() => {
+                  settingsCancelRef.current?.();
+                  setIsSettingsDirty(false);
+                  setShowUnsavedExitModal(false);
+                  if (pendingNav) {
+                    runViewTransition(() => setActiveNav(pendingNav));
+                    setPendingNav(null);
+                  }
+                }}
+              >
+                Không lưu (Bỏ qua)
+              </button>
+              <button
+                type="button"
+                className="btn-modal-confirm"
+                onClick={async () => {
+                  if (settingsSaveRef.current) {
+                    await settingsSaveRef.current();
+                  }
+                  setIsSettingsDirty(false);
+                  setShowUnsavedExitModal(false);
+                  if (pendingNav) {
+                    runViewTransition(() => setActiveNav(pendingNav));
+                    setPendingNav(null);
+                  }
+                }}
+              >
+                <Check size={15} />
+                <span>Lưu thiết lập</span>
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
     </div>
   );

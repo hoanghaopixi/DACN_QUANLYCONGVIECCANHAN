@@ -55,12 +55,12 @@ public class SecurityConfig {
                 .authenticationEntryPoint((request, response, exception) -> {
                     response.setContentType("application/json;charset=UTF-8");
                     response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-                    response.getWriter().write("{\"success\":false,\"status\":401,\"error\":\"Unauthorized\",\"message\":\"Phiên làm việc đã hết hạn hoặc chưa được xác thực. Vui lòng đăng nhập lại.\",\"path\":\"" + request.getRequestURI() + "\"}");
+                    response.getWriter().write("{\"success\":false,\"status\":401,\"error\":\"Unauthorized\",\"message\":\"Phiên làm việc đã hết hạn hoặc chưa được xác thực. Vui lòng đăng nhập lại.\"}");
                 })
                 .accessDeniedHandler((request, response, exception) -> {
                     response.setContentType("application/json;charset=UTF-8");
                     response.setStatus(HttpServletResponse.SC_FORBIDDEN);
-                    response.getWriter().write("{\"success\":false,\"status\":403,\"error\":\"Forbidden\",\"message\":\"Bạn không có quyền thực hiện thao tác này.\",\"path\":\"" + request.getRequestURI() + "\"}");
+                    response.getWriter().write("{\"success\":false,\"status\":403,\"error\":\"Forbidden\",\"message\":\"Bạn không có quyền thực hiện thao tác này.\"}");
                 })
             )
             .headers(headers -> headers

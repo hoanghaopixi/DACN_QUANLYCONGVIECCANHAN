@@ -1482,13 +1482,13 @@ public class AiServiceImpl implements AiService {
         LocalTime workEnd = (pref != null && pref.getWorkEndTime() != null) ? pref.getWorkEndTime() : LocalTime.of(18, 0);
         int bufferMinutes = (pref != null && pref.getBufferMinutes() != null) ? pref.getBufferMinutes() : 15;
         if (!workEnd.isAfter(workStart) || bufferMinutes < 0 || bufferMinutes > 240) {
-            throw new IllegalStateException("Khung giờ làm việc hoặc thời gian nghỉ giữa phiên chưa hợp lệ.");
+            throw new IllegalArgumentException("Khung giờ làm việc hoặc thời gian nghỉ giữa phiên chưa hợp lệ.");
         }
 
         OffsetDateTime dayStart = targetDate.atTime(workStart).atZone(scheduleZone).toOffsetDateTime();
         OffsetDateTime dayEnd = targetDate.atTime(workEnd).atZone(scheduleZone).toOffsetDateTime();
         if (!dayEnd.isAfter(dayStart)) {
-            throw new IllegalStateException("Khung giờ làm việc trong ngày không hợp lệ.");
+            throw new IllegalArgumentException("Khung giờ làm việc trong ngày không hợp lệ.");
         }
 
         OffsetDateTime scheduleNow = OffsetDateTime.now(scheduleZone);
