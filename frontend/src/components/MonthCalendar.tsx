@@ -21,7 +21,9 @@ interface MonthCalendarProps {
   isPrivacyUnlocked?: boolean;
   unlockedScheduleIds?: Set<number>;
   onUnlockSingle?: (id: number) => void;
+  onLockSingle?: (id: number) => void;
   onUnlockSuccess?: () => void;
+  onTogglePrivacyLock?: () => void;
 }
 
 interface HoveredMonthDay {
@@ -45,7 +47,7 @@ export default function MonthCalendar({
   isPrivacyUnlocked = false,
   unlockedScheduleIds,
   onUnlockSingle,
-  onUnlockSuccess,
+  onLockSingle,
 }: MonthCalendarProps) {
   const [hoveredDay, setHoveredDay] = useState<HoveredMonthDay | null>(null);
   const [popoverPosition, setPopoverPosition] = useState<CSSProperties | null>(null);
@@ -462,103 +464,147 @@ export default function MonthCalendar({
                 )}
               </div>
 
-              {/* Day Tasks List (Chips) */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 3, overflowY: 'hidden', minWidth: 0, width: '100%' }}>
-                {dayTasks.slice(0, 3).map((task) => {
-                  const color = getCategoryColor(task.categoryType, task.colorOverride);
-                  const start = new Date(task.startTime);
-                  const timeStr = `${start.getHours().toString().padStart(2, '0')}:${start.getMinutes().toString().padStart(2, '0')}`;
-                  const isTaskLocked = Boolean(task.isLocked && !isPrivacyUnlocked && !(unlockedScheduleIds && unlockedScheduleIds.has(task.id)));
-                  if (isTaskLocked) {
+              {/* Day Tasks Row: Chips on Left, +N Badge on Right */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'stretch',
+                  gap: 4,
+                  overflowY: 'hidden',
+                  minWidth: 0,
+                  width: '100%',
+                  flex: 1,
+                }}
+              >
+                {/* Left: Task chips stack (up to 3 items) */}
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 3,
+                    overflowY: 'hidden',
+                    minWidth: 0,
+                    flex: 1,
+                  }}
+                >
+                  {dayTasks.slice(0, 3).map((task) => {
+                    const color = getCategoryColor(task.categoryType, task.colorOverride);
+                    const start = new Date(task.startTime);
+                    const timeStr = `${start.getHours().toString().padStart(2, '0')}:${start.getMinutes().toString().padStart(2, '0')}`;
+                    const isTaskLocked = Boolean(task.isLocked && !isPrivacyUnlocked && !(unlockedScheduleIds && unlockedScheduleIds.has(task.id)));
+                    if (isTaskLocked) {
+                      return (
+                        <div
+                          key={task.id}
+                          className="month-task-chip locked-month-chip"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openLockedTaskUnlock(task.id, e.currentTarget);
+                          }}
+                          title="Vui lòng nhập mật khẩu để mở khóa lịch trình này!"
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            padding: '2px 5px',
+                            borderRadius: 4,
+                            fontSize: '0.72rem',
+                            fontWeight: 600,
+                            backgroundColor: 'rgba(148, 163, 184, 0.15)',
+                            borderLeft: '2.5px solid #94A3B8',
+                            color: 'var(--text-muted, #94A3B8)',
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            minWidth: 0,
+                            maxWidth: '100%',
+                          }}
+                        >
+                          <EyeLockIcon locked={true} size={12} color="#EF4444" />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 }}>
+                            Đã khóa
+                          </span>
+                        </div>
+                      );
+                    }
+
                     return (
                       <div
                         key={task.id}
-                        className="month-task-chip locked-month-chip"
+                        className="month-task-chip"
                         onClick={(e) => {
                           e.stopPropagation();
-                          openLockedTaskUnlock(task.id, e.currentTarget);
+                          onSelectBlock(task);
                         }}
-                        title="Vui lòng nhập mật khẩu để mở khóa lịch trình này!"
+                        title={`${task.title} (${timeStr})`}
                         style={{
                           display: 'flex',
                           alignItems: 'center',
-                          gap: 4,
-                          padding: '2px 5px',
-                          borderRadius: 4,
-                          fontSize: '0.72rem',
-                          fontWeight: 600,
-                          backgroundColor: 'rgba(148, 163, 184, 0.15)',
-                          borderLeft: '2.5px solid #94A3B8',
-                          color: 'var(--text-muted, #94A3B8)',
+                          gap: 5,
+                          padding: '3px 6px',
+                          borderRadius: 5,
+                          fontSize: '0.78rem',
+                          fontWeight: 650,
+                          backgroundColor: `${color}24`,
+                          border: `1px solid ${color}55`,
+                          borderLeft: `3.5px solid ${color}`,
+                          color: '#0F172A',
                           cursor: 'pointer',
                           whiteSpace: 'nowrap',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
                           minWidth: 0,
                           maxWidth: '100%',
+                          transition: 'transform 0.1s',
+                          textRendering: 'geometricPrecision',
                         }}
                       >
-                        <EyeLockIcon locked={true} size={12} color="#EF4444" />
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 }}>
-                          Đã khóa
+                        <span style={{ fontSize: '0.72rem', color: '#1E293B', fontWeight: 750, flexShrink: 0 }}>
+                          {timeStr}
+                        </span>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0, fontWeight: 650, color: '#0F172A' }}>
+                          {task.title}
                         </span>
                       </div>
                     );
-                  }
+                  })}
+                </div>
 
-                  return (
-                    <div
-                      key={task.id}
-                      className="month-task-chip"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectBlock(task);
-                      }}
-                      title={`${task.title} (${timeStr})`}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        padding: '2px 5px',
-                        borderRadius: 4,
-                        fontSize: '0.72rem',
-                        fontWeight: 500,
-                        backgroundColor: `${color}26`,
-                        borderLeft: `2.5px solid ${color}`,
-                        color: 'var(--text)',
-                        cursor: 'pointer',
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        minWidth: 0,
-                        maxWidth: '100%',
-                        transition: 'transform 0.1s',
-                      }}
-                    >
-                      <span style={{ fontSize: '0.66rem', color: color, fontWeight: 700, flexShrink: 0 }}>
-                        {timeStr}
-                      </span>
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 }}>
-                        {task.title}
-                      </span>
-                    </div>
-                  );
-                })}
-
+                {/* Right: +N Badge matching the user's design */}
                 {dayTasks.length > 3 && (
-                  <span
+                  <div
+                    className="month-more-tasks-badge"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      clearHoverClose();
+                      const anchorEl = (e.currentTarget.closest('.month-day-cell') as HTMLDivElement) || e.currentTarget;
+                      setHoveredDay({ date: cellDate, dateStr: cellDateStr, anchor: anchorEl });
+                      setIsMonthPopoverPinned(true);
+                    }}
+                    title={`Còn ${dayTasks.length - 3} công việc nữa trong ngày ${formatDateDDMMYYYY(cellDate)} (Bấm để xem tất cả)`}
                     style={{
-                      fontSize: '0.68rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      minWidth: 26,
+                      padding: '0 6px',
+                      borderRadius: 8,
+                      background: 'color-mix(in srgb, var(--primary) 22%, var(--surface))',
                       color: 'var(--primary)',
-                      fontWeight: 600,
-                      paddingLeft: 4,
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
+                      fontWeight: 800,
+                      fontSize: '0.8rem',
+                      letterSpacing: '-0.02em',
+                      flexShrink: 0,
+                      cursor: 'pointer',
+                      userSelect: 'none',
+                      transition: 'background 0.15s ease, border-color 0.15s ease',
+                      transform: 'none',
+                      border: '1px solid color-mix(in srgb, var(--primary) 32%, transparent)',
                     }}
                   >
-                    +{dayTasks.length - 3} việc nữa
-                  </span>
+                    +{dayTasks.length - 3}
+                  </div>
                 )}
               </div>
             </div>
@@ -720,7 +766,7 @@ export default function MonthCalendar({
             <button type="button" className="event-btn-action event-btn-delete" title="Xóa công việc khỏi lịch" onClick={() => onDeleteTask?.(task.id)}><Trash2 size={11} /></button>
             <button type="button" className="event-btn-action event-btn-duplicate" title="Nhân bản công việc sang các ngày tiếp theo" onClick={() => onDuplicateTask?.(task)}><Copy size={11} /></button>
             <button type="button" className={`event-btn-action event-btn-complete ${task.status === 'COMPLETED' ? 'is-done' : ''}`} title="Đánh dấu hoàn tất công việc" onClick={() => onToggleTaskStatus?.(task.id, task.status === 'COMPLETED' ? 'TODO' : 'COMPLETED')}><Check size={11} /><span>{task.status === 'COMPLETED' ? 'Đã xong' : 'Hoàn tất'}</span></button>
-            {task.isLocked && <button type="button" className="event-btn-action event-btn-unlock" title="Mở khóa chế độ riêng tư" onClick={() => onToggleTaskLock?.(task.id, false)}><EyeLockIcon locked={false} size={11} /><span>Mở khóa</span></button>}
+            {task.isLocked && <button type="button" className="event-btn-action event-btn-unlock" title="Khóa lại để ẩn lịch trình này" onClick={() => { if (onLockSingle) onLockSingle(task.id); else onToggleTaskLock?.(task.id, false); }}><EyeLockIcon locked={false} size={11} /><span>Khóa lại</span></button>}
           </>}
           </div>
         </div>;
@@ -737,8 +783,9 @@ export default function MonthCalendar({
           const taskId = activeLockedTaskId;
           setActiveLockedTaskId(null);
           setActiveLockedTaskRect(null);
-          if (taskId !== null && onUnlockSingle) onUnlockSingle(taskId);
-          else onUnlockSuccess?.();
+          if (taskId !== null && onUnlockSingle) {
+            onUnlockSingle(taskId);
+          }
         }}
       />
     </div>

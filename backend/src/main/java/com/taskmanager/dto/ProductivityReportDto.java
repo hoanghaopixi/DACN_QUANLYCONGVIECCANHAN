@@ -24,6 +24,7 @@ public class ProductivityReportDto {
     private Integer overdueTaskCount;
     private Integer productivityScore; // 0 to 100
     private String aiFeedback;
+    private Boolean aiFeedbackGenerated;
     private String aiStrengths;
     private String aiImprovementTips;
     private List<DailySummaryDto> pastWeekTrends;

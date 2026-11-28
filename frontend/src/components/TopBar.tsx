@@ -57,6 +57,7 @@ export default function TopBar({
   const [activeSearchIndex, setActiveSearchIndex] = useState(0);
   const notifTimerRef = useRef<NodeJS.Timeout | null>(null);
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const isFetchingNotifRef = useRef<boolean>(false);
 
   const searchResults = useMemo(() => {
     const query = searchQuery.trim();
@@ -165,17 +166,28 @@ export default function TopBar({
   };
 
   const loadUnreadCount = useCallback(async () => {
+    // Chỉ gọi khi có user đăng nhập và có token
+    const token = localStorage.getItem('token');
+    if (!currentUser || !token || isFetchingNotifRef.current) return;
+
     try {
+      isFetchingNotifRef.current = true;
       const count = await notificationService.getUnreadCount();
       setUnreadCount(count);
-    } catch (err) {
-      console.error('Lỗi lấy số thông báo chưa đọc từ CSDL:', err);
+    } catch (err: any) {
+      // Bỏ qua lỗi kết nối tạm thời khi máy chủ khởi động lại hoặc chưa sẵn sàng
+      if (err?.code !== 'ERR_NETWORK' && err?.response?.status !== 503) {
+        console.warn('Lỗi lấy số thông báo chưa đọc:', err?.message || err);
+      }
+    } finally {
+      isFetchingNotifRef.current = false;
     }
-  }, []);
+  }, [currentUser]);
 
   useEffect(() => {
+    if (!currentUser) return;
     loadUnreadCount();
-    const interval = setInterval(loadUnreadCount, 25000);
+    const interval = setInterval(loadUnreadCount, 30000);
     return () => clearInterval(interval);
   }, [currentUser, loadUnreadCount]);
 

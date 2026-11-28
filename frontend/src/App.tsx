@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { CheckCircle2, X, AlertTriangle, Check } from 'lucide-react';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
 import CalendarControls from './components/CalendarControls';
@@ -24,6 +26,8 @@ import { ViewMode, TimeBlock, Category, UserStats, TaskStatus } from './types';
 import { matchesSearch } from './utils/vietnameseSearch';
 import { formatDateDDMMYYYY } from './utils/dateTimeFormat';
 import { runViewTransition } from './utils/viewTransition';
+import { formatApiErrorMessage } from './utils/apiErrorHandler';
+import { useSafeMediaBlob } from './utils/safeMedia';
 
 export default function App() {
   // ── Theme State (Light / Dark) ──
@@ -36,14 +40,33 @@ export default function App() {
     localStorage.setItem('smarttask_theme', theme);
   }, [theme]);
 
+  const handleThemeChange = (newTheme: 'light' | 'dark') => {
+    setTheme(newTheme);
+    document.documentElement.setAttribute('data-theme', newTheme);
+    localStorage.setItem('smarttask_theme', newTheme);
+    if (currentUser) {
+      preferenceService.updatePreferences({ theme: newTheme.toUpperCase() }).catch(() => {});
+    }
+  };
+
   const toggleTheme = () => {
-    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+    const nextTheme = theme === 'light' ? 'dark' : 'light';
+    handleThemeChange(nextTheme);
   };
 
   // ── Current User State (Auth) ──
   const [currentUser, setCurrentUser] = useState<AuthResponse | null>(() => {
     return authService.getCurrentUser();
   });
+
+  useEffect(() => {
+    const handleExpiredSession = () => {
+      authService.logout();
+      setCurrentUser(null);
+    };
+    window.addEventListener('smarttask:session-expired', handleExpiredSession);
+    return () => window.removeEventListener('smarttask:session-expired', handleExpiredSession);
+  }, []);
 
   // ── Custom Personalized Background State ──
   const [backgroundSettings, setBackgroundSettings] = useState<{
@@ -56,44 +79,74 @@ export default function App() {
     overlayDarkness: 50,
   });
 
-  // Load preferences (including custom background) from PostgreSQL on startup
+  const safeVideoBgUrl = useSafeMediaBlob(
+    backgroundSettings.backgroundType === 'VIDEO' ? backgroundSettings.backgroundUrl : null,
+    true
+  );
+
+  // Load preferences (including custom background and theme) from PostgreSQL on startup
   useEffect(() => {
-    preferenceService.getPreferences().then((pref) => {
-      if (pref) {
-        setBackgroundSettings({
-          backgroundUrl: pref.backgroundUrl || '',
-          backgroundType: (pref.backgroundType as any) || 'NONE',
-          overlayDarkness: pref.overlayDarkness !== undefined ? pref.overlayDarkness : 50,
-        });
-      }
-    }).catch(() => {});
-  }, [currentUser]);
+    if (currentUser) {
+      preferenceService.getPreferences().then((pref) => {
+        if (pref) {
+          setBackgroundSettings({
+            backgroundUrl: pref.backgroundUrl || '',
+            backgroundType: (pref.backgroundType as any) || 'NONE',
+            overlayDarkness: pref.overlayDarkness !== undefined ? pref.overlayDarkness : 50,
+          });
+          if (pref.theme) {
+            const dbTheme = pref.theme.toLowerCase() === 'dark' ? 'dark' : 'light';
+            setTheme(dbTheme);
+            document.documentElement.setAttribute('data-theme', dbTheme);
+            localStorage.setItem('smarttask_theme', dbTheme);
+          }
+        }
+      }).catch(() => {});
+    }
+  }, [currentUser?.email]);
 
   // ── Active Workspace State ──
   const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceItem | null>(null);
 
   // ── Toast Notification State ──
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [isToastClosing, setIsToastClosing] = useState(false);
+  const [toast, setToast] = useState<{ id: number; message: string; isClosing: boolean } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastExitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = (msg: string) => {
-    // Tự động gạt bỏ các icon/emoji mở đầu (✓, ⚠️, 🎉, ⏳, 🔥, v.v.) để thông báo sạch sẽ, tự nhiên, không AI
+
+  const showToast = useCallback((msg: string) => {
+    // Tự động gạt bỏ các icon/emoji mở đầu (✓, ⚠️, 🎉, ⏳, 🔥, v.v.) để thông báo sạch sẽ, đồng nhất
     const cleanMsg = (msg || '').replace(/^[\s✓⚠️🎉⏳🔥❌ℹ️]+/, '').trim();
+    if (!cleanMsg) return;
+
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     if (toastExitTimerRef.current) clearTimeout(toastExitTimerRef.current);
-    setToastMessage(cleanMsg);
-    setIsToastClosing(false);
+
+    setToast({
+      id: Date.now(),
+      message: cleanMsg,
+      isClosing: false,
+    });
+
     toastTimerRef.current = setTimeout(() => {
-      setIsToastClosing(true);
+      setToast((prev) => (prev ? { ...prev, isClosing: true } : null));
       toastExitTimerRef.current = setTimeout(() => {
-        setToastMessage(null);
-        setIsToastClosing(false);
+        setToast(null);
         toastTimerRef.current = null;
         toastExitTimerRef.current = null;
-      }, 260);
+      }, 250);
     }, 2800);
-  };
+  }, []);
+
+  const closeToast = useCallback(() => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    if (toastExitTimerRef.current) clearTimeout(toastExitTimerRef.current);
+    setToast((prev) => (prev ? { ...prev, isClosing: true } : null));
+    toastExitTimerRef.current = setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+      toastExitTimerRef.current = null;
+    }, 250);
+  }, []);
 
   // ── Calendar & Navigation State ──
   const [activeNav, setActiveNav] = useState('calendar'); // 'calendar' | 'tasks' | 'productivity' | 'settings'
@@ -101,16 +154,43 @@ export default function App() {
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [viewMode, setViewMode] = useState<ViewMode>('week');
 
-  const navigateTo = (nav: string) => runViewTransition(() => setActiveNav(nav));
-  const selectCategoryAndNavigate = (categoryName: string | null) => runViewTransition(() => {
-    setSelectedCategory(categoryName);
-    setActiveNav('calendar');
-  });
-  const selectWorkspaceAndNavigate = (workspace: WorkspaceItem) => runViewTransition(() => {
-    setSelectedCategory(null);
-    setActiveWorkspace(workspace);
-    setActiveNav('calendar');
-  });
+  const [isSettingsDirty, setIsSettingsDirty] = useState(false);
+  const [showUnsavedExitModal, setShowUnsavedExitModal] = useState(false);
+  const [pendingNav, setPendingNav] = useState<string | null>(null);
+  const settingsSaveRef = useRef<(() => Promise<void>) | null>(null);
+  const settingsCancelRef = useRef<(() => void) | null>(null);
+
+  const navigateTo = (nav: string) => {
+    if (activeNav === 'settings' && isSettingsDirty && nav !== 'settings') {
+      setPendingNav(nav);
+      setShowUnsavedExitModal(true);
+      return;
+    }
+    runViewTransition(() => setActiveNav(nav));
+  };
+  const selectCategoryAndNavigate = (categoryName: string | null) => {
+    if (activeNav === 'settings' && isSettingsDirty) {
+      setPendingNav('calendar');
+      setShowUnsavedExitModal(true);
+      return;
+    }
+    runViewTransition(() => {
+      setSelectedCategory(categoryName);
+      setActiveNav('calendar');
+    });
+  };
+  const selectWorkspaceAndNavigate = (workspace: WorkspaceItem) => {
+    if (activeNav === 'settings' && isSettingsDirty) {
+      setPendingNav('calendar');
+      setShowUnsavedExitModal(true);
+      return;
+    }
+    runViewTransition(() => {
+      setSelectedCategory(null);
+      setActiveWorkspace(workspace);
+      setActiveNav('calendar');
+    });
+  };
   const [searchQuery, setSearchQuery] = useState('');
   const [focusedCalendarTaskId, setFocusedCalendarTaskId] = useState<number | null>(null);
   // Calendar navigation date state (defaults to real current time: new Date())
@@ -121,11 +201,9 @@ export default function App() {
   const [unlockedScheduleIds, setUnlockedScheduleIds] = useState<Set<number>>(() => new Set());
 
   const handleTogglePrivacyLock = () => {
-    if (isPrivacyUnlocked || unlockedScheduleIds.size > 0) {
-      setIsPrivacyUnlocked(false);
-      setUnlockedScheduleIds(new Set());
-      showToast('Đã khóa lại tất cả lịch trình bí mật!');
-    }
+    setIsPrivacyUnlocked(false);
+    setUnlockedScheduleIds(new Set());
+    showToast('Đã khóa lại tất cả lịch trình bí mật!');
   };
 
   const handleUnlockSuccess = () => {
@@ -136,6 +214,25 @@ export default function App() {
   const handleUnlockSingleSchedule = (scheduleId: number) => {
     setUnlockedScheduleIds((prev) => new Set(prev).add(scheduleId));
     showToast('Đã mở khóa lịch trình này!');
+  };
+
+  const handleLockSingleSchedule = (scheduleId: number) => {
+    if (isPrivacyUnlocked) {
+      // Khi đang mở khóa toàn cục, nếu khóa lại 1 lịch trình cụ thể:
+      // Giữ lại các lịch trình bí mật khác đang hiển thị, chỉ khóa riêng lịch trình này
+      const otherLockedIds = timeBlocks
+        .filter((b) => b.isLocked && b.id !== scheduleId)
+        .map((b) => b.id);
+      setUnlockedScheduleIds(new Set(otherLockedIds));
+      setIsPrivacyUnlocked(false);
+    } else {
+      setUnlockedScheduleIds((prev) => {
+        const next = new Set(prev);
+        next.delete(scheduleId);
+        return next;
+      });
+    }
+    showToast('Đã khóa lại lịch trình này vào chế độ riêng tư!');
   };
 
 
@@ -222,16 +319,16 @@ export default function App() {
   const [editingBlock, setEditingBlock] = useState<any>(null);
   const [isAutoScheduleModalOpen, setIsAutoScheduleModalOpen] = useState(false);
 
-  const openTaskModal = (block: any) => runViewTransition(() => {
+  const openTaskModal = (block: any) => {
     setEditingBlock(block);
     setIsModalOpen(true);
-  });
-  const closeTaskModal = () => runViewTransition(() => setIsModalOpen(false));
-  const openCategoryModal = (category: Category | null) => runViewTransition(() => {
+  };
+  const closeTaskModal = () => setIsModalOpen(false);
+  const openCategoryModal = (category: Category | null) => {
     setEditingCategory(category);
     setIsCategoryModalOpen(true);
-  });
-  const closeCategoryModal = () => runViewTransition(() => setIsCategoryModalOpen(false));
+  };
+  const closeCategoryModal = () => setIsCategoryModalOpen(false);
 
   // ── Load Real Data from PostgreSQL via Spring Boot Backend for the Active Workspace ──
   const loadData = useCallback(async (wsId?: number) => {
@@ -261,7 +358,10 @@ export default function App() {
         if (freshUser) {
           setCurrentUser(freshUser);
         }
-      }).catch(() => {});
+      }).catch(() => {
+        authService.logout();
+        setCurrentUser(null);
+      });
     }
   }, []);
 
@@ -289,7 +389,6 @@ export default function App() {
       };
       setCurrentUser(newUser);
       localStorage.setItem('smarttask_current_user', JSON.stringify(newUser));
-      showToast('Đã lưu thông tin tài khoản thành công!');
     }
   };
 
@@ -572,7 +671,7 @@ export default function App() {
         await categoryService.createCategory({
           name: data.name,
           colorCode: data.colorCode,
-          workspaceId: activeWorkspace?.id || 1,
+          workspaceId: activeWorkspace?.id,
         });
         showToast(`Đã thêm nhóm mới "${data.name}"!`);
       }
@@ -596,7 +695,7 @@ export default function App() {
       await loadData(activeWorkspace?.id);
     } catch (err: any) {
       console.error('Lỗi khi xóa nhóm:', err);
-      const serverMsg = err.response?.data?.message || 'Không thể xóa nhóm này vì đang có công việc đang sử dụng!';
+      const serverMsg = formatApiErrorMessage(err, 'Không thể xóa nhóm này vì đang có công việc đang sử dụng!');
       showToast(serverMsg);
       throw err;
     }
@@ -635,13 +734,13 @@ export default function App() {
       if (taskData.id) {
         savedTask = await taskService.updateTask(taskData.id, {
           ...taskData,
-          workspaceId: taskData.workspaceId || activeWorkspace?.id || 1,
+          workspaceId: taskData.workspaceId ?? activeWorkspace?.id,
         });
         showToast('Đã cập nhật công việc!');
       } else {
         savedTask = await taskService.createTask({
           ...taskData,
-          workspaceId: activeWorkspace?.id || 1,
+          workspaceId: activeWorkspace?.id,
         });
         showToast('Đã thêm công việc mới vào cơ sở dữ liệu!');
       }
@@ -711,7 +810,7 @@ export default function App() {
         status: currentTask?.status,
         startTime: newStartTime,
         endTime: newEndTime,
-        workspaceId: currentTask?.workspaceId || activeWorkspace?.id || 1,
+        workspaceId: currentTask?.workspaceId ?? activeWorkspace?.id,
       });
       await loadData(activeWorkspace?.id);
     } catch (err) {
@@ -767,7 +866,7 @@ export default function App() {
         priority: (newTask as any).priority || 'MEDIUM',
         status: newTask.status || 'TODO',
         isAutoScheduled: true,
-        workspaceId: activeWorkspace?.id || 1,
+        workspaceId: activeWorkspace?.id,
       });
       showToast('Trợ lý AI đã thêm công việc vào lịch thành công!');
       await loadData(activeWorkspace?.id);
@@ -798,8 +897,8 @@ export default function App() {
         <div className="app-custom-bg-root">
           {backgroundSettings.backgroundType === 'VIDEO' ? (
             <video
-              key={backgroundSettings.backgroundUrl}
-              src={backgroundSettings.backgroundUrl}
+              key={safeVideoBgUrl || backgroundSettings.backgroundUrl}
+              src={safeVideoBgUrl || backgroundSettings.backgroundUrl}
               autoPlay
               loop
               muted
@@ -817,8 +916,8 @@ export default function App() {
             className="app-custom-bg-overlay"
             style={{
               backgroundColor: theme === 'dark'
-                ? `rgba(10, 15, 30, ${Math.max(45, backgroundSettings.overlayDarkness ?? 50) / 100})`
-                : `rgba(248, 250, 252, ${Math.max(45, backgroundSettings.overlayDarkness ?? 50) / 100})`,
+                ? `rgba(10, 15, 30, ${(backgroundSettings.overlayDarkness ?? 50) / 100})`
+                : `rgba(248, 250, 252, ${(backgroundSettings.overlayDarkness ?? 50) / 100})`,
             }}
           />
         </div>
@@ -851,12 +950,15 @@ export default function App() {
             <SettingsPage
               currentUser={currentUser}
               theme={theme}
-              onThemeChange={setTheme}
+              onThemeChange={handleThemeChange}
               onUpdateProfile={handleUpdateProfile}
               onUpdateBackground={(bg) => setBackgroundSettings(bg)}
               onLogout={handleLogout}
               onShowToast={showToast}
               onBackToCalendar={() => navigateTo('calendar')}
+              onDirtyChange={(dirty) => setIsSettingsDirty(dirty)}
+              onSaveRef={(saveFn) => { settingsSaveRef.current = saveFn; }}
+              onCancelRef={(cancelFn) => { settingsCancelRef.current = cancelFn; }}
             />
           </div>
         ) : (
@@ -970,7 +1072,7 @@ export default function App() {
                         onDeleteTask={handleDeleteTask}
                         onToggleTaskStatus={handleToggleTaskStatus}
                         onDuplicateTask={async (task) => {
-                          await taskService.createTask({ ...task, id: undefined, title: `${task.title} (bản sao)`, status: 'TODO', isLocked: false, workspaceId: activeWorkspace?.id || 1 });
+                          await taskService.createTask({ ...task, id: undefined, title: `${task.title} (bản sao)`, status: 'TODO', isLocked: false, workspaceId: activeWorkspace?.id });
                           showToast('Đã nhân bản công việc!');
                           await loadData(activeWorkspace?.id);
                         }}
@@ -982,6 +1084,8 @@ export default function App() {
                         unlockedScheduleIds={unlockedScheduleIds}
                         onUnlockSingle={handleUnlockSingleSchedule}
                         onUnlockSuccess={handleUnlockSuccess}
+                        onLockSingle={handleLockSingleSchedule}
+                        onTogglePrivacyLock={handleTogglePrivacyLock}
                       />
                     ) : (
                       <WeeklyCalendar
@@ -1003,6 +1107,7 @@ export default function App() {
                         unlockedScheduleIds={unlockedScheduleIds}
                         onUnlockSingle={handleUnlockSingleSchedule}
                         onUnlockSuccess={handleUnlockSuccess}
+                        onLockSingle={handleLockSingleSchedule}
                         onTogglePrivacyLock={handleTogglePrivacyLock}
                       />
                     )}
@@ -1046,6 +1151,7 @@ export default function App() {
                 currentDate={currentDate}
                 activeWorkspace={activeWorkspace}
                 onShowToast={showToast}
+                onImportApplied={() => loadData(activeWorkspace?.id)}
                 onScheduleTask={handleScheduleFromAI}
                 onEditTaskDetails={(info) => {
                   openTaskModal({
@@ -1088,35 +1194,138 @@ export default function App() {
       <AutoScheduleModal
         isOpen={isAutoScheduleModalOpen}
         onClose={() => runViewTransition(() => setIsAutoScheduleModalOpen(false))}
-        workspaceId={activeWorkspace?.id || 1}
+        workspaceId={activeWorkspace?.id}
         onApplied={() => loadData(activeWorkspace?.id)}
         onShowToast={showToast}
       />
 
       {/* ── Floating Toast Notification ── */}
-      {toastMessage && (
+      {toast && (
         <div
+          className={`smarttask-toast ${toast.isClosing ? 'toast-exit' : 'toast-enter'}`}
           style={{
             position: 'fixed',
             bottom: 24,
             right: 24,
             zIndex: 99999,
-            background: 'var(--text)',
-            color: 'var(--surface)',
-            padding: '12px 20px',
-            borderRadius: 12,
-            boxShadow: '0 10px 25px rgba(0,0,0,0.25)',
-            fontSize: '0.86rem',
+            background: theme === 'dark' ? 'rgba(23, 37, 84, 0.96)' : 'rgba(15, 23, 42, 0.94)',
+            color: '#FFFFFF',
+            padding: '12px 18px',
+            borderRadius: 14,
+            boxShadow: '0 12px 32px rgba(0,0,0,0.28), 0 2px 8px rgba(0,0,0,0.12)',
+            fontSize: '0.88rem',
             fontWeight: 600,
             display: 'flex',
             alignItems: 'center',
             gap: 10,
-            animation: `${isToastClosing ? 'slideOutToastLeft' : 'slideInToastLeft'} 0.26s cubic-bezier(0.2, 0.75, 0.25, 1) both`,
-            border: '1px solid rgba(255,255,255,0.1)',
+            border: '1px solid rgba(255, 255, 255, 0.16)',
+            backdropFilter: 'blur(16px)',
+            WebkitBackdropFilter: 'blur(16px)',
+            maxWidth: '90vw',
           }}
         >
-          <span>{toastMessage}</span>
+          <div style={{ color: '#10B981', display: 'flex', alignItems: 'center' }}>
+            <CheckCircle2 size={18} />
+          </div>
+          <span style={{ flex: 1 }}>{toast.message}</span>
+          <button
+            type="button"
+            onClick={closeToast}
+            style={{
+              background: 'none',
+              border: 'none',
+              color: 'rgba(255, 255, 255, 0.7)',
+              cursor: 'pointer',
+              padding: 4,
+              borderRadius: 6,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginLeft: 4,
+              transition: 'color 0.15s ease',
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.color = '#fff')}
+            onMouseLeave={(e) => (e.currentTarget.style.color = 'rgba(255, 255, 255, 0.7)')}
+            title="Đóng thông báo"
+          >
+            <X size={15} />
+          </button>
         </div>
+      )}
+
+      {/* ── Modal Cảnh báo thay đổi chưa lưu khi chuyển trang (Navigation Exit) ── */}
+      {showUnsavedExitModal && typeof document !== 'undefined' && createPortal(
+        <div className="settings-custom-modal-backdrop" onClick={() => setShowUnsavedExitModal(false)}>
+          <div className="settings-custom-modal" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+            <div className="settings-modal-header">
+              <div className="settings-modal-title-group">
+                <AlertTriangle size={20} style={{ color: '#F59E0B' }} />
+                <h3 className="settings-modal-title">Bạn có thay đổi chưa lưu</h3>
+              </div>
+              <button
+                type="button"
+                className="close-btn"
+                onClick={() => setShowUnsavedExitModal(false)}
+                title="Đóng"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="settings-modal-body">
+              <p className="settings-modal-desc">
+                Bạn vừa thay đổi cài đặt hoặc cấu hình khung giờ mà chưa lưu lại. Bạn có muốn lưu các thiết lập này trước khi rời đi không?
+              </p>
+            </div>
+
+            <div className="settings-modal-footer">
+              <button
+                type="button"
+                className="btn-modal-cancel"
+                onClick={() => {
+                  setShowUnsavedExitModal(false);
+                  setPendingNav(null);
+                }}
+              >
+                Ở lại
+              </button>
+              <button
+                type="button"
+                className="btn-modal-discard"
+                onClick={() => {
+                  settingsCancelRef.current?.();
+                  setIsSettingsDirty(false);
+                  setShowUnsavedExitModal(false);
+                  if (pendingNav) {
+                    runViewTransition(() => setActiveNav(pendingNav));
+                    setPendingNav(null);
+                  }
+                }}
+              >
+                Không lưu (Bỏ qua)
+              </button>
+              <button
+                type="button"
+                className="btn-modal-confirm"
+                onClick={async () => {
+                  if (settingsSaveRef.current) {
+                    await settingsSaveRef.current();
+                  }
+                  setIsSettingsDirty(false);
+                  setShowUnsavedExitModal(false);
+                  if (pendingNav) {
+                    runViewTransition(() => setActiveNav(pendingNav));
+                    setPendingNav(null);
+                  }
+                }}
+              >
+                <Check size={15} />
+                <span>Lưu thiết lập</span>
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
     </div>
   );

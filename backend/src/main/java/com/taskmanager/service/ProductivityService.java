@@ -1,13 +1,15 @@
 package com.taskmanager.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 import com.taskmanager.client.gemini.GeminiApiClient;
 import com.taskmanager.dto.ProductivityReportDto;
-import com.taskmanager.entity.Category;
-import com.taskmanager.entity.ProductivityLog;
-import com.taskmanager.entity.Task;
-import com.taskmanager.entity.TimeBlock;
+import com.taskmanager.dto.ProductivityReportDto.DailySummaryDto;
+import com.taskmanager.dto.ProductivityReportDto.TaskItemDto;
+import com.taskmanager.entity.DanhMuc;
+import com.taskmanager.entity.NhatKyNangSuat;
+import com.taskmanager.entity.CongViec;
+import com.taskmanager.entity.KhoiThoiGian;
 import com.taskmanager.repository.CategoryRepository;
 import com.taskmanager.repository.ProductivityLogRepository;
 import com.taskmanager.repository.TaskRepository;
@@ -37,7 +39,7 @@ public class ProductivityService {
     private final CategoryRepository categoryRepository;
     private final TimeBlockRepository timeBlockRepository;
     private final GeminiApiClient geminiApiClient;
-    private final ObjectMapper objectMapper;
+    private final JsonMapper objectMapper;
 
     private static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm");
@@ -48,26 +50,26 @@ public class ProductivityService {
                 ? LocalDate.parse(dateStr.trim()) : LocalDate.now(VIETNAM_ZONE);
 
         // Fetch user tasks & categories
-        List<Task> allUserTasks = taskRepository.findByUserId(userId);
-        List<Category> allCategories = categoryRepository.findByUserId(userId);
-        Map<Long, Category> categoryMap = allCategories.stream()
-                .collect(Collectors.toMap(Category::getId, c -> c, (a, b) -> a));
+        List<CongViec> allUserTasks = taskRepository.findByUserId(userId);
+        List<DanhMuc> allCategories = categoryRepository.findByUserId(userId);
+        Map<Long, DanhMuc> categoryMap = allCategories.stream()
+                .collect(Collectors.toMap(DanhMuc::getId, c -> c, (a, b) -> a));
 
         // Fetch time blocks in 7-day range for accurate focus duration & trend
         OffsetDateTime weekStart = reportDate.minusDays(7).atStartOfDay(VIETNAM_ZONE).toOffsetDateTime();
         OffsetDateTime weekEnd = reportDate.plusDays(1).atStartOfDay(VIETNAM_ZONE).toOffsetDateTime();
-        List<TimeBlock> recentTimeBlocks = timeBlockRepository.findByUserIdAndStartTimeBetween(userId, weekStart, weekEnd);
+        List<KhoiThoiGian> recentTimeBlocks = timeBlockRepository.findByUserIdAndStartTimeBetween(userId, weekStart, weekEnd);
 
         // 1. Separate tasks strictly for reportDate
-        List<Task> completedTodayList = allUserTasks.stream()
+        List<CongViec> completedTodayList = allUserTasks.stream()
                 .filter(t -> isCompletedOnDate(t, reportDate))
                 .toList();
 
-        List<Task> scheduledTodayList = allUserTasks.stream()
+        List<CongViec> scheduledTodayList = allUserTasks.stream()
                 .filter(t -> isScheduledOrDueOnDate(t, reportDate))
                 .toList();
 
-        List<Task> overdueList = allUserTasks.stream()
+        List<CongViec> overdueList = allUserTasks.stream()
                 .filter(t -> isOverdueOnDate(t, reportDate))
                 .toList();
 
@@ -76,16 +78,16 @@ public class ProductivityService {
 
         // Total tasks for the day: tasks scheduled/due today or completed today
         Set<Long> todayTaskIds = new HashSet<>();
-        for (Task t : completedTodayList) {
+        for (CongViec t : completedTodayList) {
             if (t.getId() != null) todayTaskIds.add(t.getId());
         }
-        for (Task t : scheduledTodayList) {
+        for (CongViec t : scheduledTodayList) {
             if (t.getId() != null) todayTaskIds.add(t.getId());
         }
         int totalTasksToday = Math.max(todayTaskIds.size(), completedCount);
 
         // 2. Focus minutes & focus sessions calculation
-        List<TimeBlock> todayBlocks = recentTimeBlocks.stream()
+        List<KhoiThoiGian> todayBlocks = recentTimeBlocks.stream()
                 .filter(tb -> tb.getStartTime() != null && tb.getStartTime().atZoneSameInstant(VIETNAM_ZONE).toLocalDate().isEqual(reportDate))
                 .toList();
 
@@ -120,68 +122,57 @@ public class ProductivityService {
         int streak = calculateStreak(allUserTasks, reportDate);
 
         // 6. Map completed and pending task items
-        List<ProductivityReportDto.TaskItemDto> completedItems = completedTodayList.stream()
+        List<TaskItemDto> completedItems = completedTodayList.stream()
                 .map(t -> mapToTaskItemDto(t, categoryMap))
                 .toList();
 
-        List<ProductivityReportDto.TaskItemDto> pendingItems = scheduledTodayList.stream()
+        List<TaskItemDto> pendingItems = scheduledTodayList.stream()
                 .filter(t -> !completedTodayList.contains(t) && !"COMPLETED".equalsIgnoreCase(t.getStatus()) && !"CANCELLED".equalsIgnoreCase(t.getStatus()))
                 .map(t -> mapToTaskItemDto(t, categoryMap))
                 .toList();
 
-        // 7. AI Coach feedback generation
+        // Productivity reports are the one permitted automatic AI call: opening a report is an explicit feature action.
         String aiFeedback = generateFallbackFeedback(score, completedCount, totalTasksToday, totalFocusMinutes);
         String aiStrengths = generateFallbackStrengths(onTimeRate.doubleValue(), completedCount, totalFocusMinutes);
         String aiTips = generateFallbackTips(overdueCount, totalFocusMinutes, totalTasksToday);
+        boolean aiFeedbackGenerated = false;
 
         if (geminiApiClient.isConfigured()) {
             try {
                 String completedTitles = completedTodayList.stream()
-                        .map(Task::getTitle)
+                        .map(CongViec::getTitle)
+                        .filter(Objects::nonNull)
                         .limit(3)
                         .collect(Collectors.joining(", "));
-
                 String prompt = String.format(
-                        "Dữ liệu năng suất ngày %s: Hoàn thành: %d việc (%s). Tổng kế hoạch: %d việc. Thời gian làm việc tập trung: %d phút (%d phiên). Việc trễ hạn: %d. Tỷ lệ đúng hạn: %s%%. Điểm năng suất: %d/100. Chuỗi ngày liên tục: %d.",
-                        reportDate, completedCount, completedTitles.isBlank() ? "không có" : completedTitles, totalTasksToday, totalFocusMinutes, totalFocusSessions, overdueCount, onTimeRate, score, streak);
+                        "Số liệu năng suất ngày %s: hoàn thành %d/%d công việc (%s); tập trung %d phút qua %d phiên; trễ hạn %d; đúng hạn %s%%; điểm %d/100; chuỗi %d ngày.",
+                        reportDate, completedCount, totalTasksToday,
+                        completedTitles.isBlank() ? "không có" : completedTitles,
+                        totalFocusMinutes, totalFocusSessions, overdueCount, onTimeRate, score, streak);
+                String systemInstruction = "Bạn là huấn luyện viên năng suất cá nhân của SmartTask. "
+                        + "Dựa trên số liệu, trả về duy nhất JSON hợp lệ gồm các chuỗi feedback, strengths, tips. "
+                        + "Mỗi nội dung ngắn gọn, khích lệ và không bịa thêm dữ liệu.";
 
-                String systemInstruction = "Vai trò: Bạn là AI Huấn luyện viên Năng suất Cá nhân (Productivity Coach) của SmartTask AI.\n"
-                        + "Nhiệm vụ: Dựa vào số liệu thực tế, hãy đưa ra đánh giá khích lệ, phân tích điểm mạnh và lời khuyên thiết thực cho ngày mai.\n"
-                        + "Trả về đúng định dạng JSON:\n"
-                        + "{\n"
-                        + "  \"feedback\": \"Đánh giá tổng quan 1-2 câu ngắn gọn, truyền cảm hứng và bám sát số liệu\",\n"
-                        + "  \"strengths\": \"1 điểm mạnh nổi bật nhất của người dùng hôm nay\",\n"
-                        + "  \"tips\": \"1-2 lời khuyên hành động cụ thể cho ngày mai\"\n"
-                        + "}";
-
-                Optional<String> jsonOpt = geminiApiClient.generateJsonResponse(systemInstruction, prompt);
-                if (jsonOpt.isPresent()) {
-                    String clean = jsonOpt.get().trim();
-                    if (clean.startsWith("```json")) clean = clean.substring(7);
-                    if (clean.startsWith("```")) clean = clean.substring(3);
-                    if (clean.endsWith("```")) clean = clean.substring(0, clean.length() - 3);
-                    clean = clean.trim();
-
-                    JsonNode node = objectMapper.readTree(clean);
-                    if (node.has("feedback") && !node.path("feedback").asText().isBlank()) {
-                        aiFeedback = node.path("feedback").asText();
-                    }
-                    if (node.has("strengths") && !node.path("strengths").asText().isBlank()) {
-                        aiStrengths = node.path("strengths").asText();
-                    }
-                    if (node.has("tips") && !node.path("tips").asText().isBlank()) {
-                        aiTips = node.path("tips").asText();
+                Optional<String> generated = geminiApiClient.generateJsonResponse(systemInstruction, prompt);
+                if (generated.isPresent()) {
+                    JsonNode node = objectMapper.readTree(stripJsonCodeFence(generated.get()));
+                    String feedback = readAiText(node, "feedback", "", 600);
+                    if (!feedback.isBlank()) {
+                        aiFeedback = feedback;
+                        aiStrengths = readAiText(node, "strengths", aiStrengths, 300);
+                        aiTips = readAiText(node, "tips", aiTips, 500);
+                        aiFeedbackGenerated = true;
                     }
                 }
             } catch (Exception e) {
-                log.warn("Lỗi khi sinh nhận xét AI Coach qua Gemini: {}", e.getMessage());
+                log.warn("Không thể tạo nhận xét AI Coach ({}).", e.getClass().getSimpleName());
             }
         }
 
         // 8. Save or update ProductivityLog in PostgreSQL
         try {
-            ProductivityLog logEntity = productivityLogRepository.findByUserIdAndReportDate(userId, reportDate)
-                    .orElse(ProductivityLog.builder()
+            NhatKyNangSuat logEntity = productivityLogRepository.findByUserIdAndReportDate(userId, reportDate)
+                    .orElse(NhatKyNangSuat.builder()
                             .userId(userId)
                             .reportDate(reportDate)
                             .build());
@@ -193,11 +184,11 @@ public class ProductivityService {
             logEntity.setAiFeedback(aiFeedback);
             productivityLogRepository.save(logEntity);
         } catch (Exception e) {
-            log.warn("Không thể lưu ProductivityLog: {}", e.getMessage());
+            log.warn("Không thể lưu ProductivityLog ({}).", e.getClass().getSimpleName());
         }
 
         // 9. Build past 7-day trend with real historical data
-        List<ProductivityReportDto.DailySummaryDto> trends = buildWeekTrends(allUserTasks, recentTimeBlocks, reportDate);
+        List<DailySummaryDto> trends = buildWeekTrends(allUserTasks, recentTimeBlocks, reportDate);
 
         // 10. Dynamic category distribution
         Map<String, Integer> catDist = buildCategoryDistribution(allUserTasks, categoryMap, reportDate);
@@ -211,6 +202,7 @@ public class ProductivityService {
                 .onTimeRate(onTimeRate)
                 .overdueTaskCount(overdueCount)
                 .productivityScore(score)
+                .aiFeedbackGenerated(aiFeedbackGenerated)
                 .currentStreakDays(streak)
                 .completedTaskItems(completedItems)
                 .pendingTaskItems(pendingItems)
@@ -222,7 +214,21 @@ public class ProductivityService {
                 .build();
     }
 
-    private boolean isCompletedOnDate(Task t, LocalDate date) {
+    private String stripJsonCodeFence(String text) {
+        String clean = text == null ? "" : text.trim();
+        if (clean.startsWith("```json")) clean = clean.substring(7);
+        else if (clean.startsWith("```")) clean = clean.substring(3);
+        if (clean.endsWith("```")) clean = clean.substring(0, clean.length() - 3);
+        return clean.trim();
+    }
+
+    private String readAiText(JsonNode node, String field, String fallback, int maxLength) {
+        String value = node.path(field).asString("").trim();
+        if (value.isBlank()) return fallback;
+        return value.length() <= maxLength ? value : value.substring(0, maxLength).trim();
+    }
+
+    private boolean isCompletedOnDate(CongViec t, LocalDate date) {
         if (!"COMPLETED".equalsIgnoreCase(t.getStatus())) {
             return false;
         }
@@ -241,7 +247,7 @@ public class ProductivityService {
         return false;
     }
 
-    private boolean isScheduledOrDueOnDate(Task t, LocalDate date) {
+    private boolean isScheduledOrDueOnDate(CongViec t, LocalDate date) {
         if (t.getDueDate() != null && t.getDueDate().atZoneSameInstant(VIETNAM_ZONE).toLocalDate().isEqual(date)) {
             return true;
         }
@@ -254,7 +260,7 @@ public class ProductivityService {
         return false;
     }
 
-    private boolean isOverdueOnDate(Task t, LocalDate date) {
+    private boolean isOverdueOnDate(CongViec t, LocalDate date) {
         if ("COMPLETED".equalsIgnoreCase(t.getStatus()) || "CANCELLED".equalsIgnoreCase(t.getStatus())) {
             return false;
         }
@@ -282,7 +288,7 @@ public class ProductivityService {
         return (int) Math.max(10, Math.min(100, Math.round(totalScore)));
     }
 
-    private int calculateStreak(List<Task> allTasks, LocalDate anchorDate) {
+    private int calculateStreak(List<CongViec> allTasks, LocalDate anchorDate) {
         int streak = 0;
         LocalDate cur = anchorDate;
         // Check if anchorDate has any completed tasks; if not and anchorDate is today, start check from yesterday
@@ -304,11 +310,11 @@ public class ProductivityService {
         return streak;
     }
 
-    private List<ProductivityReportDto.DailySummaryDto> buildWeekTrends(
-            List<Task> allTasks,
-            List<TimeBlock> recentTimeBlocks,
+    private List<DailySummaryDto> buildWeekTrends(
+            List<CongViec> allTasks,
+            List<KhoiThoiGian> recentTimeBlocks,
             LocalDate anchorDate) {
-        List<ProductivityReportDto.DailySummaryDto> list = new ArrayList<>();
+        List<DailySummaryDto> list = new ArrayList<>();
         String[] dayNames = {"CN", "T2", "T3", "T4", "T5", "T6", "T7"};
 
         for (int i = 6; i >= 0; i--) {
@@ -339,7 +345,7 @@ public class ProductivityService {
             int actualFocus = Math.max(dayTaskFocus, dayBlockFocus);
             int dayScore = calculateScore(dayTotal, dayCompleted, actualFocus, 100.0, 0);
 
-            list.add(ProductivityReportDto.DailySummaryDto.builder()
+            list.add(DailySummaryDto.builder()
                     .date(d)
                     .dayOfWeek(dayName)
                     .completedTasks(dayCompleted)
@@ -351,13 +357,13 @@ public class ProductivityService {
     }
 
     private Map<String, Integer> buildCategoryDistribution(
-            List<Task> allTasks,
-            Map<Long, Category> categoryMap,
+            List<CongViec> allTasks,
+            Map<Long, DanhMuc> categoryMap,
             LocalDate reportDate) {
         Map<String, Integer> catDist = new LinkedHashMap<>();
 
         // Group tasks scheduled/due/completed on reportDate
-        List<Task> targetTasks = allTasks.stream()
+        List<CongViec> targetTasks = allTasks.stream()
                 .filter(t -> isCompletedOnDate(t, reportDate) || isScheduledOrDueOnDate(t, reportDate))
                 .toList();
 
@@ -369,7 +375,7 @@ public class ProductivityService {
                     .toList();
         }
 
-        for (Task t : targetTasks) {
+        for (CongViec t : targetTasks) {
             String catName = "Chung";
             if (t.getCategoryId() != null && categoryMap.containsKey(t.getCategoryId())) {
                 catName = categoryMap.get(t.getCategoryId()).getName();
@@ -387,11 +393,11 @@ public class ProductivityService {
         return catDist;
     }
 
-    private ProductivityReportDto.TaskItemDto mapToTaskItemDto(Task t, Map<Long, Category> categoryMap) {
+    private TaskItemDto mapToTaskItemDto(CongViec t, Map<Long, DanhMuc> categoryMap) {
         String catName = "Chung";
         String catColor = "#6C5CE7";
         if (t.getCategoryId() != null && categoryMap.containsKey(t.getCategoryId())) {
-            Category c = categoryMap.get(t.getCategoryId());
+            DanhMuc c = categoryMap.get(t.getCategoryId());
             catName = c.getName();
             if (c.getColorCode() != null && !c.getColorCode().isBlank()) {
                 catColor = c.getColorCode();
@@ -409,7 +415,7 @@ public class ProductivityService {
                 ? t.getActualDurationMinutes()
                 : (t.getEstimatedDurationMinutes() != null && t.getEstimatedDurationMinutes() > 0 ? t.getEstimatedDurationMinutes() : 30);
 
-        return ProductivityReportDto.TaskItemDto.builder()
+        return TaskItemDto.builder()
                 .id(t.getId())
                 .title(t.getTitle())
                 .priority(t.getPriority() != null ? t.getPriority() : "MEDIUM")

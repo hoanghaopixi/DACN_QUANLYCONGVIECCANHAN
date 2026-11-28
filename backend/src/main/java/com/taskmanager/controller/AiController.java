@@ -5,10 +5,12 @@ import com.taskmanager.dto.SubtaskDto;
 import com.taskmanager.dto.request.AiParseTaskRequest;
 import com.taskmanager.dto.response.AiParseTaskResponse;
 import com.taskmanager.service.AiService;
+import com.taskmanager.service.ScheduleImportService;
 import com.taskmanager.util.UserResolver;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -16,15 +18,16 @@ import java.util.List;
 @Slf4j
 @RestController
 @RequestMapping("/ai")
-@CrossOrigin(origins = "*")
 public class AiController {
 
     private final AiService aiService;
     private final UserResolver userResolver;
+    private final ScheduleImportService scheduleImportService;
 
-    public AiController(AiService aiService, UserResolver userResolver) {
+    public AiController(AiService aiService, UserResolver userResolver, ScheduleImportService scheduleImportService) {
         this.aiService = aiService;
         this.userResolver = userResolver;
+        this.scheduleImportService = scheduleImportService;
     }
 
     @PostMapping("/parse-task")
@@ -32,11 +35,9 @@ public class AiController {
             @RequestBody AiParseTaskRequest request,
             HttpServletRequest servletRequest) {
 
-        if (request.getUserId() == null) {
-            request.setUserId(userResolver.resolveUserId(servletRequest));
-        }
-
-        log.info("Nhận yêu cầu bóc tách câu lệnh AI từ user {}: '{}'", request.getUserId(), request.getPrompt());
+        Long userId = userResolver.resolveUserId(servletRequest);
+        request.setUserId(userId);
+        log.info("Nhận yêu cầu bóc tách câu lệnh AI từ user {}", userId);
         AiParseTaskResponse response = aiService.parseTaskFromNaturalLanguage(request);
         return ResponseEntity.ok(response);
     }
@@ -55,7 +56,7 @@ public class AiController {
             @RequestBody com.taskmanager.dto.request.AiBreakdownRequest request,
             HttpServletRequest servletRequest) {
         Long userId = userResolver.resolveUserId(servletRequest);
-        log.info("Nhận yêu cầu phân rã công việc trực tiếp bằng Gemini AI cho tiêu đề '{}' từ user {}", request.getTitle(), userId);
+        log.info("Nhận yêu cầu phân rã công việc trực tiếp bằng Gemini AI từ user {}", userId);
         return ResponseEntity.ok(aiService.breakdownTaskByPrompt(userId, request));
     }
 
@@ -69,5 +70,22 @@ public class AiController {
         }
         log.info("Nhận yêu cầu tự động xếp lịch AI từ user {}", userId);
         return ResponseEntity.ok(aiService.autoSchedule(userId, request));
+    }
+
+    @PostMapping(value = "/import-schedule/preview", consumes = "multipart/form-data")
+    public ResponseEntity<com.taskmanager.dto.ScheduleImportDto.Preview> previewScheduleImport(
+            @RequestParam("files") List<MultipartFile> files,
+            @RequestParam(value = "prompt", required = false) String prompt,
+            HttpServletRequest servletRequest) {
+        Long userId = userResolver.resolveUserId(servletRequest);
+        return ResponseEntity.ok(scheduleImportService.preview(userId, files, prompt));
+    }
+
+    @PostMapping("/import-schedule/apply")
+    public ResponseEntity<com.taskmanager.dto.ScheduleImportDto.ApplyResult> applyScheduleImport(
+            @RequestBody com.taskmanager.dto.ScheduleImportDto.ApplyRequest request,
+            HttpServletRequest servletRequest) {
+        Long userId = userResolver.resolveUserId(servletRequest);
+        return ResponseEntity.ok(scheduleImportService.apply(userId, request));
     }
 }

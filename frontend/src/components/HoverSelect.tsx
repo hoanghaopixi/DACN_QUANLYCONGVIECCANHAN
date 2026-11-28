@@ -116,7 +116,9 @@ export default function HoverSelect({
       const availableSpace = placement === 'bottom' ? spaceBelow : spaceAbove;
       const maxHeight = Math.max(48, Math.min(320, availableSpace));
       const height = Math.min(menu.scrollHeight, maxHeight);
-      const width = Math.max(1, Math.min(rect.width, viewportWidth - edge * 2));
+      const isTimeSelect = className.split(/\s+/).includes('time-select');
+      const minCalculatedWidth = isTimeSelect ? 104 : Math.max(1, rect.width);
+      const width = Math.max(minCalculatedWidth, Math.min(rect.width, viewportWidth - edge * 2));
       const left = Math.max(edge, Math.min(rect.left, viewportWidth - width - edge));
       const top = placement === 'bottom'
         ? Math.max(edge, Math.min(rect.bottom + 6, lowerBoundary - height))

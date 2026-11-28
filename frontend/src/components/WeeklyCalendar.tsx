@@ -6,6 +6,7 @@ import { taskService } from '../services/taskService';
 import PrivacyCalloutTooltip from './PrivacyCalloutTooltip';
 import PrivacyCalloutPopover from './PrivacyCalloutPopover';
 import EyeLockIcon from './EyeLockIcon';
+import { formatApiErrorMessage } from '../utils/apiErrorHandler';
 
 interface WeeklyCalendarProps {
   timeBlocks: (TimeBlock & { isRecurring?: boolean; subtext?: string; colorOverride?: string })[];
@@ -24,6 +25,7 @@ interface WeeklyCalendarProps {
   isPrivacyUnlocked?: boolean;
   unlockedScheduleIds?: Set<number>;
   onUnlockSingle?: (id: number) => void;
+  onLockSingle?: (id: number) => void;
   onUnlockPrivacy?: () => void;
   onUnlockSuccess?: () => void;
   onTogglePrivacyLock?: () => void;
@@ -34,6 +36,7 @@ interface WeeklyCalendarProps {
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
 // 60px per hour = exact 1px per minute
 const HOUR_HEIGHT = 60;
+const TOTAL_GRID_HEIGHT = 24 * HOUR_HEIGHT + 24; // 1464px (24 hours * 60px + 24px end label spacer)
 
 const getBaseWeekDays = () => {
   const now = new Date();
@@ -170,8 +173,7 @@ export default function WeeklyCalendar({
   isPrivacyUnlocked = false,
   unlockedScheduleIds,
   onUnlockSingle,
-  onUnlockPrivacy,
-  onUnlockSuccess,
+  onLockSingle,
   onTogglePrivacyLock,
   focusedTaskId,
 }: WeeklyCalendarProps) {
@@ -180,11 +182,41 @@ export default function WeeklyCalendar({
   const [draggingBlockId, setDraggingBlockId] = useState<number | null>(null);
   const [activeLockedBlockId, setActiveLockedBlockId] = useState<number | null>(null);
   const [activeLockedBlockRect, setActiveLockedBlockRect] = useState<DOMRect | null>(null);
+  const hoverLeaveTimerRef = useRef<number | null>(null);
+
+  const clearHoverLeaveTimer = () => {
+    if (hoverLeaveTimerRef.current !== null) {
+      window.clearTimeout(hoverLeaveTimerRef.current);
+      hoverLeaveTimerRef.current = null;
+    }
+  };
+
+  const handleBlockMouseEnter = (blockId: number, rect?: DOMRect) => {
+    clearHoverLeaveTimer();
+    setHoveredBlockId(blockId);
+    if (rect) setHoveredBlockRect(rect);
+  };
+
+  const handleBlockMouseLeave = (blockId: number) => {
+    clearHoverLeaveTimer();
+    hoverLeaveTimerRef.current = window.setTimeout(() => {
+      setHoveredBlockId((curr) => (curr === blockId ? null : curr));
+      setHoveredBlockRect(null);
+      hoverLeaveTimerRef.current = null;
+    }, 180);
+  };
+
+  useEffect(() => {
+    return () => {
+      clearHoverLeaveTimer();
+    };
+  }, []);
 
   useEffect(() => {
     const scrollEl = scrollRef.current;
     if (!scrollEl) return;
     const handleScroll = () => {
+      clearHoverLeaveTimer();
       if (hoveredBlockId !== null) {
         setHoveredBlockId(null);
         setHoveredBlockRect(null);
@@ -194,27 +226,49 @@ export default function WeeklyCalendar({
     return () => scrollEl.removeEventListener('scroll', handleScroll);
   }, [hoveredBlockId]);
 
-  const handleToggleLockTask = async (e: React.MouseEvent, block: any) => {
+  const handleLockTaskImmediately = (e: React.MouseEvent, block: any) => {
     e.stopPropagation();
-    const newLocked = !block.isLocked;
+    // Đóng hover popover ngay lập tức để thẻ co lại về trạng thái tĩnh và chuyển thành card xám
+    setHoveredBlockId(null);
+    setHoveredBlockRect(null);
+    clearHoverLeaveTimer();
+
+    // Khóa lại lịch trình này để ẩn về card xám ngay lập tức
+    if (onLockSingle) {
+      onLockSingle(block.id);
+    } else {
+      onTogglePrivacyLock?.();
+    }
+  };
+
+  const handleLockNewTaskImmediately = async (e: React.MouseEvent, block: any) => {
+    e.stopPropagation();
+    // Đóng hover popover ngay lập tức
+    setHoveredBlockId(null);
+    setHoveredBlockRect(null);
+    clearHoverLeaveTimer();
+
     try {
-      await taskService.updateTask(block.id, { isLocked: newLocked });
+      await taskService.updateTask(block.id, { isLocked: true });
+      if (onLockSingle) {
+        onLockSingle(block.id);
+      } else {
+        onTogglePrivacyLock?.();
+      }
       if (onReload) {
         await onReload();
       }
       if (onShowToast) {
-        onShowToast(
-          newLocked
-            ? 'Đã khóa lịch trình này vào chế độ riêng tư!'
-            : 'Đã hủy khóa riêng tư cho lịch trình này!'
-        );
+        onShowToast('Đã khóa lịch trình này vào chế độ riêng tư!');
       }
     } catch (err: any) {
       if (onShowToast) {
-        onShowToast('Lỗi khi cập nhật trạng thái khóa: ' + (err.message || ''));
+        onShowToast(formatApiErrorMessage(err, 'Lỗi khi khóa lịch trình!'));
       }
     }
   };
+
+
 
   // Global drag-end cleanup to ensure dragged card never stays faded (opacity 0.45)
   useEffect(() => {
@@ -233,6 +287,27 @@ export default function WeeklyCalendar({
 
   // ── Quick Duplicate Popover (Bấm vào nút Nhân bản -> Hiện ngay bên cạnh thẻ lịch trình) ──
   const [duplicateBlockId, setDuplicateBlockId] = useState<number | null>(null);
+  const [isClosingDuplicate, setIsClosingDuplicate] = useState(false);
+  const duplicateClosingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const openDuplicatePopover = (id: number) => {
+    if (duplicateClosingTimer.current) {
+      clearTimeout(duplicateClosingTimer.current);
+      duplicateClosingTimer.current = null;
+    }
+    setIsClosingDuplicate(false);
+    setDuplicateBlockId(id);
+  };
+
+  const closeDuplicatePopover = () => {
+    if (!duplicateBlockId || isClosingDuplicate) return;
+    setIsClosingDuplicate(true);
+    duplicateClosingTimer.current = setTimeout(() => {
+      setDuplicateBlockId(null);
+      setIsClosingDuplicate(false);
+    }, 160);
+  };
+
   const [duplicateMode, setDuplicateMode] = useState<'days' | 'week' | 'day'>('days');
   const [customUnitsCount, setCustomUnitsCount] = useState<number>(1);
   const [selectedDaysOfWeek, setSelectedDaysOfWeek] = useState<number[]>([1, 3, 5]); // 1: T2, 3: T4, 5: T6
@@ -261,11 +336,11 @@ export default function WeeklyCalendar({
 
   // Close duplicate popover on outside click
   useEffect(() => {
-    if (!duplicateBlockId) return;
-    const handleDismiss = () => setDuplicateBlockId(null);
+    if (!duplicateBlockId || isClosingDuplicate) return;
+    const handleDismiss = () => closeDuplicatePopover();
     window.addEventListener('click', handleDismiss);
     return () => window.removeEventListener('click', handleDismiss);
-  }, [duplicateBlockId]);
+  }, [duplicateBlockId, isClosingDuplicate]);
 
   // ── Action Handlers: Delete, Complete, Duplicate ──
   const handleDeleteBlock = async (e: React.MouseEvent, block: any) => {
@@ -319,10 +394,10 @@ export default function WeeklyCalendar({
     e.stopPropagation();
     e.preventDefault();
     if (duplicateBlockId === block.id) {
-      setDuplicateBlockId(null);
+      closeDuplicatePopover();
       return;
     }
-    setDuplicateBlockId(block.id);
+    openDuplicatePopover(block.id);
     setDuplicateMode('days'); // Mặc định mở tab "Theo Thứ" (cấu hình Thứ riêng biệt theo yêu cầu)
     setCustomUnitsCount(1);
     setDuplicateTargetScope('next_week');
@@ -443,7 +518,7 @@ export default function WeeklyCalendar({
             endTime: formatOffset(newEnd),
             estimatedDurationMinutes: block.estimatedDurationMinutes,
             colorCode: matchedCategory?.colorCode || block.colorOverride,
-            workspaceId: block.workspaceId || 1,
+            workspaceId: block.workspaceId,
           });
 
           createdCount++;
@@ -513,7 +588,7 @@ export default function WeeklyCalendar({
           endTime: formatOffset(newEnd),
           estimatedDurationMinutes: block.estimatedDurationMinutes,
           colorCode: block.colorOverride,
-          workspaceId: block.workspaceId || 1,
+          workspaceId: block.workspaceId,
         });
 
         createdCount++;
@@ -593,7 +668,7 @@ export default function WeeklyCalendar({
           endTime: formatOffset(newEnd),
           estimatedDurationMinutes: block.estimatedDurationMinutes,
           colorCode: block.colorOverride,
-          workspaceId: block.workspaceId || 1,
+          workspaceId: block.workspaceId,
         });
 
         createdCount++;
@@ -662,71 +737,80 @@ export default function WeeklyCalendar({
   const getCategoryStyles = (categoryType: string, colorOverride?: string) => {
     if (colorOverride === '#3B82F6') {
       return {
-        borderLeft: '3px solid #3B82F6',
+        border: '1px solid #93C5FD',
+        borderLeft: '4.5px solid #2563EB',
         backgroundColor: '#EFF6FF',
-        titleColor: '#1E40AF',
-        timeColor: '#3B82F6',
+        titleColor: '#0F172A',
+        timeColor: '#334155',
       };
     }
     if (colorOverride === '#8B5CF6') {
       return {
-        borderLeft: '3px solid #8B5CF6',
-        backgroundColor: '#F3E8FF',
-        titleColor: '#5B21B6',
-        timeColor: '#7C3AED',
+        border: '1px solid #C4B5FD',
+        borderLeft: '4.5px solid #7C3AED',
+        backgroundColor: '#F5EEFF',
+        titleColor: '#0F172A',
+        timeColor: '#334155',
       };
     }
     if (colorOverride === '#10B981') {
       return {
-        borderLeft: '3px solid #10B981',
+        border: '1px solid #86EFAC',
+        borderLeft: '4.5px solid #059669',
         backgroundColor: '#ECFDF5',
-        titleColor: '#065F46',
-        timeColor: '#059669',
+        titleColor: '#0F172A',
+        timeColor: '#334155',
       };
     }
     if (colorOverride === '#F59E0B') {
       return {
-        borderLeft: '3px solid #F59E0B',
+        border: '1px solid #FCD34D',
+        borderLeft: '4.5px solid #D97706',
         backgroundColor: '#FFFBEB',
-        titleColor: '#92400E',
-        timeColor: '#D97706',
+        titleColor: '#0F172A',
+        timeColor: '#334155',
       };
     }
     switch (categoryType) {
       case 'STUDY':
         return {
-          borderLeft: '3px solid #3B82F6',
+          border: '1px solid #93C5FD',
+          borderLeft: '4.5px solid #2563EB',
           backgroundColor: '#EFF6FF',
-          titleColor: '#1E40AF',
-          timeColor: '#3B82F6',
+          titleColor: '#0F172A',
+          timeColor: '#334155',
         };
       case 'WORK':
         return {
-          borderLeft: '3px solid #8B5CF6',
-          backgroundColor: '#F3E8FF',
-          titleColor: '#5B21B6',
-          timeColor: '#7C3AED',
+          border: '1px solid #C4B5FD',
+          borderLeft: '4.5px solid #7C3AED',
+          backgroundColor: '#F5EEFF',
+          titleColor: '#0F172A',
+          timeColor: '#334155',
         };
       case 'HEALTH':
         return {
-          borderLeft: '3px solid #10B981',
+          border: '1px solid #86EFAC',
+          borderLeft: '4.5px solid #059669',
           backgroundColor: '#ECFDF5',
-          titleColor: '#065F46',
-          timeColor: '#059669',
+          titleColor: '#0F172A',
+          timeColor: '#334155',
         };
       case 'ENTERTAINMENT':
         return {
-          borderLeft: '3px solid #F59E0B',
+          border: '1px solid #FCD34D',
+          borderLeft: '4.5px solid #D97706',
           backgroundColor: '#FFFBEB',
-          titleColor: '#92400E',
-          timeColor: '#D97706',
+          titleColor: '#0F172A',
+          timeColor: '#334155',
         };
       default:
         return {
-          borderLeft: '3px solid #6C5CE7',
-          backgroundColor: '#F0EDFF',
-          titleColor: '#5A4BD1',
-          timeColor: '#6C5CE7',
+          border: '1px solid #A5B4FC',
+          borderLeft: '4.5px solid #4F46E5',
+          backgroundColor: '#EEF2FF',
+          titleColor: '#0F172A',
+          timeColor: '#334155',
         };
     }
   };
@@ -929,65 +1013,136 @@ export default function WeeklyCalendar({
                     const colWidthPercent = 100 / totalCols;
                     const leftPercent = colIndex * colWidthPercent;
 
-                    // Tính toán độ scale linh động, vừa khít nội dung khi hover (đảm bảo không bao giờ tràn mép)
-                    let calculatedTop = top;
-                    let calculatedLeft: string | undefined = '3px';
-                    let calculatedRight: string | undefined = 'auto';
-                    let calculatedWidth = 'calc(100% - 6px)';
-                    // CHỈ card ở cột cuối cùng sát mép phải (Chủ Nhật hoặc cột ngoài cùng bên phải) mới hiển thị lệch vào
-                    const isRightmostEdge = DAYS.length > 1 && dayIndex === DAYS.length - 1;
-                    const hoverCardWidth = 220;
+                    // Kích thước tối ưu cho thẻ hover: 215px đảm bảo hiển thị trọn vẹn tiêu đề, ghi chú và thanh 3 nút thao tác
+                    const hoverCardWidth = 215;
+                    const ESTIMATED_HOVER_HEIGHT = 152;
 
                     const isScheduleUnlocked = isPrivacyUnlocked || Boolean(unlockedScheduleIds && unlockedScheduleIds.has(block.id));
                     const isLockedSchedule = Boolean(block.isLocked && !isScheduleUnlocked);
 
-                    if (isHovered && !isLockedSchedule) {
-                      calculatedTop = Math.max(0, top - 4);
-                      calculatedWidth = `${hoverCardWidth}px`;
 
-                      if (DAYS.length === 1) {
-                        // Chế độ xem 1 ngày: cột rất rộng
-                        if (totalCols > 1) {
-                          calculatedLeft = `calc(${leftPercent}% + 2px)`;
-                          calculatedRight = 'auto';
-                          calculatedWidth = `max(calc(${colWidthPercent}% - 4px), ${hoverCardWidth}px)`;
-                        } else {
-                          calculatedLeft = '3px';
-                          calculatedRight = 'auto';
-                          calculatedWidth = 'calc(100% - 6px)';
-                        }
-                      } else if (isRightmostEdge) {
-                        // CHỈ CARD CUỐI BÊN PHẢI (Chủ Nhật sát mép phải):
-                        // Luôn neo mép phải '2px', mở rộng lệch sang TRÁI -> 100% không bao giờ tràn mép phải lịch!
-                        calculatedRight = '2px';
-                        calculatedLeft = 'auto';
-                      } else if (dayIndex === 0) {
-                        // Sát mép trái (Thứ Hai):
-                        // Luôn neo mép trái '2px', mở rộng sang PHẢI -> 100% không bao giờ tràn vào cột giờ bên trái!
-                        calculatedLeft = '2px';
-                        calculatedRight = 'auto';
+                    // Phân loại vị trí cột để xử lý hướng bung nở khi hover:
+                    // 1. Cột sát biên trái lịch (Thứ Hai / Day 0 khi ở cột đầu tiên): neo trái, bung sang phải
+                    const isFarLeftEdge = DAYS.length > 1 ? (dayIndex === 0 && colIndex === 0) : (totalCols > 1 && colIndex === 0);
+                    // 2. Cột sát biên phải lịch (Chủ Nhật / Day cuối khi ở cột cuối cùng): neo phải, bung sang trái
+                    const isFarRightEdge = DAYS.length > 1 ? (dayIndex === DAYS.length - 1 && colIndex === totalCols - 1) : (totalCols > 1 && colIndex === totalCols - 1);
+                    // 3. Các lịch trình NẰM PHÍA BÊN TRONG CALENDAR (Thứ Ba, Thứ Tư, Thứ Năm, Thứ Sáu, Thứ Bảy):
+                    // CĂN GIỮA (CENTERED) hoàn hảo theo đúng trục cột, bung nở cân đối 2 phía, không bị lệch lẹo!
+                    const isInnerCol = !isFarLeftEdge && !isFarRightEdge && (DAYS.length > 1 || totalCols > 1);
+
+                    // Chỉ neo cạnh đáy (để nở ngược lên trên) khi task thực sự quá sát đáy 1440px và nở xuống dưới sẽ tràn qua footer!
+                    const wouldOverflowBottom = top + ESTIMATED_HOVER_HEIGHT > TOTAL_GRID_HEIGHT - 6;
+                    const isNearBottom = wouldOverflowBottom;
+
+                    let calculatedTop: number | undefined = top;
+                    let calculatedBottom: string | undefined = undefined;
+                    let calculatedLeft: string | undefined = '3px';
+                    let calculatedRight: string | undefined = 'auto';
+                    let calculatedWidth = 'calc(100% - 6px)';
+                    let calculatedTransform = 'none';
+
+                    // Tính toán hướng mở linh động cho Quick Duplicate Popover (Nhân bản lịch trình):
+                    // - Nửa phải của tuần (T5, T6, T7, CN): Mở sang TRÁI (right: calc(100% + 8px)) để không tràn ra ngoài calendar
+                    // - Nửa trái của tuần (T2, T3, T4): Mở sang PHẢI (left: calc(100% + 8px))
+                    // - View 1 ngày đơn: Căn lề trong thẻ (right: 8px) và nở lên trên / xuống dưới
+                    const isSingleDayView = DAYS.length === 1;
+                    const isFlyoutOpensLeft = !isSingleDayView && (dayIndex >= 3 || (dayIndex === 2 && colIndex > 0));
+                    const isFlyoutNearBottom = isNearBottom || top > 900;
+
+                    const duplicateFlyoutStyle: React.CSSProperties = {
+                      position: 'absolute',
+                      width: 280,
+                      zIndex: 99999,
+                      background: 'var(--surface, #FFFFFF)',
+                      borderRadius: 14,
+                      border: '1.5px solid #FCD34D',
+                      boxShadow: '0 16px 36px -6px rgba(217, 119, 6, 0.35), 0 4px 16px rgba(0,0,0,0.18)',
+                      padding: '10px 10px 8px',
+                      boxSizing: 'border-box',
+                      cursor: 'default',
+                    };
+
+                    if (isSingleDayView) {
+                      if (totalCols > 1) {
+                        const isColRight = colIndex >= totalCols / 2;
+                        duplicateFlyoutStyle[isColRight ? 'right' : 'left'] = 'calc(100% + 8px)';
+                        if (isFlyoutNearBottom) duplicateFlyoutStyle.bottom = 0;
+                        else duplicateFlyoutStyle.top = 0;
                       } else {
-                        // Tất cả các ngày ở giữa (Thứ Ba, Thứ Tư, Thứ Năm, Thứ Sáu, Thứ Bảy):
-                        // Căn giữa cột ngày để nở đều 2 bên, không bị lệch vào mép
-                        calculatedLeft = `calc(50% - ${hoverCardWidth / 2}px)`;
-                        calculatedRight = 'auto';
+                        duplicateFlyoutStyle.right = 8;
+                        if (isFlyoutNearBottom) duplicateFlyoutStyle.bottom = 'calc(100% + 8px)';
+                        else duplicateFlyoutStyle.top = 'calc(100% + 8px)';
                       }
                     } else {
+                      if (isFlyoutOpensLeft) {
+                        duplicateFlyoutStyle.right = 'calc(100% + 8px)';
+                      } else {
+                        duplicateFlyoutStyle.left = 'calc(100% + 8px)';
+                      }
+                      if (isFlyoutNearBottom) duplicateFlyoutStyle.bottom = 0;
+                      else duplicateFlyoutStyle.top = 0;
+                    }
+
+                    if (isHovered && !isLockedSchedule) {
+                      if (isNearBottom) {
+                        // Neo ở cạnh dưới để thẻ tự động nở lên trên (upwards)
+                        const taskBottom = Math.min(top + height, TOTAL_GRID_HEIGHT - 4);
+                        const bottomOffset = Math.max(4, TOTAL_GRID_HEIGHT - taskBottom);
+                        calculatedBottom = `${bottomOffset}px`;
+                        calculatedTop = undefined;
+                      } else {
+                        // Neo ở cạnh trên: nở xuống dưới tự nhiên, đỉnh không tràn lên trên 0px
+                        calculatedTop = Math.max(2, top);
+                        calculatedBottom = undefined;
+                      }
+
+                      if (isInnerCol) {
+                        // CÁC LỊCH TRÌNH NẰM PHÍA BÊN TRONG CALENDAR:
+                        // Căn giữa trục ngang cân đối (centered), bung nở đều sang 2 bên
+                        calculatedLeft = `calc(${leftPercent + colWidthPercent / 2}%)`;
+                        calculatedRight = 'auto';
+                        calculatedWidth = `max(calc(${colWidthPercent}% - 4px), ${hoverCardWidth}px)`;
+                        calculatedTransform = 'translateX(-50%)';
+                      } else if (isFarRightEdge) {
+                        // CỘT SÁT BIÊN PHẢI (Chủ Nhật):
+                        // Neo sát lề phải, mở rộng sang TRÁI -> 100% không tràn ra ngoài calendar
+                        calculatedRight = totalCols > 1 ? `calc(${100 - leftPercent - colWidthPercent}% + 2px)` : '2px';
+                        calculatedLeft = 'auto';
+                        calculatedWidth = `max(calc(${colWidthPercent}% - 4px), ${hoverCardWidth}px)`;
+                        calculatedTransform = 'none';
+                      } else if (isFarLeftEdge) {
+                        // CỘT SÁT BIÊN TRÁI (Thứ Hai):
+                        // Neo sát lề trái, mở rộng sang PHẢI -> 100% không tràn sang time-gutter
+                        calculatedLeft = totalCols > 1 ? `calc(${leftPercent}% + 2px)` : '2px';
+                        calculatedRight = 'auto';
+                        calculatedWidth = `max(calc(${colWidthPercent}% - 4px), ${hoverCardWidth}px)`;
+                        calculatedTransform = 'none';
+                      } else {
+                        // Chế độ 1 ngày đơn cột:
+                        calculatedLeft = '2px';
+                        calculatedRight = 'auto';
+                        calculatedWidth = 'calc(100% - 4px)';
+                        calculatedTransform = 'none';
+                      }
+                    } else {
+                      // KHI KHÔNG HOVER (Trạng thái tĩnh bình thường) HOẶC LÀ LOCKED SCHEDULE:
+                      // Tuyệt đối không dùng transform: translateX(-50%) ở trạng thái tĩnh để triệt tiêu 100% hiện tượng subpixel blur trên màn hình Windows
                       if (totalCols > 1) {
                         calculatedLeft = `calc(${leftPercent}% + 2px)`;
                         calculatedRight = 'auto';
                         calculatedWidth = `calc(${colWidthPercent}% - 4px)`;
                       } else {
-                        calculatedLeft = '3px';
+                        calculatedLeft = '2px';
                         calculatedRight = 'auto';
-                        calculatedWidth = 'calc(100% - 6px)';
+                        calculatedWidth = 'calc(100% - 4px)';
                       }
+                      calculatedTransform = (isHovered && isLockedSchedule) ? 'translateY(-2px)' : 'none';
                     }
 
                     if (isLockedSchedule) {
                       // Placement: Nếu card ở sát đỉnh lịch (< 170px) -> đặt popup bên dưới ('bottom'), mũi tên ở trên chĩa lên
                       // Nếu card ở dưới -> đặt popup bên trên ('top'), mũi tên ở dưới chĩa xuống
-                      const isNearTop = calculatedTop < 170;
+                      const isNearTop = (calculatedTop ?? top) < 170;
                       const dynamicPlacement: 'top' | 'bottom' = isNearTop ? 'bottom' : 'top';
 
                       // ArrowAlign: Linh động theo cột của ngày để mũi tên luôn chỉ vào card và không bao giờ tràn lề màn hình
@@ -1000,23 +1155,12 @@ export default function WeeklyCalendar({
                         }
                       } else {
                         // 7-day week view:
-                        // Các ngày đầu tuần (Thứ Hai, Thứ Ba): Mũi tên lệch trái ('start'), thân bubble bung sang phải
-                        if (dayIndex <= 1) {
+                        if (dayIndex === 0) {
                           dynamicArrowAlign = 'start';
-                        }
-                        // Các ngày cuối tuần (Thứ Bảy, Chủ Nhật): Mũi tên lệch phải ('end'), thân bubble bung sang trái
-                        else if (dayIndex >= DAYS.length - 2) {
+                        } else if (dayIndex === DAYS.length - 1) {
                           dynamicArrowAlign = 'end';
-                        }
-                        // Các ngày giữa tuần (Thứ Tư, Thứ Năm, Thứ Sáu): Căn giữa ('center')
-                        else {
-                          if (totalCols > 1) {
-                            if (colIndex === 0 && dayIndex === 2) dynamicArrowAlign = 'start';
-                            else if (colIndex === totalCols - 1 && dayIndex === 4) dynamicArrowAlign = 'end';
-                            else dynamicArrowAlign = 'center';
-                          } else {
-                            dynamicArrowAlign = 'center';
-                          }
+                        } else {
+                          dynamicArrowAlign = 'center';
                         }
                       }
 
@@ -1030,12 +1174,14 @@ export default function WeeklyCalendar({
                           className={`event-block locked-schedule-card ${focusedTaskId === block.id ? 'is-search-target' : ''} ${isShortBlock ? 'short-block' : ''} ${isHovered ? 'is-hovered' : ''}`}
                           style={{
                             position: 'absolute',
-                            top: `${calculatedTop}px`,
+                            top: calculatedTop !== undefined ? `${calculatedTop}px` : 'auto',
+                            bottom: calculatedBottom || 'auto',
                             height: `${height}px`,
                             minHeight: 32,
                             left: calculatedLeft,
                             right: calculatedRight,
                             width: calculatedWidth,
+                            transform: calculatedTransform,
                             zIndex: isLockPopoverOpen ? 9999 : (isHovered ? 200 : (2 + colIndex)),
                             padding: height <= 44 ? '2px 4px' : (height < 75 ? '4px 6px' : '6px 8px'),
                             boxSizing: 'border-box',
@@ -1048,21 +1194,19 @@ export default function WeeklyCalendar({
                             overflow: 'hidden',
                           }}
                           onMouseEnter={(e) => {
-                            setHoveredBlockId(block.id);
-                            setHoveredBlockRect(e.currentTarget.getBoundingClientRect());
+                            handleBlockMouseEnter(block.id, e.currentTarget.getBoundingClientRect());
                           }}
                           onMouseLeave={() => {
-                            setHoveredBlockId(null);
-                            setHoveredBlockRect(null);
+                            handleBlockMouseLeave(block.id);
                           }}
                           onClick={(e) => {
                             e.stopPropagation();
+                            clearHoverLeaveTimer();
                             const rect = e.currentTarget.getBoundingClientRect();
                             setActiveLockedBlockId(block.id);
                             setActiveLockedBlockRect(rect);
                             setHoveredBlockId(null);
                             setHoveredBlockRect(null);
-                            onUnlockPrivacy?.();
                           }}
                           title="Lịch trình riêng tư đã bị khóa. Nhấp để mở khóa lịch trình này!"
                         >
@@ -1205,7 +1349,6 @@ export default function WeeklyCalendar({
                                 setActiveLockedBlockRect(hoveredBlockRect);
                                 setHoveredBlockId(null);
                                 setHoveredBlockRect(null);
-                                onUnlockPrivacy?.();
                               }}
                             />
                           )}
@@ -1223,13 +1366,11 @@ export default function WeeklyCalendar({
                                 setActiveLockedBlockRect(null);
                               }}
                               onSuccess={() => {
-                                const idToUnlock = activeLockedBlockId;
+                                const targetId = Number(block.id);
                                 setActiveLockedBlockId(null);
                                 setActiveLockedBlockRect(null);
-                                if (idToUnlock && onUnlockSingle) {
-                                  onUnlockSingle(idToUnlock);
-                                } else {
-                                  onUnlockSuccess?.();
+                                if (onUnlockSingle) {
+                                  onUnlockSingle(targetId);
                                 }
                               }}
                             />
@@ -1242,6 +1383,8 @@ export default function WeeklyCalendar({
                       <div
                         key={block.id}
                         data-task-id={block.id}
+                        data-category={block.categoryType || 'WORK'}
+                        data-color-override={block.colorOverride || ''}
                         draggable={true}
                         onDragStart={(e) => {
                           e.dataTransfer.setData(
@@ -1256,21 +1399,29 @@ export default function WeeklyCalendar({
                         }}
                         className={`event-block ${focusedTaskId === block.id ? 'is-search-target' : ''} ${isShortBlock ? 'short-block' : ''} ${isSuperTiny ? 'super-tiny-block' : ''} ${isHovered ? 'is-hovered' : ''} ${isDragging ? 'is-dragging' : ''}`}
                         style={{
-                          top: `${calculatedTop}px`,
+                          top: calculatedTop !== undefined ? `${calculatedTop}px` : 'auto',
+                          bottom: calculatedBottom || 'auto',
                           height: isHovered ? 'auto' : `${height}px`,
-                          minHeight: undefined,
+                          minHeight: `${height}px`,
                           left: calculatedLeft,
                           right: calculatedRight,
                           width: calculatedWidth,
-                          minWidth: isHovered ? '236px' : undefined,
-                          maxWidth: isHovered ? '250px' : undefined,
+                          minWidth: isHovered && DAYS.length > 1 ? `${hoverCardWidth}px` : undefined,
+                          maxWidth: isHovered && DAYS.length > 1 ? '260px' : undefined,
+                          transform: calculatedTransform,
                           zIndex: isDragging ? 120 : (duplicateBlockId === block.id ? 9999 : (isHovered ? 100 : 2 + colIndex)),
+                          border: styles.border,
                           borderLeft: styles.borderLeft,
                           backgroundColor: styles.backgroundColor,
                           boxSizing: 'border-box',
+                          paddingBottom: isHovered && isNearBottom ? 8 : undefined,
                         }}
-                        onMouseEnter={() => setHoveredBlockId(block.id)}
-                        onMouseLeave={() => setHoveredBlockId(null)}
+                        onMouseEnter={(e) => {
+                          handleBlockMouseEnter(block.id, e.currentTarget.getBoundingClientRect());
+                        }}
+                        onMouseLeave={() => {
+                          handleBlockMouseLeave(block.id);
+                        }}
                         onClick={(e) => {
                           e.stopPropagation();
                           onSelectBlock(block);
@@ -1287,8 +1438,7 @@ export default function WeeklyCalendar({
                               <button
                                 type="button"
                                 onClick={(e) => {
-                                  e.stopPropagation();
-                                  onTogglePrivacyLock?.();
+                                  handleLockTaskImmediately(e, block);
                                 }}
                                 className="event-card-lock-btn is-locked"
                                 title="Khóa lại để ẩn lịch trình này"
@@ -1354,7 +1504,6 @@ export default function WeeklyCalendar({
                         {block.note && block.note.trim() ? (
                           <div
                             className={`event-note ${height < 90 ? 'hover-only-note' : ''}`}
-                            style={{ color: styles.timeColor }}
                             title={block.note}
                           >
                             <span style={{ fontStyle: 'normal', marginRight: 3 }}>💬</span>
@@ -1363,9 +1512,9 @@ export default function WeeklyCalendar({
                         ) : null}
 
                         {/* 4. Trạng thái / Subtext badge:
-                            Chỉ hiện badge text đầy đủ ở đáy khi thẻ đủ cao (>55px) hoặc khi đang hover bung to.
-                            Với thẻ thấp (<=55px như ảnh 1), dấu tick V tròn màu xanh đã nằm gọn gàng bên phải tiêu đề! */}
-                        {block.subtext && (isHovered || height > 55) && (
+                            Chỉ hiện badge text đầy đủ ở đáy khi thẻ đủ cao (>= 72px) hoặc khi đang hover bung to.
+                            Với thẻ thấp (< 72px như 30-60 phút), dấu tick V tròn màu xanh đã nằm gọn gàng bên phải tiêu đề! */}
+                        {block.subtext && (isHovered || height >= 72) && (
                           <div
                             className={`event-status ${
                               block.status === 'COMPLETED'
@@ -1392,9 +1541,6 @@ export default function WeeklyCalendar({
                             width: '100%',
                             boxSizing: 'border-box',
                             gap: 3,
-                            marginTop: 6,
-                            paddingTop: 6,
-                            borderTop: '1px dashed rgba(0,0,0,0.14)',
                           }}
                           onClick={(e) => e.stopPropagation()}
                         >
@@ -1432,6 +1578,52 @@ export default function WeeklyCalendar({
                             <Copy size={11} style={{ flexShrink: 0 }} />
                           </button>
 
+                          {/* Nút Ổ khóa / Mở khóa nằm ngay cạnh nút Nhân bản */}
+                          <button
+                            type="button"
+                            draggable={false}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (block.isLocked) {
+                                if (isScheduleUnlocked) {
+                                  // Đã mở khóa trước đó -> Bấm để KHÓA LẠI (ẩn về card xám ngay lập tức!)
+                                  handleLockTaskImmediately(e, block);
+                                } else {
+                                  // Đang bị khóa -> mở popover nhập mật khẩu để mở khóa
+                                  setActiveLockedBlockId(block.id);
+                                  setActiveLockedBlockRect(e.currentTarget.getBoundingClientRect());
+                                }
+                              } else {
+                                // Chưa khóa -> Bấm để KHÓA VÀO CHẾ ĐỘ RIÊNG TƯ và ẨN VỀ CARD XÁM NGAY LẬP TỨC!
+                                handleLockNewTaskImmediately(e, block);
+                              }
+                            }}
+                            className={`event-btn-action event-btn-lock ${block.isLocked ? 'is-locked' : ''}`}
+                            style={{
+                              flex: '0 0 28px',
+                              minWidth: 0,
+                              padding: '3px 4px',
+                              fontSize: '0.68rem',
+                              background: block.isLocked ? 'rgba(239, 68, 68, 0.14)' : 'rgba(100, 116, 139, 0.12)',
+                              color: block.isLocked ? '#EF4444' : 'var(--text-3, #64748B)',
+                              border: `1px solid ${block.isLocked ? 'rgba(239, 68, 68, 0.35)' : 'rgba(100, 116, 139, 0.25)'}`,
+                            }}
+                            title={
+                              block.isLocked
+                                ? (isScheduleUnlocked ? 'Khóa lại để ẩn lịch trình này' : 'Nhập mật khẩu để mở khóa lịch trình này')
+                                : 'Khóa lịch trình này vào chế độ riêng tư'
+                            }
+                            aria-label={block.isLocked ? (isScheduleUnlocked ? 'Khóa lại' : 'Mở khóa') : 'Khóa riêng tư'}
+                          >
+                            <EyeLockIcon
+                              locked={block.isLocked ? !isScheduleUnlocked : false}
+                              size={11}
+                              color={block.isLocked ? '#EF4444' : '#64748B'}
+                            />
+                          </button>
+
                           <button
                             type="button"
                             draggable={false}
@@ -1450,58 +1642,18 @@ export default function WeeklyCalendar({
                               {block.status === 'COMPLETED' ? 'Đã xong' : 'Hoàn tất'}
                             </span>
                           </button>
-
-                          {block.isLocked && isScheduleUnlocked && (
-                            <button
-                              type="button"
-                              draggable={false}
-                              onMouseDown={(e) => e.stopPropagation()}
-                              onPointerDown={(e) => e.stopPropagation()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleToggleLockTask(e, block);
-                              }}
-                              className="event-btn-action event-btn-unlock"
-                              style={{
-                                flex: '1.2 1 0',
-                                minWidth: 0,
-                                padding: '3px 4px',
-                                fontSize: '0.68rem',
-                                color: '#10B981',
-                                fontWeight: 700,
-                                background: 'rgba(16, 185, 129, 0.12)',
-                                border: '1px solid rgba(16, 185, 129, 0.35)',
-                              }}
-                              title="Mở khóa (hủy chế độ riêng tư cho lịch trình này)"
-                            >
-                              <EyeLockIcon locked={false} size={11} color="#10B981" />
-                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Mở khóa</span>
-                            </button>
-                          )}
                         </div>
 
                         {/* 6. Quick Duplicate Flyout Popover (Cấu hình riêng từng Thứ & Phân loại công việc) */}
                         {duplicateBlockId === block.id && (
                           <div
-                            className="duplicate-popover-flyout"
+                            className={`duplicate-popover-flyout ${isFlyoutOpensLeft ? 'opens-left' : 'opens-right'}`}
                             onClick={(e) => e.stopPropagation()}
                             onMouseDown={(e) => e.stopPropagation()}
                             style={{
-                              position: 'absolute',
-                              ...(DAYS.length === 1
-                                ? { top: 'calc(100% + 6px)', left: 0 }
-                                : dayIndex >= DAYS.length - 2
-                                ? { right: 'calc(100% + 6px)', ...(top > 1050 ? { bottom: 0 } : { top: 0 }) }
-                                : { left: 'calc(100% + 6px)', ...(top > 1050 ? { bottom: 0 } : { top: 0 }) }),
-                              width: 272,
-                              zIndex: 99999,
-                              background: 'var(--surface)',
-                              borderRadius: 14,
-                              border: '1.5px solid #FCD34D',
-                              boxShadow: '0 16px 36px -6px rgba(217, 119, 6, 0.35), 0 4px 16px rgba(0,0,0,0.18)',
-                              padding: '10px 10px 8px',
-                              animation: 'popoverFadeIn 0.16s cubic-bezier(0.16, 1, 0.3, 1)',
-                              cursor: 'default',
+                              ...duplicateFlyoutStyle,
+                              animation: `${isClosingDuplicate ? 'popoverFadeOut' : 'popoverFadeIn'} 0.16s cubic-bezier(0.16, 1, 0.3, 1) forwards`,
+                              pointerEvents: isClosingDuplicate ? 'none' : 'auto',
                             }}
                           >
                             {/* Popover Header */}
@@ -1523,7 +1675,7 @@ export default function WeeklyCalendar({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setDuplicateBlockId(null);
+                                  closeDuplicatePopover();
                                 }}
                                 style={{
                                   background: 'transparent',

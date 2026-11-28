@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X, Sparkles, CheckCircle2,
   Loader2, Zap
@@ -6,6 +7,7 @@ import {
 import { AutoScheduleResponse } from '../types';
 import { autoScheduleService } from '../services/autoScheduleService';
 import { aiPrivacyService } from '../services/aiPrivacyService';
+import { useModalAnimation } from '../hooks/useModalAnimation';
 
 interface AutoScheduleModalProps {
   isOpen: boolean;
@@ -22,6 +24,8 @@ export default function AutoScheduleModal({
   onApplied,
   onShowToast,
 }: AutoScheduleModalProps) {
+  const { shouldRender, isClosing } = useModalAnimation(isOpen, 220);
+
   const getTodayStr = () => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -37,8 +41,41 @@ export default function AutoScheduleModal({
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isApplying, setIsApplying] = useState<boolean>(false);
   const [previewResult, setPreviewResult] = useState<AutoScheduleResponse | null>(null);
+  const [previewContext, setPreviewContext] = useState<{
+    targetDate: string;
+    workspaceId?: number;
+    breakStartTime: string;
+    breakEndTime: string;
+  } | null>(null);
 
-  if (!isOpen) return null;
+  const getBreakTimeSettings = () => {
+    try {
+      const stored = localStorage.getItem('smarttask_settings_full');
+      const settings = stored ? JSON.parse(stored) as { lunchBreak?: string } : null;
+      const match = settings?.lunchBreak?.match(/^\s*(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})\s*$/);
+      if (match) return { breakStartTime: match[1], breakEndTime: match[2] };
+    } catch {
+      // Use the app's standard lunch window when stored settings are unavailable.
+    }
+    return { breakStartTime: '12:00', breakEndTime: '13:00' };
+  };
+
+  const handleTargetDateChange = (date: string) => {
+    setTargetDate(date);
+    setPreviewResult(null);
+    setPreviewContext(null);
+  };
+
+  useEffect(() => {
+    if (!shouldRender) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [shouldRender]);
+
+  if (!shouldRender || typeof document === 'undefined') return null;
 
   const isWorkspaceAllowed = aiPrivacyService.isWorkspaceAllowed(workspaceId);
 
@@ -48,13 +85,16 @@ export default function AutoScheduleModal({
       return;
     }
     setIsLoading(true);
+    setPreviewResult(null);
+    setPreviewContext(null);
     try {
+      const context = { targetDate, workspaceId, ...getBreakTimeSettings() };
       const res = await autoScheduleService.autoSchedule({
-        targetDate,
-        workspaceId,
+        ...context,
         applyImmediately: false,
       });
       setPreviewResult(res);
+      setPreviewContext(context);
       if (res.proposals.length === 0) {
         onShowToast('Không có công việc nào cần xếp lịch hoặc không còn khoảng trống phù hợp!');
       } else {
@@ -69,14 +109,22 @@ export default function AutoScheduleModal({
   };
 
   const handleApplySchedule = async () => {
+    if (!previewResult || !previewContext || previewResult.proposals.length === 0) return;
     setIsApplying(true);
     try {
-      await autoScheduleService.autoSchedule({
-        targetDate,
-        workspaceId,
+      const appliedResult = await autoScheduleService.autoSchedule({
+        ...previewContext,
+        targetDate: previewResult.targetDate,
+        taskIds: previewResult.proposals.map((proposal) => proposal.taskId),
         applyImmediately: true,
       });
-      onShowToast(`🎉 Đã áp dụng ${previewResult?.proposals.length || 0} công việc vào lịch trình thành công!`);
+      if (!appliedResult.applied || !appliedResult.scheduledCount) {
+        setPreviewResult(null);
+        setPreviewContext(null);
+        onShowToast('Lịch đã thay đổi nên kế hoạch cũ không còn áp dụng được. Hãy tạo bản xem trước mới nhé.');
+        return;
+      }
+      onShowToast(`🎉 Đã áp dụng ${appliedResult.scheduledCount || 0} công việc vào lịch trình thành công!`);
       onApplied();
       onClose();
     } catch (err) {
@@ -93,8 +141,9 @@ export default function AutoScheduleModal({
     return `${s.getHours().toString().padStart(2, '0')}:${s.getMinutes().toString().padStart(2, '0')} – ${e.getHours().toString().padStart(2, '0')}:${e.getMinutes().toString().padStart(2, '0')}`;
   };
 
-  return (
+  return createPortal(
     <div
+      onClick={onClose}
       style={{
         position: 'fixed',
         inset: 0,
@@ -105,9 +154,12 @@ export default function AutoScheduleModal({
         justifyContent: 'center',
         zIndex: 9999,
         padding: 16,
+        animation: isClosing ? 'modalBackdropFadeOut 0.22s ease-in forwards' : 'modalBackdropFadeIn 0.22s ease-out',
+        pointerEvents: isClosing ? 'none' : 'auto',
       }}
     >
       <div
+        onClick={(e) => e.stopPropagation()}
         style={{
           background: 'var(--surface)',
           borderRadius: 20,
@@ -119,7 +171,9 @@ export default function AutoScheduleModal({
           flexDirection: 'column',
           boxShadow: 'var(--shadow-lg)',
           overflow: 'hidden',
-          animation: 'modalSlideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
+          animation: isClosing
+            ? 'modalSlideDown 0.22s cubic-bezier(0.4, 0, 1, 1) forwards'
+            : 'modalSlideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
         }}
       >
         {/* Header */}
@@ -184,7 +238,7 @@ export default function AutoScheduleModal({
             <div style={{ display: 'flex', gap: 10 }}>
               <button
                 type="button"
-                onClick={() => setTargetDate(getTodayStr())}
+                onClick={() => handleTargetDateChange(getTodayStr())}
                 style={{
                   flex: 1,
                   padding: '10px 14px',
@@ -201,7 +255,7 @@ export default function AutoScheduleModal({
               </button>
               <button
                 type="button"
-                onClick={() => setTargetDate(getTomorrowStr())}
+                onClick={() => handleTargetDateChange(getTomorrowStr())}
                 style={{
                   flex: 1,
                   padding: '10px 14px',
@@ -386,7 +440,7 @@ export default function AutoScheduleModal({
             <button
               type="button"
               onClick={handleApplySchedule}
-              disabled={isApplying}
+              disabled={isApplying || isLoading}
               style={{
                 padding: '9px 24px',
                 borderRadius: 10,
@@ -398,7 +452,7 @@ export default function AutoScheduleModal({
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
-                cursor: isApplying ? 'not-allowed' : 'pointer',
+                cursor: isApplying || isLoading ? 'not-allowed' : 'pointer',
                 boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)',
               }}
             >
@@ -417,6 +471,7 @@ export default function AutoScheduleModal({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

@@ -1,4 +1,7 @@
+import { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
+import { useModalAnimation } from '../hooks/useModalAnimation';
 
 interface ConfirmModalProps {
   isOpen: boolean;
@@ -27,13 +30,26 @@ export default function ConfirmModal({
   onConfirm,
   onCancel,
 }: ConfirmModalProps) {
-  if (!isOpen) return null;
+  const { shouldRender, isClosing } = useModalAnimation(isOpen, 180);
 
-  return (
+  useEffect(() => {
+    if (!shouldRender) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [shouldRender]);
+
+  if (!shouldRender || typeof document === 'undefined') return null;
+
+  return createPortal(
     <div
       style={{
         position: 'fixed',
         inset: 0,
+        width: '100vw',
+        height: '100vh',
         backgroundColor: 'rgba(15, 23, 42, 0.55)',
         backdropFilter: 'blur(4px)',
         zIndex: 10000,
@@ -41,7 +57,9 @@ export default function ConfirmModal({
         alignItems: 'center',
         justifyContent: 'center',
         padding: 20,
-        animation: 'fadeIn 0.15s ease-out',
+        boxSizing: 'border-box',
+        animation: isClosing ? 'modalBackdropFadeOut 0.18s ease-in forwards' : 'modalBackdropFadeIn 0.18s ease-out',
+        pointerEvents: isClosing ? 'none' : 'auto',
       }}
       onClick={onCancel}
     >
@@ -56,7 +74,9 @@ export default function ConfirmModal({
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
-          animation: 'slideUpToast 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
+          animation: isClosing
+            ? 'slideDownToast 0.18s cubic-bezier(0.4, 0, 1, 1) forwards'
+            : 'slideUpToast 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -210,6 +230,7 @@ export default function ConfirmModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
