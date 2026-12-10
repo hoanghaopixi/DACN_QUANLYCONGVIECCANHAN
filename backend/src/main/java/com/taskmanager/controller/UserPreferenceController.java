@@ -1,6 +1,7 @@
 package com.taskmanager.controller;
 
 import com.taskmanager.dto.UserPreferenceDto;
+import com.taskmanager.service.DailyDigestSchedulerService;
 import com.taskmanager.service.UserPreferenceService;
 import com.taskmanager.util.UserResolver;
 import jakarta.servlet.http.HttpServletRequest;
@@ -16,6 +17,7 @@ import org.springframework.web.bind.annotation.*;
 public class UserPreferenceController {
 
     private final UserPreferenceService userPreferenceService;
+    private final DailyDigestSchedulerService dailyDigestSchedulerService;
     private final UserResolver userResolver;
 
     @GetMapping
@@ -29,7 +31,7 @@ public class UserPreferenceController {
             @RequestBody UserPreferenceDto dto,
             HttpServletRequest request) {
         Long userId = userResolver.resolveUserId(request);
-        log.info("Cập nhật cài đặt sở thích thời gian làm việc cho user {}", userId);
+        log.info("Cap nhat cai dat so thich thoi gian lam viec cho user {}", userId);
         return ResponseEntity.ok(userPreferenceService.updatePreference(userId, dto));
     }
 
@@ -38,7 +40,14 @@ public class UserPreferenceController {
             @RequestParam("file") org.springframework.web.multipart.MultipartFile file,
             HttpServletRequest request) {
         Long userId = userResolver.resolveUserId(request);
-        log.info("Tải hình nền/video cá nhân hóa cho user {}", userId);
+        log.info("Tai hinh nen/video ca nhan hoa cho user {}", userId);
         return ResponseEntity.ok(userPreferenceService.uploadBackground(userId, file));
+    }
+
+    @PostMapping("/daily-digest/send-now")
+    public ResponseEntity<java.util.Map<String, Object>> sendDailyDigestNow(HttpServletRequest request) {
+        Long userId = userResolver.resolveUserId(request);
+        log.info("Gui thu email tong hop lich trinh cho user {}", userId);
+        return ResponseEntity.ok(dailyDigestSchedulerService.sendDailyDigestNow(userId));
     }
 }

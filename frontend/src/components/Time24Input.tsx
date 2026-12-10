@@ -1,6 +1,8 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { Clock } from 'lucide-react';
 import { useModalAnimation } from '../hooks/useModalAnimation';
+import { timeToMinutes } from '../utils/timeRange';
 
 interface Time24InputProps {
   value: string; // "HH:mm" (24h)
@@ -11,6 +13,10 @@ interface Time24InputProps {
   align?: 'left' | 'right' | 'auto';
   style?: React.CSSProperties;
   className?: string;
+  /** Ràng buộc chặt: giá trị chọn phải lớn hơn minTime (VD: truyền startTime vào ô endTime) */
+  minTime?: string;
+  /** Ràng buộc chặt: giá trị chọn phải nhỏ hơn maxTime */
+  maxTime?: string;
 }
 
 const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
@@ -25,14 +31,39 @@ export default function Time24Input({
   align = 'left',
   style = {},
   className = '',
+  minTime,
+  maxTime,
 }: Time24InputProps) {
   const [isOpen, setIsOpen] = useState(false);
-  const { shouldRender, isClosing } = useModalAnimation(isOpen, 150);
+  const { shouldRender, isClosing } = useModalAnimation(isOpen, 170);
   const [textValue, setTextValue] = useState(value || '09:00');
+  const [popoverCoords, setPopoverCoords] = useState<{ top: number; left: number; openUp: boolean }>({
+    top: 0,
+    left: 0,
+    openUp: false,
+  });
   const containerRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const hoursColRef = useRef<HTMLDivElement>(null);
   const minutesColRef = useRef<HTMLDivElement>(null);
   const hoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const updatePopoverPosition = useCallback(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const popWidth = 215;
+    const popHeight = 252;
+    const margin = 8;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const openUp = spaceBelow < popHeight + 12 && rect.top > spaceBelow;
+    const top = openUp
+      ? Math.max(margin, rect.top - popHeight - 6)
+      : Math.min(window.innerHeight - popHeight - margin, rect.bottom + 5);
+    let left = align === 'right' ? rect.right - popWidth : rect.left;
+    left = Math.max(margin, Math.min(window.innerWidth - popWidth - margin, left));
+    setPopoverCoords({ top, left, openUp });
+  }, [align]);
 
   useEffect(() => () => {
     if (hoverCloseTimerRef.current) clearTimeout(hoverCloseTimerRef.current);
@@ -45,11 +76,29 @@ export default function Time24Input({
     }
   }, [value]);
 
+  // Reposition portaled popover while open
+  useEffect(() => {
+    if (!isOpen) return;
+    updatePopoverPosition();
+    const onViewportChange = () => updatePopoverPosition();
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onViewportChange, true);
+    return () => {
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
+    };
+  }, [isOpen, updatePopoverPosition]);
+
   // Handle click outside to close popover
   useEffect(() => {
     if (!isOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!popoverRef.current || !popoverRef.current.contains(target))
+      ) {
         setIsOpen(false);
       }
     };
@@ -92,13 +141,35 @@ export default function Time24Input({
   const currentHour = (textValue || '09:00').split(':')[0] || '09';
   const currentMinute = (textValue || '09:00').split(':')[1] || '00';
 
+  const minMins = timeToMinutes(minTime);
+  const maxMins = timeToMinutes(maxTime);
+
+  const isCandidateValid = (hh: string, mm: string): boolean => {
+    const mins = parseInt(hh, 10) * 60 + parseInt(mm, 10);
+    if (minMins >= 0 && mins <= minMins) return false;
+    if (maxMins >= 0 && mins >= maxMins) return false;
+    return true;
+  };
+
+  const isHourDisabled = (hh: string): boolean => {
+    return !MINUTES.some((mm) => isCandidateValid(hh, mm));
+  };
+
   const handleSelectHour = (h: string) => {
-    const nextVal = `${h}:${currentMinute}`;
+    if (isHourDisabled(h)) return;
+    let nextMin = currentMinute;
+    if (!isCandidateValid(h, nextMin)) {
+      const firstValidMin = MINUTES.find((mm) => isCandidateValid(h, mm));
+      if (!firstValidMin) return;
+      nextMin = firstValidMin;
+    }
+    const nextVal = `${h}:${nextMin}`;
     setTextValue(nextVal);
     onChange(nextVal);
   };
 
   const handleSelectMinute = (m: string) => {
+    if (!isCandidateValid(currentHour, m)) return;
     const nextVal = `${currentHour}:${m}`;
     setTextValue(nextVal);
     onChange(nextVal);
@@ -164,7 +235,10 @@ export default function Time24Input({
       className={`time24-input-container ${className}`}
       onMouseEnter={() => {
         if (hoverCloseTimerRef.current) clearTimeout(hoverCloseTimerRef.current);
-        if (!disabled) setIsOpen(true);
+        if (!disabled) {
+          updatePopoverPosition();
+          setIsOpen(true);
+        }
       }}
       onMouseLeave={() => {
         if (hoverCloseTimerRef.current) clearTimeout(hoverCloseTimerRef.current);
@@ -186,12 +260,16 @@ export default function Time24Input({
           value={textValue}
           onChange={handleTextChange}
           onBlur={handleBlur}
-          onFocus={() => setIsOpen(true)}
+          onFocus={() => {
+            updatePopoverPosition();
+            setIsOpen(true);
+          }}
           placeholder="HH:mm"
           maxLength={5}
           autoComplete="off"
           style={{
             width: '100%',
+            height: 36,
             padding: '6px 28px 6px 10px',
             border: '1px solid var(--border)',
             borderRadius: 8,
@@ -211,7 +289,10 @@ export default function Time24Input({
           type="button"
           tabIndex={-1}
           disabled={disabled}
-          onClick={() => setIsOpen(true)}
+          onClick={() => {
+            updatePopoverPosition();
+            setIsOpen(true);
+          }}
           style={{
             position: 'absolute',
             right: 7,
@@ -240,26 +321,37 @@ export default function Time24Input({
         </button>
       </div>
 
-      {/* 24-Hour Picker Dropdown Popover */}
-      {shouldRender && !disabled && (
+      {/* 24-Hour Picker Dropdown Popover (Portaled to body to never clip inside modals) */}
+      {shouldRender && !disabled && typeof document !== 'undefined' && createPortal(
         <div
+          ref={popoverRef}
           className="time24-dropdown-popover"
+          onMouseEnter={() => {
+            if (hoverCloseTimerRef.current) clearTimeout(hoverCloseTimerRef.current);
+          }}
+          onMouseLeave={() => {
+            if (hoverCloseTimerRef.current) clearTimeout(hoverCloseTimerRef.current);
+            hoverCloseTimerRef.current = setTimeout(() => setIsOpen(false), 220);
+          }}
           style={{
-            position: 'absolute',
-            top: 'calc(100% + 5px)',
-            left: align === 'right' ? 'auto' : 0,
-            right: align === 'right' ? 0 : 'auto',
+            position: 'fixed',
+            top: popoverCoords.top,
+            left: popoverCoords.left,
             width: 215,
             background: 'var(--surface, #FFFFFF)',
             border: '1px solid var(--border)',
             borderRadius: 12,
-            boxShadow: '0 12px 28px -4px rgba(0, 0, 0, 0.35), 0 6px 12px rgba(0, 0, 0, 0.15)',
+            boxShadow: '0 14px 32px -4px rgba(0, 0, 0, 0.42), 0 6px 14px rgba(0, 0, 0, 0.2)',
             zIndex: 999999,
             padding: 8,
             boxSizing: 'border-box',
             animation: isClosing
-              ? 'modalSlideDown 0.15s cubic-bezier(0.4, 0, 1, 1) forwards'
-              : 'modalSlideUp 0.15s cubic-bezier(0.16, 1, 0.3, 1)',
+              ? (popoverCoords.openUp
+                ? 'hoverSelectFadeOutDown 0.15s cubic-bezier(0.4, 0, 1, 1) forwards'
+                : 'dropdownFadeOut 0.15s cubic-bezier(0.4, 0, 1, 1) forwards')
+              : (popoverCoords.openUp
+                ? 'dropdownSpringUp 0.18s cubic-bezier(0.16, 1.15, 0.3, 1) both'
+                : 'dropdownSpringDown 0.18s cubic-bezier(0.16, 1.15, 0.3, 1) both'),
             pointerEvents: isClosing ? 'none' : 'auto',
           }}
         >
@@ -294,11 +386,13 @@ export default function Time24Input({
             >
               {HOURS.map((h) => {
                 const isSelected = h === currentHour;
+                const hourBlocked = isHourDisabled(h);
                 return (
                   <button
                     key={h}
                     type="button"
                     data-hour={h}
+                    disabled={hourBlocked}
                     onClick={() => handleSelectHour(h)}
                     style={{
                       padding: '5px 6px',
@@ -308,13 +402,14 @@ export default function Time24Input({
                       color: isSelected ? 'var(--on-primary)' : 'var(--text)',
                       fontSize: '0.78rem',
                       fontWeight: isSelected ? 700 : 500,
-                      cursor: 'pointer',
+                      cursor: hourBlocked ? 'not-allowed' : 'pointer',
+                      opacity: hourBlocked ? 0.3 : 1,
                       textAlign: 'center',
                       transition: 'all 0.12s ease',
                       whiteSpace: 'nowrap',
                     }}
                     onMouseEnter={(e) => {
-                      if (!isSelected) {
+                      if (!isSelected && !hourBlocked) {
                         e.currentTarget.style.background = 'var(--border-light)';
                       }
                     }}
@@ -343,11 +438,13 @@ export default function Time24Input({
             >
               {MINUTES.map((m) => {
                 const isSelected = m === currentMinute;
+                const minBlocked = !isCandidateValid(currentHour, m);
                 return (
                   <button
                     key={m}
                     type="button"
                     data-min={m}
+                    disabled={minBlocked}
                     onClick={() => handleSelectMinute(m)}
                     style={{
                       padding: '5px 6px',
@@ -357,13 +454,14 @@ export default function Time24Input({
                       color: isSelected ? 'var(--on-primary)' : 'var(--text)',
                       fontSize: '0.78rem',
                       fontWeight: isSelected ? 700 : 500,
-                      cursor: 'pointer',
+                      cursor: minBlocked ? 'not-allowed' : 'pointer',
+                      opacity: minBlocked ? 0.3 : 1,
                       textAlign: 'center',
                       transition: 'all 0.12s ease',
                       whiteSpace: 'nowrap',
                     }}
                     onMouseEnter={(e) => {
-                      if (!isSelected) {
+                      if (!isSelected && !minBlocked) {
                         e.currentTarget.style.background = 'var(--border-light)';
                       }
                     }}
@@ -410,7 +508,8 @@ export default function Time24Input({
               Xong
             </button>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

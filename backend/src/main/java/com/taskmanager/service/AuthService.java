@@ -35,8 +35,13 @@ public class AuthService {
     private final com.taskmanager.repository.XacThucOtpRepository xacthucOtpRepository;
     private final EmailService emailService;
     private final GoogleIdentityVerifier googleIdentityVerifier;
+    private final UserSessionService userSessionService;
 
     public AuthDto.AuthResponse login(AuthDto.LoginRequest request) {
+        return login(request, null);
+    }
+
+    public AuthDto.AuthResponse login(AuthDto.LoginRequest request, jakarta.servlet.http.HttpServletRequest servletRequest) {
         if (request == null) {
             throw new IllegalArgumentException("Dữ liệu đăng nhập không được để trống");
         }
@@ -69,15 +74,18 @@ public class AuthService {
         }
 
         // Kiểm tra mật khẩu mã hóa BCrypt
-        if (!passwordEncoder.matches(rawPassword, user.getPasswordHash())) {
+        if (user.getPasswordHash() == null || user.getPasswordHash().isBlank()
+                || !passwordEncoder.matches(rawPassword, user.getPasswordHash())) {
             throw new BadCredentialsException("Email hoặc mật khẩu không chính xác.");
         }
 
         String primaryRole = user.getRoles().stream()
                 .anyMatch(r -> "ROLE_ADMIN".equals(r.getName())) ? "Quản trị viên" : "Người dùng";
 
+        String sessionId = userSessionService.createSession(user.getId(), servletRequest);
+
         return AuthDto.AuthResponse.builder()
-                .token(jwtTokenService.issueToken(user))
+                .token(jwtTokenService.issueToken(user, sessionId))
                 .email(user.getEmail())
                 .fullName(user.getFullName())
                 .role(primaryRole)
@@ -85,10 +93,15 @@ public class AuthService {
                 .phone(user.getPhoneNumber())
                 .authProvider(user.getAuthProvider())
                 .hasPassword(!"GOOGLE".equalsIgnoreCase(user.getAuthProvider()))
+                .emailVerified(Boolean.TRUE.equals(user.getIsEmailVerified()))
                 .build();
     }
 
     public AuthDto.AuthResponse register(AuthDto.RegisterRequest request) {
+        return register(request, null);
+    }
+
+    public AuthDto.AuthResponse register(AuthDto.RegisterRequest request, jakarta.servlet.http.HttpServletRequest servletRequest) {
         if (request == null) {
             throw new IllegalArgumentException("Dữ liệu đăng ký không được để trống");
         }
@@ -97,7 +110,7 @@ public class AuthService {
         if (rawFullName == null || rawFullName.trim().isEmpty()) {
             throw new IllegalArgumentException("Vui lòng nhập họ và tên của bạn");
         }
-        if (rawFullName.trim().length() < 2) {
+        if (rawFullName.trim().length() < 2 || rawFullName.trim().length() > 100) {
             throw new IllegalArgumentException("Họ và tên phải có từ 2 đến 100 ký tự");
         }
 
@@ -170,9 +183,10 @@ public class AuthService {
                 .build();
 
         NguoiDung saved = userRepository.save(newUser);
+        String sessionId = userSessionService.createSession(saved.getId(), servletRequest);
 
         return AuthDto.AuthResponse.builder()
-                .token(jwtTokenService.issueToken(saved))
+                .token(jwtTokenService.issueToken(saved, sessionId))
                 .email(saved.getEmail())
                 .fullName(saved.getFullName())
                 .role("Người dùng")
@@ -180,6 +194,7 @@ public class AuthService {
                 .phone(saved.getPhoneNumber())
                 .authProvider(saved.getAuthProvider())
                 .hasPassword(true)
+                .emailVerified(Boolean.TRUE.equals(saved.getIsEmailVerified()))
                 .build();
     }
 
@@ -187,7 +202,9 @@ public class AuthService {
         NguoiDung user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thông tin tài khoản người dùng"));
 
-        if (request.getCurrentPassword() == null || !passwordEncoder.matches(request.getCurrentPassword(), user.getPasswordHash())) {
+        if (user.getPasswordHash() == null || user.getPasswordHash().isBlank()
+                || request.getCurrentPassword() == null
+                || !passwordEncoder.matches(request.getCurrentPassword(), user.getPasswordHash())) {
             throw new BadCredentialsException("Mật khẩu hiện tại không chính xác");
         }
 
@@ -201,11 +218,18 @@ public class AuthService {
             throw new IllegalArgumentException("Mật khẩu mới phải khác mật khẩu hiện tại.");
         }
         user.setPasswordHash(passwordEncoder.encode(newPassword));
+        if ("GOOGLE".equalsIgnoreCase(user.getAuthProvider())) {
+            user.setAuthProvider("LOCAL_GOOGLE");
+        }
         user.setUpdatedAt(java.time.OffsetDateTime.now());
         userRepository.save(user);
     }
 
     public AuthDto.AuthResponse setInitialPassword(Long userId, AuthDto.SetPasswordRequest request) {
+        return setInitialPassword(userId, request, null);
+    }
+
+    public AuthDto.AuthResponse setInitialPassword(Long userId, AuthDto.SetPasswordRequest request, String currentSid) {
         NguoiDung user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thông tin tài khoản người dùng"));
 
@@ -236,7 +260,7 @@ public class AuthService {
                 .anyMatch(r -> "ROLE_ADMIN".equals(r.getName())) ? "Quản trị viên" : "Người dùng";
 
         return AuthDto.AuthResponse.builder()
-                .token(jwtTokenService.issueToken(saved))
+                .token(jwtTokenService.issueToken(saved, currentSid))
                 .email(saved.getEmail())
                 .fullName(saved.getFullName())
                 .role(primaryRole)
@@ -244,6 +268,7 @@ public class AuthService {
                 .phone(saved.getPhoneNumber())
                 .authProvider(saved.getAuthProvider())
                 .hasPassword(true)
+                .emailVerified(Boolean.TRUE.equals(saved.getIsEmailVerified()))
                 .build();
     }
 
@@ -251,25 +276,47 @@ public class AuthService {
         if (password == null || password.isEmpty()) {
             throw new IllegalArgumentException("Vui lòng nhập mật khẩu");
         }
+        if (password.length() > 50 || password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) {
+            throw new BadCredentialsException("Mật khẩu không chính xác. Vui lòng kiểm tra lại!");
+        }
         NguoiDung user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thông tin tài khoản người dùng"));
-        if (!passwordEncoder.matches(password, user.getPasswordHash())) {
+        if (user.getPasswordHash() == null || user.getPasswordHash().isBlank()
+                || !passwordEncoder.matches(password, user.getPasswordHash())) {
             throw new BadCredentialsException("Mật khẩu không chính xác. Vui lòng kiểm tra lại!");
         }
     }
 
     public AuthDto.AuthResponse updateProfile(Long userId, AuthDto.UpdateProfileRequest request) {
+        return updateProfile(userId, request, null);
+    }
+
+    public AuthDto.AuthResponse updateProfile(Long userId, AuthDto.UpdateProfileRequest request, String currentSid) {
+        if (request == null) {
+            throw new IllegalArgumentException("Dữ liệu cập nhật hồ sơ không hợp lệ.");
+        }
         NguoiDung user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thông tin tài khoản người dùng"));
 
         if (request.getFullName() != null && !request.getFullName().trim().isEmpty()) {
-            user.setFullName(request.getFullName().trim());
+            String trimmedName = request.getFullName().trim();
+            if (trimmedName.length() < 2 || trimmedName.length() > 100) {
+                throw new IllegalArgumentException("Họ và tên phải có từ 2 đến 100 ký tự.");
+            }
+            user.setFullName(trimmedName);
         }
         if (request.getPhone() != null) {
-            user.setPhoneNumber(request.getPhone().trim());
+            String trimmedPhone = request.getPhone().trim();
+            if (trimmedPhone.length() > 20 || !trimmedPhone.matches("^[0-9+() .-]*$")) {
+                throw new IllegalArgumentException("Số điện thoại không hợp lệ (tối đa 20 ký tự số).");
+            }
+            user.setPhoneNumber(trimmedPhone);
         }
         if (request.getAvatarUrl() != null) {
             String trimmedAvatar = request.getAvatarUrl().trim();
+            if (trimmedAvatar.length() > 2000) {
+                throw new IllegalArgumentException("Đường dẫn ảnh đại diện quá dài.");
+            }
             user.setAvatarUrl(trimmedAvatar.isEmpty() ? null : trimmedAvatar);
         }
         user.setUpdatedAt(java.time.OffsetDateTime.now());
@@ -279,7 +326,7 @@ public class AuthService {
                 .anyMatch(r -> "ROLE_ADMIN".equals(r.getName())) ? "Quản trị viên" : "Người dùng";
 
         return AuthDto.AuthResponse.builder()
-                .token(jwtTokenService.issueToken(saved))
+                .token(jwtTokenService.issueToken(saved, currentSid))
                 .email(saved.getEmail())
                 .fullName(saved.getFullName())
                 .role(primaryRole)
@@ -287,10 +334,15 @@ public class AuthService {
                 .phone(saved.getPhoneNumber())
                 .authProvider(saved.getAuthProvider())
                 .hasPassword(!"GOOGLE".equalsIgnoreCase(saved.getAuthProvider()))
+                .emailVerified(Boolean.TRUE.equals(saved.getIsEmailVerified()))
                 .build();
     }
 
     public AuthDto.AuthResponse getProfile(Long userId) {
+        return getProfile(userId, null);
+    }
+
+    public AuthDto.AuthResponse getProfile(Long userId, String currentSid) {
         NguoiDung user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thông tin tài khoản"));
 
@@ -298,7 +350,7 @@ public class AuthService {
                 .anyMatch(r -> "ROLE_ADMIN".equals(r.getName())) ? "Quản trị viên" : "Người dùng";
 
         return AuthDto.AuthResponse.builder()
-                .token(jwtTokenService.issueToken(user))
+                .token(jwtTokenService.issueToken(user, currentSid))
                 .email(user.getEmail())
                 .fullName(user.getFullName())
                 .role(primaryRole)
@@ -306,6 +358,7 @@ public class AuthService {
                 .phone(user.getPhoneNumber())
                 .authProvider(user.getAuthProvider())
                 .hasPassword(!"GOOGLE".equalsIgnoreCase(user.getAuthProvider()))
+                .emailVerified(Boolean.TRUE.equals(user.getIsEmailVerified()))
                 .build();
     }
 
@@ -367,7 +420,7 @@ public class AuthService {
                     .fileName(fileName)
                     .build();
         } catch (java.io.IOException e) {
-            throw new RuntimeException("Lỗi khi lưu tệp ảnh trên máy chủ: " + e.getMessage(), e);
+            throw new RuntimeException("Không thể lưu ảnh đại diện lúc này. Vui lòng thử lại.", e);
         }
     }
 
@@ -379,7 +432,7 @@ public class AuthService {
         if (rawFullName == null || rawFullName.trim().isEmpty()) {
             throw new IllegalArgumentException("Vui lòng nhập họ và tên của bạn");
         }
-        if (rawFullName.trim().length() < 2) {
+        if (rawFullName.trim().length() < 2 || rawFullName.trim().length() > 100) {
             throw new IllegalArgumentException("Họ và tên phải có từ 2 đến 100 ký tự");
         }
 
@@ -546,6 +599,9 @@ public class AuthService {
                         .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thông tin tài khoản người dùng")));
 
         user.setPasswordHash(passwordEncoder.encode(newPassword));
+        if ("GOOGLE".equalsIgnoreCase(user.getAuthProvider())) {
+            user.setAuthProvider("LOCAL_GOOGLE");
+        }
         user.setUpdatedAt(java.time.OffsetDateTime.now());
         userRepository.save(user);
 
@@ -557,6 +613,10 @@ public class AuthService {
     }
 
     public AuthDto.AuthResponse loginWithGoogle(AuthDto.GoogleLoginRequest request) {
+        return loginWithGoogle(request, null);
+    }
+
+    public AuthDto.AuthResponse loginWithGoogle(AuthDto.GoogleLoginRequest request, jakarta.servlet.http.HttpServletRequest servletRequest) {
         if (request == null || request.getAccessToken() == null || request.getAccessToken().isBlank()) {
             throw new BadCredentialsException("Tài khoản Google không hợp lệ.");
         }
@@ -624,8 +684,10 @@ public class AuthService {
         String primaryRole = user.getRoles().stream()
                 .anyMatch(r -> "ROLE_ADMIN".equals(r.getName())) ? "Quản trị viên" : "Người dùng";
 
+        String sessionId = userSessionService.createSession(user.getId(), servletRequest);
+
         return AuthDto.AuthResponse.builder()
-                .token(jwtTokenService.issueToken(user))
+                .token(jwtTokenService.issueToken(user, sessionId))
                 .email(user.getEmail())
                 .fullName(user.getFullName())
                 .role(primaryRole)
@@ -633,6 +695,114 @@ public class AuthService {
                 .phone(user.getPhoneNumber())
                 .authProvider(user.getAuthProvider())
                 .hasPassword(!"GOOGLE".equalsIgnoreCase(user.getAuthProvider()))
+                .emailVerified(Boolean.TRUE.equals(user.getIsEmailVerified()))
+                .build();
+    }
+
+    public java.util.Map<String, Object> sendEmailVerificationOtp(Long userId) {
+        NguoiDung user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thông tin tài khoản người dùng"));
+
+        if (Boolean.TRUE.equals(user.getIsEmailVerified())) {
+            java.util.Map<String, Object> res = new java.util.HashMap<>();
+            res.put("success", true);
+            res.put("alreadyVerified", true);
+            res.put("email", user.getEmail());
+            res.put("message", "Email tài khoản của bạn đã được xác minh.");
+            return res;
+        }
+
+        String trimmedEmail = user.getEmail().trim().toLowerCase();
+        long recentRequests = xacthucOtpRepository.countByEmailAndOtpTypeAndCreatedAtAfter(
+                trimmedEmail, "VERIFY_EMAIL", java.time.OffsetDateTime.now().minusMinutes(15));
+        if (recentRequests >= 5) {
+            throw new IllegalArgumentException("Bạn đã yêu cầu quá nhiều mã OTP xác minh email. Vui lòng thử lại sau 15 phút.");
+        }
+
+        int code = new java.security.SecureRandom().nextInt(900000) + 100000;
+        String otpCode = String.valueOf(code);
+
+        com.taskmanager.entity.XacThucOtp otp = com.taskmanager.entity.XacThucOtp.builder()
+                .email(trimmedEmail)
+                .otpCode(otpCode)
+                .otpType("VERIFY_EMAIL")
+                .expiresAt(java.time.OffsetDateTime.now().plusMinutes(5))
+                .isUsed(false)
+                .attempts(0)
+                .createdAt(java.time.OffsetDateTime.now())
+                .build();
+        xacthucOtpRepository.save(otp);
+
+        boolean mailSent = emailService.sendEmailVerificationOtp(trimmedEmail, otpCode, user.getFullName());
+
+        java.util.Map<String, Object> result = new java.util.HashMap<>();
+        result.put("success", true);
+        result.put("alreadyVerified", false);
+        result.put("mailSent", mailSent);
+        result.put("email", trimmedEmail);
+        result.put("expiresInSeconds", 300);
+        result.put("message", mailSent
+                ? "Mã xác minh 6 chữ số đã được gửi tới " + trimmedEmail + ". Vui lòng kiểm tra hộp thư đến."
+                : "Tính năng gửi email xác minh hiện chưa sẵn sàng. Vui lòng thử lại sau.");
+        return result;
+    }
+
+    public AuthDto.AuthResponse verifyAccountEmail(Long userId, String rawOtp) {
+        return verifyAccountEmail(userId, rawOtp, null);
+    }
+
+    public AuthDto.AuthResponse verifyAccountEmail(Long userId, String rawOtp, String currentSid) {
+        NguoiDung user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thông tin tài khoản người dùng"));
+
+        if (rawOtp == null || rawOtp.trim().isEmpty()) {
+            throw new IllegalArgumentException("Vui lòng nhập mã xác minh OTP gồm 6 chữ số.");
+        }
+        String inputOtp = rawOtp.trim();
+        if (!inputOtp.matches("\\d{6}")) {
+            throw new IllegalArgumentException("Mã OTP phải có đúng 6 chữ số.");
+        }
+
+        String trimmedEmail = user.getEmail().trim().toLowerCase();
+        com.taskmanager.entity.XacThucOtp otp = xacthucOtpRepository
+                .findTopByEmailAndOtpTypeAndIsUsedFalseOrderByCreatedAtDesc(trimmedEmail, "VERIFY_EMAIL")
+                .orElseThrow(() -> new IllegalArgumentException("Mã OTP không hợp lệ hoặc đã hết hạn. Vui lòng yêu cầu gửi lại mã."));
+
+        if (otp.getExpiresAt().isBefore(java.time.OffsetDateTime.now())) {
+            throw new IllegalArgumentException("Mã OTP đã hết hạn (hiệu lực 5 phút). Vui lòng yêu cầu mã mới.");
+        }
+
+        if (otp.getAttempts() != null && otp.getAttempts() >= 5) {
+            throw new IllegalArgumentException("Mã OTP đã bị khóa do nhập sai quá 5 lần. Vui lòng yêu cầu mã mới.");
+        }
+
+        if (!otp.getOtpCode().equals(inputOtp)) {
+            otp.setAttempts((otp.getAttempts() == null ? 0 : otp.getAttempts()) + 1);
+            xacthucOtpRepository.save(otp);
+            int remain = Math.max(0, 5 - otp.getAttempts());
+            throw new BadCredentialsException("Mã OTP không chính xác. Bạn còn " + remain + " lần thử.");
+        }
+
+        otp.setIsUsed(true);
+        xacthucOtpRepository.save(otp);
+
+        user.setIsEmailVerified(true);
+        user.setUpdatedAt(java.time.OffsetDateTime.now());
+        NguoiDung saved = userRepository.save(user);
+
+        String primaryRole = saved.getRoles().stream()
+                .anyMatch(r -> "ROLE_ADMIN".equals(r.getName())) ? "Quản trị viên" : "Người dùng";
+
+        return AuthDto.AuthResponse.builder()
+                .token(jwtTokenService.issueToken(saved, currentSid))
+                .email(saved.getEmail())
+                .fullName(saved.getFullName())
+                .role(primaryRole)
+                .avatarUrl(saved.getAvatarUrl())
+                .phone(saved.getPhoneNumber())
+                .authProvider(saved.getAuthProvider())
+                .hasPassword(!"GOOGLE".equalsIgnoreCase(saved.getAuthProvider()))
+                .emailVerified(true)
                 .build();
     }
 

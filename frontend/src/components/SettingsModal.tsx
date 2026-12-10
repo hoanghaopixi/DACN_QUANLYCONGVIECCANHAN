@@ -7,6 +7,7 @@ import {
 import { authService } from '../services/authService';
 import { formatApiErrorMessage } from '../utils/apiErrorHandler';
 import Time24Input from './Time24Input';
+import { clampStartTime, ensureValidEndTime, isValidTimeRange } from '../utils/timeRange';
 import HoverSelect from './HoverSelect';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 
@@ -87,6 +88,11 @@ export default function SettingsModal({
       } finally {
         setIsSubmitting(false);
       }
+    }
+
+    if (!isValidTimeRange(workStartTime, workEndTime)) {
+      setErrorMessage('Giờ kết thúc làm việc phải lớn hơn giờ bắt đầu.');
+      return;
     }
 
     if (onUpdateProfile) {
@@ -392,7 +398,12 @@ export default function SettingsModal({
                   </label>
                   <Time24Input
                     value={workStartTime}
-                    onChange={(val) => setWorkStartTime(val)}
+                    maxTime="23:55"
+                    onChange={(val) => {
+                      const safeStart = clampStartTime(val);
+                      setWorkStartTime(safeStart);
+                      setWorkEndTime((curEnd) => ensureValidEndTime(safeStart, curEnd, 60));
+                    }}
                   />
                 </div>
 
@@ -402,8 +413,16 @@ export default function SettingsModal({
                   </label>
                   <Time24Input
                     value={workEndTime}
+                    minTime={workStartTime}
                     align="right"
-                    onChange={(val) => setWorkEndTime(val)}
+                    onChange={(val) => {
+                      if (isValidTimeRange(workStartTime, val)) {
+                        setWorkEndTime(val);
+                        setErrorMessage('');
+                      } else {
+                        setErrorMessage('Giờ kết thúc làm việc phải lớn hơn giờ bắt đầu.');
+                      }
+                    }}
                   />
                 </div>
               </div>
@@ -485,7 +504,7 @@ export default function SettingsModal({
                           fontWeight: 700,
                           border: isSelected ? '1px solid var(--primary)' : '1px solid var(--border)',
                           background: isSelected ? 'var(--primary)' : 'var(--surface)',
-                          color: isSelected ? '#fff' : 'var(--text-3)',
+                          color: isSelected ? 'var(--on-primary)' : 'var(--text-3)',
                           cursor: 'pointer',
                           transition: 'all 0.15s',
                         }}
@@ -575,9 +594,9 @@ export default function SettingsModal({
                 gap: 8,
                 padding: '10px 14px',
                 borderRadius: 8,
-                background: '#FEF2F2',
-                border: '1px solid #FECACA',
-                color: '#DC2626',
+                background: 'color-mix(in srgb, #EF4444 12%, var(--surface))',
+                border: '1px solid color-mix(in srgb, #EF4444 35%, var(--border))',
+                color: '#EF4444',
                 fontSize: '0.82rem',
                 fontWeight: 600,
               }}
@@ -596,9 +615,9 @@ export default function SettingsModal({
                 gap: 8,
                 padding: '10px 14px',
                 borderRadius: 8,
-                background: '#ECFDF5',
-                border: '1px solid #A7F3D0',
-                color: '#059669',
+                background: 'color-mix(in srgb, #10B981 12%, var(--surface))',
+                border: '1px solid color-mix(in srgb, #10B981 35%, var(--border))',
+                color: '#10B981',
                 fontSize: '0.82rem',
                 fontWeight: 600,
               }}

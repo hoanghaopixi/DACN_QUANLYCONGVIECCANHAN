@@ -35,4 +35,15 @@ public class TaskDto {
     private Integer subtasksCount;
     private Integer completedSubtasksCount;
     private Boolean isLocked;
+    private String locationName;
+    private Double latitude;
+    private Double longitude;
+    private String mapUrl;
+    private Boolean enableNearbySuggestion;
+    private Boolean isShared;
+    private String sharePermission; // OWNER, EDITOR, VIEWER
+    private String sharedByName;
+    private String sharedByEmail;
+    private String shareCode;
+    private Integer participantCount;
 }

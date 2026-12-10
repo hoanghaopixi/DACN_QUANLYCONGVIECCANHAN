@@ -1,12 +1,18 @@
 import { useState, useRef, useEffect } from 'react';
-import { RotateCw, MoreVertical, GripVertical, Trash2, Copy, Check, X } from 'lucide-react';
-import { TimeBlock, Category, TaskStatus } from '../types';
+import { RotateCw, MoreVertical, GripVertical, Trash2, Copy, Check, X, MapPin, Flame, Share2, Users } from 'lucide-react';
+import { TimeBlock, Category, TaskStatus, NearbyPlaceItem } from '../types';
 import { checkWorkHoursConstraint } from '../utils/workHoursConstraint';
 import { taskService } from '../services/taskService';
 import PrivacyCalloutTooltip from './PrivacyCalloutTooltip';
 import PrivacyCalloutPopover from './PrivacyCalloutPopover';
 import EyeLockIcon from './EyeLockIcon';
+import NearbyPlacesPopover from './NearbyPlacesPopover';
+import { evaluateLocationEligibility } from '../utils/locationEligibility';
+import { locationService } from '../services/locationService';
 import { formatApiErrorMessage } from '../utils/apiErrorHandler';
+import { authService } from '../services/authService';
+import GoogleAccountLinkModal from './GoogleAccountLinkModal';
+import ConfirmModal from './ConfirmModal';
 
 interface WeeklyCalendarProps {
   timeBlocks: (TimeBlock & { isRecurring?: boolean; subtext?: string; colorOverride?: string })[];
@@ -29,6 +35,7 @@ interface WeeklyCalendarProps {
   onUnlockPrivacy?: () => void;
   onUnlockSuccess?: () => void;
   onTogglePrivacyLock?: () => void;
+  onShareBlock?: (block: TimeBlock) => void;
   focusedTaskId?: number | null;
 }
 
@@ -75,16 +82,22 @@ function computeLayoutBlocks(blocks: any[]): PositionedBlock[] {
     const s = new Date(b.startTime);
     const e = new Date(b.endTime);
     const startH = s.getHours() + s.getMinutes() / 60;
-    let endH = e.getHours() + e.getMinutes() / 60;
-    if (endH <= startH) endH = startH + 1;
+    const spansNextDay =
+      e.getFullYear() !== s.getFullYear() ||
+      e.getMonth() !== s.getMonth() ||
+      e.getDate() !== s.getDate();
+    let endH = spansNextDay ? 24 : e.getHours() + e.getMinutes() / 60;
+    if (endH <= startH) endH = Math.min(24, startH + 1);
+    const topPx = Math.min(24 * HOUR_HEIGHT - 36, Math.round(startH * HOUR_HEIGHT));
+    const maxHeight = Math.max(36, 24 * HOUR_HEIGHT - topPx - 2);
     const durMs = Math.max(1800000, e.getTime() - s.getTime());
     return {
       block: b,
       startHour: startH,
       endHour: endH,
       durationMs: durMs,
-      top: Math.round(startH * HOUR_HEIGHT),
-      height: Math.max(36, Math.round((endH - startH) * HOUR_HEIGHT) - 2),
+      top: topPx,
+      height: Math.min(maxHeight, Math.max(36, Math.round((endH - startH) * HOUR_HEIGHT) - 2)),
     };
   });
 
@@ -175,13 +188,36 @@ export default function WeeklyCalendar({
   onUnlockSingle,
   onLockSingle,
   onTogglePrivacyLock,
+  onShareBlock,
   focusedTaskId,
 }: WeeklyCalendarProps) {
   const [hoveredBlockId, setHoveredBlockId] = useState<number | null>(null);
   const [hoveredBlockRect, setHoveredBlockRect] = useState<DOMRect | null>(null);
   const [draggingBlockId, setDraggingBlockId] = useState<number | null>(null);
+  const [dragPreview, setDragPreview] = useState<{ dateStr: string; startMinutes: number; durationMs: number } | null>(null);
+  const draggingMetaRef = useRef<{ id: number; durationMs: number } | null>(null);
   const [activeLockedBlockId, setActiveLockedBlockId] = useState<number | null>(null);
   const [activeLockedBlockRect, setActiveLockedBlockRect] = useState<DOMRect | null>(null);
+  const [pendingLockBlockForGoogleLink, setPendingLockBlockForGoogleLink] = useState<any | null>(null);
+  const [pendingOffHoursDrop, setPendingOffHoursDrop] = useState<{
+    id: number;
+    newStartIso: string;
+    newEndIso: string;
+    reason: string;
+    promptMessage: string;
+  } | null>(null);
+  const [cachedOffHoursDrop, setCachedOffHoursDrop] = useState<{
+    id: number;
+    newStartIso: string;
+    newEndIso: string;
+    reason: string;
+    promptMessage: string;
+  } | null>(null);
+  useEffect(() => {
+    if (pendingOffHoursDrop) {
+      setCachedOffHoursDrop(pendingOffHoursDrop);
+    }
+  }, [pendingOffHoursDrop]);
   const hoverLeaveTimerRef = useRef<number | null>(null);
 
   const clearHoverLeaveTimer = () => {
@@ -192,6 +228,7 @@ export default function WeeklyCalendar({
   };
 
   const handleBlockMouseEnter = (blockId: number, rect?: DOMRect) => {
+    if (draggingBlockId !== null) return;
     clearHoverLeaveTimer();
     setHoveredBlockId(blockId);
     if (rect) setHoveredBlockRect(rect);
@@ -241,13 +278,7 @@ export default function WeeklyCalendar({
     }
   };
 
-  const handleLockNewTaskImmediately = async (e: React.MouseEvent, block: any) => {
-    e.stopPropagation();
-    // Đóng hover popover ngay lập tức
-    setHoveredBlockId(null);
-    setHoveredBlockRect(null);
-    clearHoverLeaveTimer();
-
+  const performLockTask = async (block: any, customSuccessMsg?: string) => {
     try {
       await taskService.updateTask(block.id, { isLocked: true });
       if (onLockSingle) {
@@ -259,7 +290,7 @@ export default function WeeklyCalendar({
         await onReload();
       }
       if (onShowToast) {
-        onShowToast('Đã khóa lịch trình này vào chế độ riêng tư!');
+        onShowToast(customSuccessMsg || 'Đã khóa lịch trình này vào chế độ riêng tư!');
       }
     } catch (err: any) {
       if (onShowToast) {
@@ -268,12 +299,29 @@ export default function WeeklyCalendar({
     }
   };
 
+  const handleLockNewTaskImmediately = async (e: React.MouseEvent, block: any) => {
+    e.stopPropagation();
+    // Đóng hover popover ngay lập tức
+    setHoveredBlockId(null);
+    setHoveredBlockRect(null);
+    clearHoverLeaveTimer();
+
+    if (authService.needsPasswordSetupForPrivacyLock()) {
+      setPendingLockBlockForGoogleLink(block);
+      return;
+    }
+
+    await performLockTask(block);
+  };
 
 
-  // Global drag-end cleanup to ensure dragged card never stays faded (opacity 0.45)
+
+  // Global drag-end cleanup to ensure dragged card never stays faded
   useEffect(() => {
     const handleClearDrag = () => {
       setDraggingBlockId(null);
+      setDragPreview(null);
+      draggingMetaRef.current = null;
     };
     window.addEventListener('dragend', handleClearDrag);
     window.addEventListener('drop', handleClearDrag);
@@ -289,6 +337,80 @@ export default function WeeklyCalendar({
   const [duplicateBlockId, setDuplicateBlockId] = useState<number | null>(null);
   const [isClosingDuplicate, setIsClosingDuplicate] = useState(false);
   const duplicateClosingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // ── Nearby Places Floating Popover (Gợi ý 10 địa điểm gần nhất ngay bên cạnh thẻ lịch trình) ──
+  const [nearbyState, setNearbyState] = useState<{
+    block: any;
+    rect: DOMRect;
+    activityLabel?: string;
+    activityIcon?: string;
+  } | null>(null);
+
+  const handleOpenNearbyPlaces = (
+    e: React.MouseEvent,
+    block: any,
+    activityLabel?: string,
+    activityIcon?: string
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    closeDuplicatePopover();
+    if (nearbyState?.block?.id === block.id) {
+      setNearbyState(null);
+      return;
+    }
+    const cardEl = (e.currentTarget as HTMLElement).closest('.event-block') as HTMLElement | null;
+    const rect = cardEl ? cardEl.getBoundingClientRect() : e.currentTarget.getBoundingClientRect();
+    setNearbyState({ block, rect, activityLabel, activityIcon });
+  };
+
+  const handleAddNearbyPlaceToNote = async (block: any, place: NearbyPlaceItem, activityKey?: string) => {
+    const targetId = Number(block.taskId || block.id);
+    if (!targetId) return;
+    try {
+      const placeEntry = `📍 ${place.name}${place.address ? ` (${place.address})` : ''}`;
+      const existingNote = (block.note || block.description || '').trim();
+      const updatedNote = existingNote
+        ? (existingNote.includes(place.name) ? existingNote : `${existingNote}\n${placeEntry}`)
+        : placeEntry;
+
+      await taskService.updateTask(targetId, {
+        note: updatedNote,
+        description: updatedNote,
+        locationName: place.address ? `${place.name} - ${place.address}` : place.name,
+        latitude: place.latitude,
+        longitude: place.longitude,
+        mapUrl: place.googleMapsUrl,
+        enableNearbySuggestion: false,
+      });
+
+      // Ghi nhận tần suất ghé thăm vào bảng lichsudiadiem để gợi ý ưu tiên cho các lịch trình tương tự sau này
+      try {
+        await locationService.recordPlaceVisit({
+          taskTitle: block.title,
+          taskNote: updatedNote,
+          activityKey,
+          placeName: place.name,
+          address: place.address,
+          placeId: place.placeId,
+          cid: place.cid,
+          latitude: place.latitude,
+          longitude: place.longitude,
+          rating: place.rating,
+          ratingCount: place.ratingCount,
+          mapUrl: place.googleMapsUrl,
+        });
+      } catch {
+        // Không làm gián đoạn luồng lưu ghi chú nếu ghi nhận tần suất tạm lỗi
+      }
+
+      onShowToast?.(`📝 Đã thêm "${place.name}" vào ghi chú lịch trình!`);
+      await onReload?.();
+    } catch (err) {
+      console.error('Lỗi khi thêm địa điểm vào ghi chú:', err);
+      onShowToast?.('Không thể thêm địa điểm vào ghi chú');
+    }
+  };
 
   const openDuplicatePopover = (id: number) => {
     if (duplicateClosingTimer.current) {
@@ -363,7 +485,7 @@ export default function WeeklyCalendar({
       }
     } catch (err) {
       console.error('Lỗi khi xóa lịch trình:', err);
-      onShowToast?.('Lỗi khi xóa công việc khỏi máy chủ');
+      onShowToast?.('Không thể xóa công việc lúc này. Vui lòng thử lại.');
     }
   };
 
@@ -581,6 +703,7 @@ export default function WeeklyCalendar({
           description: block.description || block.note,
           note: block.note || block.description,
           categoryType: block.categoryType || 'WORK',
+          categoryId: block.categoryId,
           priority: block.priority || 'MEDIUM',
           status: 'TODO',
           eisenhowerQuadrant: block.eisenhowerQuadrant || 'SCHEDULE',
@@ -661,6 +784,7 @@ export default function WeeklyCalendar({
           description: block.description || block.note,
           note: block.note || block.description,
           categoryType: block.categoryType || 'WORK',
+          categoryId: block.categoryId,
           priority: block.priority || 'MEDIUM',
           status: 'TODO',
           eisenhowerQuadrant: block.eisenhowerQuadrant || 'SCHEDULE',
@@ -733,86 +857,41 @@ export default function WeeklyCalendar({
     return () => window.cancelAnimationFrame(frame);
   }, [focusedTaskId, days, timeBlocks]);
 
-  // Category / override color mapper
-  const getCategoryStyles = (categoryType: string, colorOverride?: string) => {
-    if (colorOverride === '#3B82F6') {
-      return {
-        border: '1px solid #93C5FD',
-        borderLeft: '4.5px solid #2563EB',
-        backgroundColor: '#EFF6FF',
-        titleColor: '#0F172A',
-        timeColor: '#334155',
-      };
+  // Resolve live category color from the task's group (Category) first
+  const resolveBlockColor = (block: any): string => {
+    const matchedCat =
+      (block.categoryId != null
+        ? categories.find((c) => c.id === block.categoryId)
+        : undefined) ||
+      (block.categoryType
+        ? categories.find((c) => c.type === block.categoryType)
+        : undefined);
+    if (matchedCat?.colorCode && /^#[0-9A-F]{6}$/i.test(matchedCat.colorCode.trim())) {
+      return matchedCat.colorCode.trim().toUpperCase();
     }
-    if (colorOverride === '#8B5CF6') {
-      return {
-        border: '1px solid #C4B5FD',
-        borderLeft: '4.5px solid #7C3AED',
-        backgroundColor: '#F5EEFF',
-        titleColor: '#0F172A',
-        timeColor: '#334155',
-      };
+    const rawOverride = block.colorOverride ? String(block.colorOverride).trim().toUpperCase() : '';
+    if (rawOverride && rawOverride !== '#6C5CE7' && /^#[0-9A-F]{6}$/.test(rawOverride)) {
+      return rawOverride;
     }
-    if (colorOverride === '#10B981') {
-      return {
-        border: '1px solid #86EFAC',
-        borderLeft: '4.5px solid #059669',
-        backgroundColor: '#ECFDF5',
-        titleColor: '#0F172A',
-        timeColor: '#334155',
-      };
+    switch (block.categoryType) {
+      case 'STUDY': return '#527CA0';
+      case 'WORK': return '#74678D';
+      case 'HEALTH': return '#4F806B';
+      case 'ENTERTAINMENT': return '#A47743';
+      default: return rawOverride && /^#[0-9A-F]{6}$/.test(rawOverride) ? rawOverride : '#426C67';
     }
-    if (colorOverride === '#F59E0B') {
-      return {
-        border: '1px solid #FCD34D',
-        borderLeft: '4.5px solid #D97706',
-        backgroundColor: '#FFFBEB',
-        titleColor: '#0F172A',
-        timeColor: '#334155',
-      };
-    }
-    switch (categoryType) {
-      case 'STUDY':
-        return {
-          border: '1px solid #93C5FD',
-          borderLeft: '4.5px solid #2563EB',
-          backgroundColor: '#EFF6FF',
-          titleColor: '#0F172A',
-          timeColor: '#334155',
-        };
-      case 'WORK':
-        return {
-          border: '1px solid #C4B5FD',
-          borderLeft: '4.5px solid #7C3AED',
-          backgroundColor: '#F5EEFF',
-          titleColor: '#0F172A',
-          timeColor: '#334155',
-        };
-      case 'HEALTH':
-        return {
-          border: '1px solid #86EFAC',
-          borderLeft: '4.5px solid #059669',
-          backgroundColor: '#ECFDF5',
-          titleColor: '#0F172A',
-          timeColor: '#334155',
-        };
-      case 'ENTERTAINMENT':
-        return {
-          border: '1px solid #FCD34D',
-          borderLeft: '4.5px solid #D97706',
-          backgroundColor: '#FFFBEB',
-          titleColor: '#0F172A',
-          timeColor: '#334155',
-        };
-      default:
-        return {
-          border: '1px solid #A5B4FC',
-          borderLeft: '4.5px solid #4F46E5',
-          backgroundColor: '#EEF2FF',
-          titleColor: '#0F172A',
-          timeColor: '#334155',
-        };
-    }
+  };
+
+  const getCategoryStyles = (block: any) => {
+    const hex = resolveBlockColor(block);
+    return {
+      accentHex: hex,
+      border: `1px solid color-mix(in srgb, ${hex} 46%, var(--border))`,
+      borderLeft: `4.5px solid ${hex}`,
+      backgroundColor: `color-mix(in srgb, ${hex} 18%, var(--surface))`,
+      titleColor: 'var(--text)',
+      timeColor: 'var(--text-2)',
+    };
   };
 
   // Filter blocks
@@ -827,7 +906,13 @@ export default function WeeklyCalendar({
     }
     if (selectedCategory) {
       const cat = categories.find((c) => c.name === selectedCategory);
-      if (cat && b.categoryType !== cat.type) return false;
+      if (cat) {
+        if (b.categoryId != null) {
+          if (Number(b.categoryId) !== Number(cat.id)) return false;
+        } else if (b.categoryType !== cat.type) {
+          return false;
+        }
+      }
     }
     return true;
   });
@@ -892,7 +977,7 @@ export default function WeeklyCalendar({
           </div>
 
           {/* Days Columns */}
-          <div className="days-grid" style={{ gridTemplateColumns: `repeat(${DAYS.length}, minmax(0, 1fr))` }}>
+          <div className={`days-grid ${draggingBlockId !== null ? 'is-drag-active' : ''}`} style={{ gridTemplateColumns: `repeat(${DAYS.length}, minmax(0, 1fr))` }}>
             {DAYS.map((day, dayIndex) => {
               // Find events on this day
               const dayBlocks = filteredBlocks.filter((b) => {
@@ -903,70 +988,115 @@ export default function WeeklyCalendar({
                 return `${y}-${m}-${date}` === day.dateStr;
               });
 
+              const computeSnappedStartMinutes = (clientY: number, colEl: HTMLElement) => {
+                const rect = colEl.getBoundingClientRect();
+                const offsetY = Math.max(0, Math.min(1425, clientY - rect.top));
+                return Math.floor(offsetY / 15) * 15;
+              };
+
               return (
                 <div
                   key={day.dateStr}
                   className={`day-column ${day.isToday ? 'today-column' : ''}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    const startMinutes = computeSnappedStartMinutes(e.clientY, e.currentTarget);
+                    const durationMs = draggingMetaRef.current?.durationMs || 3600000;
+                    setDragPreview((prev) =>
+                      prev && prev.dateStr === day.dateStr && prev.startMinutes === startMinutes
+                        ? prev
+                        : { dateStr: day.dateStr, startMinutes, durationMs }
+                    );
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                      setDragPreview((prev) => (prev?.dateStr === day.dateStr ? null : prev));
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const startMinutes = computeSnappedStartMinutes(e.clientY, e.currentTarget);
+                    const fallbackMeta = draggingMetaRef.current;
+                    setDragPreview(null);
+                    setDraggingBlockId(null);
+                    draggingMetaRef.current = null;
+                    try {
+                      const raw = e.dataTransfer.getData('text/plain');
+                      const parsed = raw ? JSON.parse(raw) : fallbackMeta;
+                      if (!parsed?.id) return;
+                      const { id, durationMs } = parsed;
+                      const targetDate = day.dateStr;
+                      const startHour = Math.floor(startMinutes / 60);
+                      const startMin = startMinutes % 60;
+                      const newStartIso = `${targetDate}T${String(startHour).padStart(2, '0')}:${String(startMin).padStart(2, '0')}:00+07:00`;
+
+                      const startDate = new Date(newStartIso);
+                      const endDate = new Date(startDate.getTime() + (durationMs || 3600000));
+                      let endHourStr = String(endDate.getHours()).padStart(2, '0');
+                      let endMinStr = String(endDate.getMinutes()).padStart(2, '0');
+                      if (endDate.getDate() !== startDate.getDate()) {
+                        endHourStr = '23';
+                        endMinStr = '59';
+                      }
+                      const newEndIso = `${targetDate}T${endHourStr}:${endMinStr}:00+07:00`;
+
+                      const targetBlock = timeBlocks.find((b) => b.id === id);
+                      if (targetBlock?.isShared && targetBlock.sharePermission !== 'EDITOR') {
+                        onShowToast?.('Bạn đang có quyền Chỉ xem, không thể thay đổi giờ lịch trình này.');
+                        return;
+                      }
+                      const validation = checkWorkHoursConstraint(newStartIso, newEndIso, targetBlock?.categoryType || 'WORK');
+                      if (validation.isOutsideWorkHours) {
+                        setPendingOffHoursDrop({
+                          id,
+                          newStartIso,
+                          newEndIso,
+                          reason: validation.reason || 'Khung giờ bạn chọn nằm ngoài giờ làm việc tiêu chuẩn.',
+                          promptMessage: validation.promptMessage || 'Bạn có vẫn muốn dời lịch trình vào khung giờ này không?',
+                        });
+                        return;
+                      }
+
+                      if (onRescheduleTask) {
+                        onRescheduleTask(id, newStartIso, newEndIso);
+                      }
+                    } catch (err) {
+                      console.error('Error handling task drop:', err);
+                    }
+                  }}
                 >
-                  {/* Hour cells (clickable to add task, droppable for rescheduling) */}
+                  {/* Hour cells (clickable to add task) */}
                   {HOURS.map((hour) => (
                     <div
                       key={hour}
                       className="hour-cell"
                       onClick={() => onAddAtSlot(dayIndex, hour)}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = 'move';
-                        e.currentTarget.classList.add('drop-target');
-                      }}
-                      onDragLeave={(e) => {
-                        e.currentTarget.classList.remove('drop-target');
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        e.currentTarget.classList.remove('drop-target');
-                        setDraggingBlockId(null);
-                        try {
-                          const raw = e.dataTransfer.getData('text/plain');
-                          if (!raw) return;
-                          const { id, durationMs } = JSON.parse(raw);
-                          const targetDate = day.dateStr;
-                          const startHourStr = hour.toString().padStart(2, '0');
-                          const newStartIso = `${targetDate}T${startHourStr}:00:00+07:00`;
-
-                          const startDate = new Date(newStartIso);
-                          const endDate = new Date(startDate.getTime() + (durationMs || 3600000));
-                          let endHourStr = endDate.getHours().toString().padStart(2, '0');
-                          let endMinStr = endDate.getMinutes().toString().padStart(2, '0');
-                          if (hour === 23 && endDate.getDate() !== startDate.getDate()) {
-                            endHourStr = '23';
-                            endMinStr = '59';
-                          }
-                          const newEndIso = `${targetDate}T${endHourStr}:${endMinStr}:00+07:00`;
-
-                          const targetBlock = timeBlocks.find((b) => b.id === id);
-                          const validation = checkWorkHoursConstraint(newStartIso, newEndIso, targetBlock?.categoryType || 'WORK');
-                          if (validation.isOutsideWorkHours) {
-                            const confirmed = window.confirm(`${validation.reason}\n\n${validation.promptMessage}`);
-                            if (!confirmed) {
-                              setDraggingBlockId(null);
-                              return;
-                            }
-                          }
-
-                          if (onRescheduleTask) {
-                            setDraggingBlockId(null);
-                            onRescheduleTask(id, newStartIso, newEndIso);
-                          }
-                        } catch (err) {
-                          console.error('Error handling task drop:', err);
-                        } finally {
-                          setDraggingBlockId(null);
-                        }
-                      }}
                       title={`Nhấp để thêm công việc lúc ${hour}:00 · Hoặc thả công việc vào đây để dời giờ`}
                     />
                   ))}
+
+                  {/* Drop Target Preview Bar (15-min precision) */}
+                  {dragPreview && dragPreview.dateStr === day.dateStr && (() => {
+                    const durationMin = Math.max(15, Math.round(dragPreview.durationMs / 60000));
+                    const clampedEndMin = Math.min(1439, dragPreview.startMinutes + durationMin);
+                    const previewHeight = Math.max(22, clampedEndMin - dragPreview.startMinutes);
+                    const sH = String(Math.floor(dragPreview.startMinutes / 60)).padStart(2, '0');
+                    const sM = String(dragPreview.startMinutes % 60).padStart(2, '0');
+                    const eH = String(Math.floor(clampedEndMin / 60)).padStart(2, '0');
+                    const eM = String(clampedEndMin % 60).padStart(2, '0');
+                    return (
+                      <div
+                        className="drag-drop-preview"
+                        style={{
+                          top: `${dragPreview.startMinutes}px`,
+                          height: `${previewHeight}px`,
+                        }}
+                      >
+                        <span>{`${sH}:${sM}–${eH}:${eM}`}</span>
+                      </div>
+                    );
+                  })()}
 
                   {/* Current GMT+7 time indicator line on today */}
                   {day.isToday && currentTimeTop !== null && (
@@ -1002,13 +1132,20 @@ export default function WeeklyCalendar({
                   {computeLayoutBlocks(dayBlocks).map(({ block, top, height, durationMs, colIndex, totalCols }) => {
                     const start = new Date(block.startTime);
                     const end = new Date(block.endTime);
-                    const styles = getCategoryStyles(block.categoryType, block.colorOverride);
+                    const styles = getCategoryStyles(block);
                     const timeRangeStr = `${start.getHours().toString().padStart(2, '0')}:${start.getMinutes().toString().padStart(2, '0')}–${end.getHours().toString().padStart(2, '0')}:${end.getMinutes().toString().padStart(2, '0')}`;
 
                     const isShortBlock = height <= 44;
                     const isSuperTiny = height < 26;
-                    const isHovered = hoveredBlockId === block.id || duplicateBlockId === block.id;
+                    const isNearbyOpen = nearbyState?.block?.id === block.id;
                     const isDragging = draggingBlockId === block.id;
+                    const isHovered = !isDragging && (hoveredBlockId === block.id || duplicateBlockId === block.id || isNearbyOpen);
+                    const locEligibility = evaluateLocationEligibility(
+                      block.title,
+                      block.note || block.description,
+                      block.locationName,
+                      block.enableNearbySuggestion
+                    );
 
                     const colWidthPercent = 100 / totalCols;
                     const leftPercent = colIndex * colWidthPercent;
@@ -1019,6 +1156,7 @@ export default function WeeklyCalendar({
 
                     const isScheduleUnlocked = isPrivacyUnlocked || Boolean(unlockedScheduleIds && unlockedScheduleIds.has(block.id));
                     const isLockedSchedule = Boolean(block.isLocked && !isScheduleUnlocked);
+                    const canEditBlock = !block.isShared || block.sharePermission === 'EDITOR';
 
 
                     // Phân loại vị trí cột để xử lý hướng bung nở khi hover:
@@ -1051,15 +1189,8 @@ export default function WeeklyCalendar({
 
                     const duplicateFlyoutStyle: React.CSSProperties = {
                       position: 'absolute',
-                      width: 280,
+                      width: 288,
                       zIndex: 99999,
-                      background: 'var(--surface, #FFFFFF)',
-                      borderRadius: 14,
-                      border: '1.5px solid #FCD34D',
-                      boxShadow: '0 16px 36px -6px rgba(217, 119, 6, 0.35), 0 4px 16px rgba(0,0,0,0.18)',
-                      padding: '10px 10px 8px',
-                      boxSizing: 'border-box',
-                      cursor: 'default',
                     };
 
                     if (isSingleDayView) {
@@ -1384,18 +1515,31 @@ export default function WeeklyCalendar({
                         key={block.id}
                         data-task-id={block.id}
                         data-category={block.categoryType || 'WORK'}
-                        data-color-override={block.colorOverride || ''}
-                        draggable={true}
+                        data-color-override={styles.accentHex}
+                        data-custom-color="true"
+                        draggable={canEditBlock}
                         onDragStart={(e) => {
+                          if (!canEditBlock) {
+                            e.preventDefault();
+                            return;
+                          }
+                          clearHoverLeaveTimer();
                           e.dataTransfer.setData(
                             'text/plain',
                             JSON.stringify({ id: block.id, durationMs })
                           );
                           e.dataTransfer.effectAllowed = 'move';
-                          setDraggingBlockId(block.id);
+                          draggingMetaRef.current = { id: block.id, durationMs };
+                          window.requestAnimationFrame(() => {
+                            setDraggingBlockId(block.id);
+                            setHoveredBlockId(null);
+                            setHoveredBlockRect(null);
+                          });
                         }}
                         onDragEnd={() => {
                           setDraggingBlockId(null);
+                          setDragPreview(null);
+                          draggingMetaRef.current = null;
                         }}
                         className={`event-block ${focusedTaskId === block.id ? 'is-search-target' : ''} ${isShortBlock ? 'short-block' : ''} ${isSuperTiny ? 'super-tiny-block' : ''} ${isHovered ? 'is-hovered' : ''} ${isDragging ? 'is-dragging' : ''}`}
                         style={{
@@ -1415,6 +1559,7 @@ export default function WeeklyCalendar({
                           backgroundColor: styles.backgroundColor,
                           boxSizing: 'border-box',
                           paddingBottom: isHovered && isNearBottom ? 8 : undefined,
+                          ['--card-accent' as any]: styles.accentHex,
                         }}
                         onMouseEnter={(e) => {
                           handleBlockMouseEnter(block.id, e.currentTarget.getBoundingClientRect());
@@ -1490,13 +1635,59 @@ export default function WeeklyCalendar({
                         </div>
 
                         {/* 2. Thời gian: luôn hiển thị dưới tên công việc */}
-                        <div className="event-time" style={{ color: styles.timeColor }}>
-                          {timeRangeStr}
+                        <div className="event-time" style={{ color: styles.timeColor, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
+                          <span>{timeRangeStr}</span>
                           {block.isRecurring && (
                             <RotateCw
                               size={10}
-                              style={{ marginLeft: 4, display: 'inline', verticalAlign: '-1px' }}
+                              style={{ display: 'inline', flexShrink: 0 }}
                             />
+                          )}
+                          {(block.streakCount || 0) >= 2 && (
+                            <span
+                              title={`Chuỗi ${block.streakCount} ngày liên tiếp (tự động nhận diện công việc cùng hoạt động, bỏ qua địa điểm và sai khác nhỏ)`}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 2,
+                                padding: '0px 5px',
+                                borderRadius: 999,
+                                fontSize: '0.64rem',
+                                fontWeight: 700,
+                                lineHeight: 1.45,
+                                color: '#EA580C',
+                                background: 'rgba(234, 88, 12, 0.14)',
+                                flexShrink: 0,
+                              }}
+                            >
+                              <Flame size={9} fill="#EA580C" />
+                              <span>{block.streakCount}d</span>
+                            </span>
+                          )}
+                          {(block.isShared || (block.participantCount || 0) > 1) && (
+                            <span
+                              title={
+                                block.isShared
+                                  ? `Được chia sẻ bởi ${block.sharedByName || block.sharedByEmail || 'người dùng'} (${block.sharePermission === 'EDITOR' ? 'Có thể sửa' : 'Chỉ xem'})`
+                                  : `Đang chia sẻ với ${(block.participantCount || 1) - 1} người`
+                              }
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 2,
+                                padding: '0px 5px',
+                                borderRadius: 999,
+                                fontSize: '0.62rem',
+                                fontWeight: 700,
+                                lineHeight: 1.45,
+                                color: 'var(--primary, #4F7B72)',
+                                background: 'color-mix(in srgb, var(--primary, #4F7B72) 15%, transparent)',
+                                flexShrink: 0,
+                              }}
+                            >
+                              <Users size={9} />
+                              <span>{(block.participantCount || 0) > 1 ? block.participantCount : 'Chia sẻ'}</span>
+                            </span>
                           )}
                         </div>
 
@@ -1509,6 +1700,28 @@ export default function WeeklyCalendar({
                             <span style={{ fontStyle: 'normal', marginRight: 3 }}>💬</span>
                             <span>{block.note.trim()}</span>
                           </div>
+                        ) : null}
+
+                        {/* 3b. Địa điểm đã gắn cụ thể -> bấm mở thẳng Google Maps */}
+                        {block.locationName && block.locationName.trim() ? (
+                          <button
+                            type="button"
+                            className="event-location-chip"
+                            draggable={false}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const targetUrl =
+                                block.mapUrl ||
+                                `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(block.locationName)}`;
+                              window.open(targetUrl, '_blank', 'noopener,noreferrer');
+                            }}
+                            title={`Mở "${block.locationName}" trên Google Maps`}
+                          >
+                            <MapPin size={10} style={{ flexShrink: 0 }} />
+                            <span>{block.locationName}</span>
+                          </button>
                         ) : null}
 
                         {/* 4. Trạng thái / Subtext badge:
@@ -1544,104 +1757,172 @@ export default function WeeklyCalendar({
                           }}
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <button
-                            type="button"
-                            draggable={false}
-                            onMouseDown={(e) => e.stopPropagation()}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteBlock(e, block);
-                            }}
-                            className="event-btn-action event-btn-delete"
-                            style={{ flex: '0 0 28px', minWidth: 0, padding: '3px 4px', fontSize: '0.68rem' }}
-                            title="Xóa công việc khỏi lịch"
-                            aria-label="Xóa công việc"
-                          >
-                            <Trash2 size={11} style={{ flexShrink: 0 }} />
-                          </button>
+                          {!block.isShared && (
+                            <button
+                              type="button"
+                              draggable={false}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteBlock(e, block);
+                              }}
+                              className="event-btn-action event-btn-delete"
+                              style={{ flex: '0 0 28px', minWidth: 0, padding: '3px 4px', fontSize: '0.68rem' }}
+                              title="Xóa công việc khỏi lịch"
+                              aria-label="Xóa công việc"
+                            >
+                              <Trash2 size={11} style={{ flexShrink: 0 }} />
+                            </button>
+                          )}
 
-                          <button
-                            type="button"
-                            draggable={false}
-                            onMouseDown={(e) => e.stopPropagation()}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenDuplicate(e, block);
-                            }}
-                            className="event-btn-action event-btn-duplicate"
-                            style={{ flex: '0 0 28px', minWidth: 0, padding: '3px 4px', fontSize: '0.68rem' }}
-                            title="Nhân bản công việc sang các ngày tiếp theo"
-                            aria-label="Nhân bản công việc"
-                          >
-                            <Copy size={11} style={{ flexShrink: 0 }} />
-                          </button>
+                          {!block.isShared && (
+                            <button
+                              type="button"
+                              draggable={false}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOpenDuplicate(e, block);
+                              }}
+                              className="event-btn-action event-btn-duplicate"
+                              style={{ flex: '0 0 28px', minWidth: 0, padding: '3px 4px', fontSize: '0.68rem' }}
+                              title="Nhân bản công việc sang các ngày tiếp theo"
+                              aria-label="Nhân bản công việc"
+                            >
+                              <Copy size={11} style={{ flexShrink: 0 }} />
+                            </button>
+                          )}
 
                           {/* Nút Ổ khóa / Mở khóa nằm ngay cạnh nút Nhân bản */}
-                          <button
-                            type="button"
-                            draggable={false}
-                            onMouseDown={(e) => e.stopPropagation()}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (block.isLocked) {
-                                if (isScheduleUnlocked) {
-                                  // Đã mở khóa trước đó -> Bấm để KHÓA LẠI (ẩn về card xám ngay lập tức!)
-                                  handleLockTaskImmediately(e, block);
+                          {!block.isShared && (
+                            <button
+                              type="button"
+                              draggable={false}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (block.isLocked) {
+                                  if (isScheduleUnlocked) {
+                                    // Đã mở khóa trước đó -> Bấm để KHÓA LẠI (ẩn về card xám ngay lập tức!)
+                                    handleLockTaskImmediately(e, block);
+                                  } else {
+                                    // Đang bị khóa -> mở popover nhập mật khẩu để mở khóa
+                                    setActiveLockedBlockId(block.id);
+                                    setActiveLockedBlockRect(e.currentTarget.getBoundingClientRect());
+                                  }
                                 } else {
-                                  // Đang bị khóa -> mở popover nhập mật khẩu để mở khóa
-                                  setActiveLockedBlockId(block.id);
-                                  setActiveLockedBlockRect(e.currentTarget.getBoundingClientRect());
+                                  // Chưa khóa -> Bấm để KHÓA VÀO CHẾ ĐỘ RIÊNG TƯ và ẨN VỀ CARD XÁM NGAY LẬP TỨC!
+                                  handleLockNewTaskImmediately(e, block);
                                 }
-                              } else {
-                                // Chưa khóa -> Bấm để KHÓA VÀO CHẾ ĐỘ RIÊNG TƯ và ẨN VỀ CARD XÁM NGAY LẬP TỨC!
-                                handleLockNewTaskImmediately(e, block);
+                              }}
+                              className={`event-btn-action event-btn-lock ${block.isLocked ? 'is-locked' : ''}`}
+                              style={{
+                                flex: '0 0 28px',
+                                minWidth: 0,
+                                padding: '3px 4px',
+                                fontSize: '0.68rem',
+                                background: block.isLocked ? 'rgba(239, 68, 68, 0.14)' : 'rgba(100, 116, 139, 0.12)',
+                                color: block.isLocked ? '#EF4444' : 'var(--text-3, #64748B)',
+                                border: `1px solid ${block.isLocked ? 'rgba(239, 68, 68, 0.35)' : 'rgba(100, 116, 139, 0.25)'}`,
+                              }}
+                              title={
+                                block.isLocked
+                                  ? (isScheduleUnlocked ? 'Khóa lại để ẩn lịch trình này' : 'Nhập mật khẩu để mở khóa lịch trình này')
+                                  : 'Khóa lịch trình này vào chế độ riêng tư'
                               }
-                            }}
-                            className={`event-btn-action event-btn-lock ${block.isLocked ? 'is-locked' : ''}`}
-                            style={{
-                              flex: '0 0 28px',
-                              minWidth: 0,
-                              padding: '3px 4px',
-                              fontSize: '0.68rem',
-                              background: block.isLocked ? 'rgba(239, 68, 68, 0.14)' : 'rgba(100, 116, 139, 0.12)',
-                              color: block.isLocked ? '#EF4444' : 'var(--text-3, #64748B)',
-                              border: `1px solid ${block.isLocked ? 'rgba(239, 68, 68, 0.35)' : 'rgba(100, 116, 139, 0.25)'}`,
-                            }}
-                            title={
-                              block.isLocked
-                                ? (isScheduleUnlocked ? 'Khóa lại để ẩn lịch trình này' : 'Nhập mật khẩu để mở khóa lịch trình này')
-                                : 'Khóa lịch trình này vào chế độ riêng tư'
-                            }
-                            aria-label={block.isLocked ? (isScheduleUnlocked ? 'Khóa lại' : 'Mở khóa') : 'Khóa riêng tư'}
-                          >
-                            <EyeLockIcon
-                              locked={block.isLocked ? !isScheduleUnlocked : false}
-                              size={11}
-                              color={block.isLocked ? '#EF4444' : '#64748B'}
-                            />
-                          </button>
+                              aria-label={block.isLocked ? (isScheduleUnlocked ? 'Khóa lại' : 'Mở khóa') : 'Khóa riêng tư'}
+                            >
+                              <EyeLockIcon
+                                locked={block.isLocked ? !isScheduleUnlocked : false}
+                                size={11}
+                                color={block.isLocked ? '#EF4444' : '#64748B'}
+                              />
+                            </button>
+                          )}
 
-                          <button
-                            type="button"
-                            draggable={false}
-                            onMouseDown={(e) => e.stopPropagation()}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleToggleComplete(e, block);
-                            }}
-                            className={`event-btn-action event-btn-complete ${block.status === 'COMPLETED' ? 'is-done' : ''}`}
-                            style={{ flex: '1.2 1 0', minWidth: 0, padding: '3px 4px', fontSize: '0.68rem', color: block.status === 'COMPLETED' ? '#059669' : undefined, fontWeight: block.status === 'COMPLETED' ? 700 : undefined }}
-                            title="Đánh dấu hoàn tất công việc"
-                          >
-                            <Check size={11} style={{ flexShrink: 0 }} />
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {block.status === 'COMPLETED' ? 'Đã xong' : 'Hoàn tất'}
-                            </span>
-                          </button>
+                          {onShareBlock && (
+                            <button
+                              type="button"
+                              draggable={false}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onShareBlock(block);
+                              }}
+                              className={`event-btn-action event-btn-share${(block.participantCount || 0) > 1 ? ' is-shared' : ''}`}
+                              style={{
+                                flex: '0 0 28px',
+                                minWidth: 0,
+                                padding: '3px 4px',
+                                fontSize: '0.68rem',
+                              }}
+                              title="Chia sẻ & mời người khác vào lịch trình"
+                              aria-label="Chia sẻ lịch trình"
+                            >
+                              <Share2 size={11} style={{ flexShrink: 0 }} />
+                            </button>
+                          )}
+
+                          {locEligibility.eligible && (
+                            <button
+                              type="button"
+                              draggable={false}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) =>
+                                handleOpenNearbyPlaces(
+                                  e,
+                                  block,
+                                  locEligibility.activityLabel,
+                                  locEligibility.activityIcon
+                                )
+                              }
+                              className={`event-btn-action event-btn-nearby ${isNearbyOpen ? 'is-active' : ''}`}
+                              style={{ flex: '0 0 28px', minWidth: 0, padding: '3px 4px', fontSize: '0.68rem' }}
+                              title={`Gợi ý 10 địa điểm ${locEligibility.activityLabel || 'liên quan'} gần bạn nhất`}
+                              aria-label="Địa điểm gần đây"
+                            >
+                              <MapPin size={11} style={{ flexShrink: 0 }} />
+                            </button>
+                          )}
+
+                          {canEditBlock && (() => {
+                            const isTightActionBar = Boolean(locEligibility.eligible);
+                            return (
+                              <button
+                                type="button"
+                                draggable={false}
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleToggleComplete(e, block);
+                                }}
+                                className={`event-btn-action event-btn-complete ${block.status === 'COMPLETED' ? 'is-done' : ''}`}
+                                style={{
+                                  flex: isTightActionBar ? '0 0 30px' : '1.2 1 0',
+                                  minWidth: 0,
+                                  padding: '3px 4px',
+                                  fontSize: '0.68rem',
+                                  color: block.status === 'COMPLETED' ? '#059669' : undefined,
+                                  fontWeight: block.status === 'COMPLETED' ? 700 : undefined,
+                                }}
+                                title={block.status === 'COMPLETED' ? 'Đã xong (nhấn để hoàn tác)' : 'Đánh dấu hoàn tất công việc'}
+                                aria-label={block.status === 'COMPLETED' ? 'Đã xong' : 'Hoàn tất'}
+                              >
+                                <Check size={12} style={{ flexShrink: 0 }} />
+                                {!isTightActionBar && (
+                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {block.status === 'COMPLETED' ? 'Đã xong' : 'Hoàn tất'}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })()}
                         </div>
 
                         {/* 6. Quick Duplicate Flyout Popover (Cấu hình riêng từng Thứ & Phân loại công việc) */}
@@ -1657,35 +1938,19 @@ export default function WeeklyCalendar({
                             }}
                           >
                             {/* Popover Header */}
-                            <div
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                marginBottom: 8,
-                                paddingBottom: 6,
-                                borderBottom: '1px solid #FEF3C7',
-                              }}
-                            >
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.78rem', fontWeight: 800, color: '#B45309' }}>
-                                <Copy size={13} />
+                            <div className="dup-pop-header">
+                              <div className="dup-pop-title">
+                                <span className="dup-pop-icon">
+                                  <Copy size={12} />
+                                </span>
                                 <span>Nhân bản lịch trình</span>
                               </div>
                               <button
                                 type="button"
+                                className="dup-pop-close"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   closeDuplicatePopover();
-                                }}
-                                style={{
-                                  background: 'transparent',
-                                  border: 'none',
-                                  color: 'var(--text-muted)',
-                                  cursor: 'pointer',
-                                  padding: 2,
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  borderRadius: 4,
                                 }}
                                 title="Đóng"
                               >
@@ -1694,80 +1959,35 @@ export default function WeeklyCalendar({
                             </div>
 
                             {/* 3 Tabs: Theo Thứ (Mặc định) vs Theo tuần vs Ngày mai */}
-                            <div
-                              style={{
-                                display: 'flex',
-                                gap: 3,
-                                background: 'rgba(0,0,0,0.05)',
-                                padding: 2,
-                                borderRadius: 8,
-                                marginBottom: 8,
-                              }}
-                            >
+                            <div className="dup-pop-tabs">
                               <button
                                 type="button"
+                                className={`dup-pop-tab${duplicateMode === 'days' ? ' is-active' : ''}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setDuplicateMode('days');
                                 }}
-                                style={{
-                                  flex: 1.2,
-                                  padding: '4px 6px',
-                                  fontSize: '0.69rem',
-                                  fontWeight: duplicateMode === 'days' ? 800 : 600,
-                                  borderRadius: 6,
-                                  border: 'none',
-                                  background: duplicateMode === 'days' ? '#FFFFFF' : 'transparent',
-                                  color: duplicateMode === 'days' ? '#B45309' : 'var(--text-muted)',
-                                  cursor: 'pointer',
-                                  boxShadow: duplicateMode === 'days' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
-                                  transition: 'all 0.15s ease',
-                                }}
                               >
-                                Theo Thứ
+                                Theo thứ
                               </button>
                               <button
                                 type="button"
+                                className={`dup-pop-tab${duplicateMode === 'week' ? ' is-active' : ''}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setDuplicateMode('week');
                                   setCustomUnitsCount(1);
-                                }}
-                                style={{
-                                  flex: 1,
-                                  padding: '4px 6px',
-                                  fontSize: '0.69rem',
-                                  fontWeight: duplicateMode === 'week' ? 800 : 600,
-                                  borderRadius: 6,
-                                  border: 'none',
-                                  background: duplicateMode === 'week' ? '#FFFFFF' : 'transparent',
-                                  color: duplicateMode === 'week' ? '#B45309' : 'var(--text-muted)',
-                                  cursor: 'pointer',
-                                  boxShadow: duplicateMode === 'week' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
-                                  transition: 'all 0.15s ease',
                                 }}
                               >
                                 Theo tuần
                               </button>
                               <button
                                 type="button"
+                                className={`dup-pop-tab${duplicateMode === 'day' ? ' is-active' : ''}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setDuplicateMode('day');
                                   setCustomUnitsCount(1);
-                                }}
-                                style={{
-                                  flex: 1,
-                                  padding: '4px 6px',
-                                  fontSize: '0.69rem',
-                                  fontWeight: duplicateMode === 'day' ? 800 : 600,
-                                  borderRadius: 6,
-                                  border: 'none',
-                                  background: duplicateMode === 'day' ? '#FFFFFF' : 'transparent',
-                                  color: duplicateMode === 'day' ? '#B45309' : 'var(--text-muted)',
-                                  cursor: 'pointer',
-                                  boxShadow: duplicateMode === 'day' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
-                                  transition: 'all 0.15s ease',
                                 }}
                               >
                                 Ngày mai
@@ -1776,18 +1996,16 @@ export default function WeeklyCalendar({
 
                             {/* Tab Body */}
                             {duplicateMode === 'days' ? (
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                                {/* 1. Phân loại công việc */}
-                                <div>
-                                  <div style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--text-3)', marginBottom: 4, textTransform: 'uppercase', letterSpacing: 0.3 }}>
-                                    Phân loại công việc:
-                                  </div>
-                                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                              <div className="dup-pop-section">
+                                {/* 1. Danh mục */}
+                                <div className="dup-pop-field">
+                                  <div className="dup-pop-label">Danh mục</div>
+                                  <div className="dup-cat-list">
                                     {(categories && categories.length > 0 ? categories.slice(0, 5) : [
-                                      { id: 2, name: 'Công việc', type: 'WORK' as const, colorCode: '#6C5CE7' },
-                                      { id: 1, name: 'Học tập', type: 'STUDY' as const, colorCode: '#3B82F6' },
-                                      { id: 3, name: 'Sức khỏe', type: 'HEALTH' as const, colorCode: '#10B981' },
-                                      { id: 4, name: 'Giải trí', type: 'ENTERTAINMENT' as const, colorCode: '#F59E0B' },
+                                      { id: 2, name: 'Công việc', type: 'WORK' as const, colorCode: '#74678D' },
+                                      { id: 1, name: 'Học tập', type: 'STUDY' as const, colorCode: '#527CA0' },
+                                      { id: 3, name: 'Sức khỏe', type: 'HEALTH' as const, colorCode: '#4F806B' },
+                                      { id: 4, name: 'Giải trí', type: 'ENTERTAINMENT' as const, colorCode: '#A47743' },
                                     ]).map((cat: any) => {
                                       const catType = cat.type || cat.categoryType || cat.name;
                                       const isCatActive = duplicateCategoryType === catType || duplicateCategoryType === cat.name;
@@ -1795,26 +2013,14 @@ export default function WeeklyCalendar({
                                         <button
                                           key={cat.id}
                                           type="button"
+                                          className={`dup-cat-chip${isCatActive ? ' is-active' : ''}`}
+                                          style={{ '--chip-color': cat.colorCode } as React.CSSProperties}
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             setDuplicateCategoryType(catType);
                                           }}
-                                          style={{
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            gap: 4,
-                                            padding: '3px 7px',
-                                            borderRadius: 6,
-                                            border: isCatActive ? `1.5px solid ${cat.colorCode}` : '1px solid var(--border)',
-                                            background: isCatActive ? `${cat.colorCode}22` : 'var(--bg)',
-                                            color: isCatActive ? cat.colorCode : 'var(--text)',
-                                            fontSize: '0.68rem',
-                                            fontWeight: isCatActive ? 800 : 500,
-                                            cursor: 'pointer',
-                                            transition: 'all 0.15s ease',
-                                          }}
                                         >
-                                          <span style={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: cat.colorCode }} />
+                                          <span className="dup-cat-dot" style={{ backgroundColor: cat.colorCode }} />
                                           <span>{cat.name}</span>
                                         </button>
                                       );
@@ -1822,78 +2028,54 @@ export default function WeeklyCalendar({
                                   </div>
                                 </div>
 
-                                {/* 2. Cài đặt các ngày Thứ */}
-                                <div>
-                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                                    <span style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: 0.3 }}>
-                                      Cài đặt ngày Thứ:
-                                    </span>
-                                    <div style={{ display: 'flex', gap: 3 }}>
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setSelectedDaysOfWeek([1, 3, 5]);
-                                        }}
-                                        style={{
-                                          padding: '2px 5px',
-                                          fontSize: '0.62rem',
-                                          borderRadius: 4,
-                                          border: '1px solid #FCD34D',
-                                          background: '#FEF3C7',
-                                          color: '#B45309',
-                                          fontWeight: 700,
-                                          cursor: 'pointer',
-                                        }}
-                                        title="Thứ Hai, Thứ Tư, Thứ Sáu"
-                                      >
-                                        2-4-6
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setSelectedDaysOfWeek([2, 4, 6]);
-                                        }}
-                                        style={{
-                                          padding: '2px 5px',
-                                          fontSize: '0.62rem',
-                                          borderRadius: 4,
-                                          border: '1px solid #FCD34D',
-                                          background: '#FEF3C7',
-                                          color: '#B45309',
-                                          fontWeight: 700,
-                                          cursor: 'pointer',
-                                        }}
-                                        title="Thứ Ba, Thứ Năm, Thứ Bảy"
-                                      >
-                                        3-5-7
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setSelectedDaysOfWeek([1, 2, 3, 4, 5]);
-                                        }}
-                                        style={{
-                                          padding: '2px 5px',
-                                          fontSize: '0.62rem',
-                                          borderRadius: 4,
-                                          border: '1px solid #BFDBFE',
-                                          background: '#EFF6FF',
-                                          color: '#1D4ED8',
-                                          fontWeight: 700,
-                                          cursor: 'pointer',
-                                        }}
-                                        title="Thứ Hai đến Thứ Sáu"
-                                      >
-                                        T2-T6
-                                      </button>
-                                    </div>
-                                  </div>
+                                {/* 2. Chọn ngày thứ */}
+                                <div className="dup-pop-field">
+                                  {(() => {
+                                    const sortedDaysKey = [...selectedDaysOfWeek].sort((a, b) => a - b).join(',');
+                                    return (
+                                      <div className="dup-pop-label-row">
+                                        <span className="dup-pop-label">Chọn thứ</span>
+                                        <div className="dup-preset-group">
+                                          <button
+                                            type="button"
+                                            className={`dup-preset-btn${sortedDaysKey === '1,3,5' ? ' is-active' : ''}`}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setSelectedDaysOfWeek([1, 3, 5]);
+                                            }}
+                                            title="Thứ Hai, Thứ Tư, Thứ Sáu"
+                                          >
+                                            2-4-6
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className={`dup-preset-btn${sortedDaysKey === '2,4,6' ? ' is-active' : ''}`}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setSelectedDaysOfWeek([2, 4, 6]);
+                                            }}
+                                            title="Thứ Ba, Thứ Năm, Thứ Bảy"
+                                          >
+                                            3-5-7
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className={`dup-preset-btn${sortedDaysKey === '1,2,3,4,5' ? ' is-active' : ''}`}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setSelectedDaysOfWeek([1, 2, 3, 4, 5]);
+                                            }}
+                                            title="Thứ Hai đến Thứ Sáu"
+                                          >
+                                            T2–T6
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
 
                                   {/* 7 Days Button Row */}
-                                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 3 }}>
+                                  <div className="dup-days-grid">
                                     {[
                                       { day: 1, label: 'T2' },
                                       { day: 2, label: 'T3' },
@@ -1908,24 +2090,12 @@ export default function WeeklyCalendar({
                                         <button
                                           key={item.day}
                                           type="button"
+                                          className={`dup-day-btn${isDayActive ? ' is-active' : ''}`}
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             setSelectedDaysOfWeek((prev) =>
                                               prev.includes(item.day) ? prev.filter((d) => d !== item.day) : [...prev, item.day]
                                             );
-                                          }}
-                                          style={{
-                                            padding: '5px 0',
-                                            fontSize: '0.72rem',
-                                            fontWeight: isDayActive ? 800 : 600,
-                                            borderRadius: 6,
-                                            border: isDayActive ? '1px solid #D97706' : '1px solid var(--border)',
-                                            background: isDayActive ? 'linear-gradient(135deg, #F59E0B, #D97706)' : 'var(--surface)',
-                                            color: isDayActive ? '#17252A' : 'var(--text)',
-                                            cursor: 'pointer',
-                                            textAlign: 'center',
-                                            boxShadow: isDayActive ? '0 1px 4px rgba(217,119,6,0.3)' : 'none',
-                                            transition: 'all 0.15s ease',
                                           }}
                                         >
                                           {item.label}
@@ -1936,64 +2106,34 @@ export default function WeeklyCalendar({
                                 </div>
 
                                 {/* 3. Phạm vi tuần */}
-                                <div style={{ display: 'flex', gap: 4 }}>
+                                <div className="dup-scope-row">
                                   <button
                                     type="button"
+                                    className={`dup-scope-btn${duplicateTargetScope === 'next_week' ? ' is-active' : ''}`}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setDuplicateTargetScope('next_week');
-                                    }}
-                                    style={{
-                                      flex: 1,
-                                      padding: '4px 6px',
-                                      fontSize: '0.68rem',
-                                      fontWeight: duplicateTargetScope === 'next_week' ? 800 : 500,
-                                      borderRadius: 6,
-                                      border: duplicateTargetScope === 'next_week' ? '1.5px solid #D97706' : '1px solid var(--border)',
-                                      background: duplicateTargetScope === 'next_week' ? '#FEF3C7' : 'var(--bg)',
-                                      color: duplicateTargetScope === 'next_week' ? '#B45309' : 'var(--text-muted)',
-                                      cursor: 'pointer',
                                     }}
                                   >
                                     Tuần tới
                                   </button>
                                   <button
                                     type="button"
+                                    className={`dup-scope-btn${duplicateTargetScope === 'this_week' ? ' is-active' : ''}`}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setDuplicateTargetScope('this_week');
-                                    }}
-                                    style={{
-                                      flex: 1,
-                                      padding: '4px 6px',
-                                      fontSize: '0.68rem',
-                                      fontWeight: duplicateTargetScope === 'this_week' ? 800 : 500,
-                                      borderRadius: 6,
-                                      border: duplicateTargetScope === 'this_week' ? '1.5px solid #D97706' : '1px solid var(--border)',
-                                      background: duplicateTargetScope === 'this_week' ? '#FEF3C7' : 'var(--bg)',
-                                      color: duplicateTargetScope === 'this_week' ? '#B45309' : 'var(--text-muted)',
-                                      cursor: 'pointer',
                                     }}
                                   >
                                     Tuần này
                                   </button>
                                   <button
                                     type="button"
+                                    className={`dup-scope-btn${duplicateTargetScope === 'multi_week' ? ' is-active' : ''}`}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setDuplicateTargetScope('multi_week');
                                       setCustomUnitsCount(2);
-                                    }}
-                                    style={{
-                                      flex: 1,
-                                      padding: '4px 6px',
-                                      fontSize: '0.68rem',
-                                      fontWeight: duplicateTargetScope === 'multi_week' ? 800 : 500,
-                                      borderRadius: 6,
-                                      border: duplicateTargetScope === 'multi_week' ? '1.5px solid #D97706' : '1px solid var(--border)',
-                                      background: duplicateTargetScope === 'multi_week' ? '#FEF3C7' : 'var(--bg)',
-                                      color: duplicateTargetScope === 'multi_week' ? '#B45309' : 'var(--text-muted)',
-                                      cursor: 'pointer',
                                     }}
                                   >
                                     2 tuần tới
@@ -2003,27 +2143,11 @@ export default function WeeklyCalendar({
                                 {/* Nút thực thi nhân bản */}
                                 <button
                                   type="button"
+                                  className="dup-submit-btn"
                                   disabled={isDuplicating || selectedDaysOfWeek.length === 0}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     executeDuplicateByDays(block);
-                                  }}
-                                  style={{
-                                    width: '100%',
-                                    padding: '7px 10px',
-                                    borderRadius: 8,
-                                    border: 'none',
-                                    background: selectedDaysOfWeek.length === 0 ? 'var(--border)' : 'linear-gradient(135deg, #F59E0B, #D97706)',
-                                    color: '#17252A',
-                                    fontSize: '0.76rem',
-                                    fontWeight: 800,
-                                    cursor: isDuplicating || selectedDaysOfWeek.length === 0 ? 'not-allowed' : 'pointer',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    gap: 6,
-                                    boxShadow: '0 2px 8px rgba(217, 119, 6, 0.35)',
-                                    marginTop: 2,
                                   }}
                                 >
                                   <Copy size={13} />
@@ -2031,15 +2155,15 @@ export default function WeeklyCalendar({
                                     {isDuplicating
                                       ? 'Đang nhân bản...'
                                       : selectedDaysOfWeek.length === 0
-                                      ? 'Hãy chọn ít nhất 1 Thứ'
-                                      : `Nhân bản sang ${selectedDaysOfWeek.length} Thứ đã chọn`}
+                                        ? 'Chọn ít nhất 1 thứ'
+                                        : `Nhân bản sang ${selectedDaysOfWeek.length} thứ đã chọn`}
                                   </span>
                                 </button>
                               </div>
                             ) : duplicateMode === 'week' ? (
-                              <>
-                                {/* Quick Weekly Options: Sang tuần sau / tuần khác */}
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 6 }}>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                {/* Quick Weekly Options */}
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                                   {[
                                     { weeks: 1, label: '1 tuần', desc: 'Tuần sau (cùng thứ)' },
                                     { weeks: 2, label: '2 tuần', desc: '2 tuần tới' },
@@ -2054,41 +2178,16 @@ export default function WeeklyCalendar({
                                       }}
                                       disabled={isDuplicating}
                                       className="duplicate-popover-item"
-                                      style={{
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'space-between',
-                                        padding: '6px 8px',
-                                        borderRadius: 7,
-                                        border: '1px solid transparent',
-                                        background: 'var(--bg)',
-                                        cursor: isDuplicating ? 'wait' : 'pointer',
-                                        textAlign: 'left',
-                                        transition: 'all 0.15s ease',
-                                      }}
                                       title={`Bấm để nhân bản công việc sang ${item.desc}`}
                                     >
-                                      <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text)' }}>
-                                        + {item.label}
-                                      </span>
-                                      <span style={{ fontSize: '0.68rem', color: '#D97706', fontWeight: 600 }}>
-                                        {item.desc}
-                                      </span>
+                                      <span className="duplicate-popover-item-title">+ {item.label}</span>
+                                      <span className="duplicate-popover-item-desc">{item.desc}</span>
                                     </button>
                                   ))}
                                 </div>
 
                                 {/* Custom Weeks */}
-                                <div
-                                  style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: 5,
-                                    paddingTop: 5,
-                                    borderTop: '1px dashed #FDE68A',
-                                  }}
-                                  onClick={(e) => e.stopPropagation()}
-                                >
+                                <div className="dup-custom-row" onClick={(e) => e.stopPropagation()}>
                                   <input
                                     type="number"
                                     min={1}
@@ -2102,20 +2201,9 @@ export default function WeeklyCalendar({
                                         executeDuplicateWeekly(block, customUnitsCount);
                                       }
                                     }}
-                                    style={{
-                                      width: 44,
-                                      padding: '3px 4px',
-                                      borderRadius: 6,
-                                      border: '1.5px solid #FCD34D',
-                                      fontSize: '0.78rem',
-                                      fontWeight: 700,
-                                      textAlign: 'center',
-                                      color: 'var(--text)',
-                                      background: 'var(--surface)',
-                                      outline: 'none',
-                                    }}
+                                    className="dup-custom-input"
                                   />
-                                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600, flex: 1 }}>tuần sau</span>
+                                  <span style={{ fontSize: '0.73rem', color: 'var(--text-3)', fontWeight: 500, flex: 1 }}>tuần sau</span>
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -2123,64 +2211,35 @@ export default function WeeklyCalendar({
                                       executeDuplicateWeekly(block, customUnitsCount);
                                     }}
                                     disabled={isDuplicating}
-                                    style={{
-                                      padding: '4px 10px',
-                                      borderRadius: 6,
-                                      border: 'none',
-                                      background: 'linear-gradient(135deg, #F59E0B, #D97706)',
-                                      color: '#17252A',
-                                      fontSize: '0.72rem',
-                                      fontWeight: 700,
-                                      cursor: isDuplicating ? 'wait' : 'pointer',
-                                      boxShadow: '0 2px 6px rgba(245, 158, 11, 0.3)',
-                                    }}
+                                    className="dup-custom-add-btn"
                                     title="Nhân bản sang các tuần tiếp theo"
                                   >
-                                    {isDuplicating ? '...' : 'Thêm'}
+                                    {isDuplicating ? '...' : 'Nhân bản'}
                                   </button>
                                 </div>
-                              </>
+                              </div>
                             ) : (
-                              <>
-                                {/* Quick Daily Options - Ngày mai, Ngày mốt (Tránh dồn dập các ngày) */}
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 6 }}>
-                                  {[
-                                    { days: 1, label: 'Ngày mai', desc: '+1 ngày' },
-                                    { days: 2, label: 'Ngày mốt', desc: '+2 ngày' },
-                                  ].map((item) => (
-                                    <button
-                                      key={item.days}
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        executeDuplicateDaily(block, item.days);
-                                      }}
-                                      disabled={isDuplicating}
-                                      className="duplicate-popover-item"
-                                      style={{
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'space-between',
-                                        padding: '6px 8px',
-                                        borderRadius: 7,
-                                        border: '1px solid transparent',
-                                        background: 'var(--bg)',
-                                        cursor: isDuplicating ? 'wait' : 'pointer',
-                                        textAlign: 'left',
-                                        transition: 'all 0.15s ease',
-                                      }}
-                                      title={`Bấm để nhân bản công việc cho ${item.label}`}
-                                    >
-                                      <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text)' }}>
-                                        {item.label}
-                                      </span>
-                                      <span style={{ fontSize: '0.68rem', color: '#D97706', fontWeight: 600 }}>
-                                        {item.desc}
-                                      </span>
-                                    </button>
-                                  ))}
-                                </div>
-                              </>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                {[
+                                  { days: 1, label: 'Ngày mai', desc: '+1 ngày' },
+                                  { days: 2, label: 'Ngày mốt', desc: '+2 ngày' },
+                                ].map((item) => (
+                                  <button
+                                    key={item.days}
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      executeDuplicateDaily(block, item.days);
+                                    }}
+                                    disabled={isDuplicating}
+                                    className="duplicate-popover-item"
+                                    title={`Bấm để nhân bản công việc cho ${item.label}`}
+                                  >
+                                    <span className="duplicate-popover-item-title">{item.label}</span>
+                                    <span className="duplicate-popover-item-desc">{item.desc}</span>
+                                  </button>
+                                ))}
+                              </div>
                             )}
                           </div>
                         )}
@@ -2212,12 +2271,65 @@ export default function WeeklyCalendar({
       <div className="calendar-footer-bar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <GripVertical size={14} />
-          <span>Kéo thả để dời giờ · Rê chuột để Xóa / Nhân bản / Hoàn tất · Bấm ô trống để thêm việc</span>
+          <span>Kéo thả để đổi giờ · Rê chuột lên thẻ để thao tác nhanh · Nhấp ô trống để thêm lịch</span>
         </div>
         <div>
-          <span>{filteredBlocks.length} công việc · Đã đồng bộ</span>
+          <span>{filteredBlocks.length} lịch trình · Đã đồng bộ</span>
         </div>
       </div>
+
+      {/* ── Nearby Places Floating Popover (Portal ra ngoài để không bị cắt bởi overflow lịch) ── */}
+      <NearbyPlacesPopover
+        isOpen={Boolean(nearbyState)}
+        anchorRect={nearbyState?.rect ?? null}
+        title={nearbyState?.block.title || ''}
+        note={nearbyState?.block.note || nearbyState?.block.description}
+        locationName={nearbyState?.block.locationName}
+        activityLabel={nearbyState?.activityLabel}
+        activityIcon={nearbyState?.activityIcon}
+        forceSearch={true}
+        onClose={() => setNearbyState(null)}
+        onAddToNote={(place, activityKey) => {
+          if (nearbyState) {
+            return handleAddNearbyPlaceToNote(nearbyState.block, place, activityKey);
+          }
+        }}
+      />
+
+      {/* ── Yêu cầu tạo tài khoản SmartTask (username + password) trước khi Google user khóa lịch ── */}
+      <GoogleAccountLinkModal
+        isOpen={Boolean(pendingLockBlockForGoogleLink)}
+        onClose={() => setPendingLockBlockForGoogleLink(null)}
+        onSuccess={async () => {
+          const targetBlock = pendingLockBlockForGoogleLink;
+          setPendingLockBlockForGoogleLink(null);
+          if (targetBlock) {
+            await performLockTask(targetBlock, 'Đã liên kết tài khoản SmartTask và khóa lịch trình!');
+          }
+        }}
+      />
+
+      {/* ── Xác nhận dời lịch ra ngoài khung giờ làm việc (thay window.confirm) ── */}
+      <ConfirmModal
+        isOpen={Boolean(pendingOffHoursDrop)}
+        title="Lịch trình ngoài giờ làm việc"
+        message={
+          (pendingOffHoursDrop ?? cachedOffHoursDrop)?.promptMessage ||
+          'Bạn có vẫn muốn dời lịch trình vào khung giờ này không?'
+        }
+        warningNote={(pendingOffHoursDrop ?? cachedOffHoursDrop)?.reason}
+        confirmText="Vẫn xếp lịch"
+        cancelText="Hủy bỏ"
+        isDanger={false}
+        onConfirm={() => {
+          const drop = pendingOffHoursDrop;
+          setPendingOffHoursDrop(null);
+          if (drop && onRescheduleTask) {
+            onRescheduleTask(drop.id, drop.newStartIso, drop.newEndIso);
+          }
+        }}
+        onCancel={() => setPendingOffHoursDrop(null)}
+      />
     </div>
   );
 }

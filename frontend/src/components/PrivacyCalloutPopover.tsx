@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import EyeLockIcon from './EyeLockIcon';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
@@ -6,6 +6,7 @@ import { authService } from '../services/authService';
 import { formatAuthErrorMessage } from '../utils/authValidation';
 import PrivacyCalloutFrame, { CalloutPlacement, CalloutArrowAlign } from './PrivacyCalloutFrame';
 import { useModalAnimation } from '../hooks/useModalAnimation';
+import GoogleAccountLinkModal from './GoogleAccountLinkModal';
 
 interface PrivacyCalloutPopoverProps {
   isOpen: boolean;
@@ -33,8 +34,13 @@ export default function PrivacyCalloutPopover({
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [showGoogleSetup, setShowGoogleSetup] = useState(false);
+  const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const isGoogleNoPassword = authService.needsPasswordSetupForPrivacyLock();
+  const isUnlockDisabled = isLoading || isGoogleNoPassword;
 
   useEffect(() => {
     if (isOpen) {
@@ -42,6 +48,7 @@ export default function PrivacyCalloutPopover({
       setError(null);
       setIsLoading(false);
       setShowPassword(false);
+      setShowGoogleSetup(false);
       const timer = setTimeout(() => {
         if (inputRef.current) {
           inputRef.current.value = '';
@@ -53,9 +60,13 @@ export default function PrivacyCalloutPopover({
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen || isClosing) return;
+    if (!isOpen || isClosing || showGoogleSetup) return;
 
     const handleClickOutside = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-google-link-modal="true"]')) {
+        return;
+      }
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         onClose();
       }
@@ -73,7 +84,27 @@ export default function PrivacyCalloutPopover({
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, isClosing, onClose]);
+  }, [isOpen, isClosing, showGoogleSetup, onClose]);
+
+  useLayoutEffect(() => {
+    if (!shouldRender || !formRef.current) {
+      setMeasuredHeight(null);
+      return;
+    }
+    const measure = () => {
+      if (!formRef.current) return;
+      const nextHeight = Math.ceil(formRef.current.offsetHeight);
+      if (nextHeight > 0) {
+        setMeasuredHeight((prev) => (prev === nextHeight ? prev : nextHeight));
+      }
+    };
+    measure();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (observer && formRef.current) {
+      observer.observe(formRef.current);
+    }
+    return () => observer?.disconnect();
+  }, [shouldRender, isGoogleNoPassword, error, title, placement]);
 
   if (!shouldRender) return null;
 
@@ -81,6 +112,9 @@ export default function PrivacyCalloutPopover({
     if (e) {
       e.preventDefault();
       e.stopPropagation();
+    }
+    if (isLoading || isGoogleNoPassword) {
+      return;
     }
     setError(null);
 
@@ -104,8 +138,9 @@ export default function PrivacyCalloutPopover({
     }
   };
 
-  const width = 320;
-  const height = 168;
+  const width = isGoogleNoPassword ? 364 : 318;
+  const fallbackHeight = (isGoogleNoPassword ? 196 : 154) + (error ? 22 : 0);
+  const height = measuredHeight ?? fallbackHeight;
 
   let computedPlacement = placement;
   let computedArrowOffset: number | undefined = undefined;
@@ -117,9 +152,6 @@ export default function PrivacyCalloutPopover({
     // Password callouts must sit above month/weekly task hover cards and shields.
     zIndex: 100100,
     filter: 'drop-shadow(0 16px 36px rgba(0, 0, 0, 0.5))',
-    animation: isClosing
-      ? 'privacyModalScaleDown 0.18s cubic-bezier(0.4, 0, 1, 1) forwards'
-      : 'privacyModalScaleUp 0.18s cubic-bezier(0.16, 1.25, 0.3, 1)',
     pointerEvents: isClosing ? 'none' : 'auto',
   };
 
@@ -182,19 +214,30 @@ export default function PrivacyCalloutPopover({
 
   const contentPadding =
     computedPlacement === 'bottom'
-      ? '20px 16px 14px 16px' // arrow at top
-      : '14px 16px 20px 16px'; // arrow at bottom
+      ? '21px 14px 12px 14px' // arrow at top
+      : '12px 14px 21px 14px'; // arrow at bottom
 
   const content = (
     <div
       ref={containerRef}
       className="privacy-callout-popover"
+      onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       style={{
         ...posStyle,
         ...style,
       }}
     >
+      <div
+        style={{
+          position: 'relative',
+          width: '100%',
+          height: '100%',
+          animation: isClosing
+            ? 'privacyModalScaleDown 0.16s cubic-bezier(0.4, 0, 1, 1) forwards'
+            : 'privacyModalScaleUp 0.18s cubic-bezier(0.16, 1.25, 0.3, 1) both',
+        }}
+      >
       <PrivacyCalloutFrame
         width={width}
         height={height}
@@ -208,6 +251,7 @@ export default function PrivacyCalloutPopover({
 
       {/* Popover Content */}
       <form
+        ref={formRef}
         onSubmit={handleSubmit}
         autoComplete="off"
         style={{
@@ -216,10 +260,8 @@ export default function PrivacyCalloutPopover({
           padding: contentPadding,
           display: 'flex',
           flexDirection: 'column',
-          justifyContent: 'center',
-          height: '100%',
           boxSizing: 'border-box',
-          gap: 8,
+          gap: 7,
         }}
       >
         {/* Dummy inputs to absorb browser password autofill */}
@@ -319,6 +361,30 @@ export default function PrivacyCalloutPopover({
           </div>
         )}
 
+        {isGoogleNoPassword && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowGoogleSetup(true);
+            }}
+            style={{
+              background: 'rgba(108, 92, 231, 0.16)',
+              border: '1px solid rgba(108, 92, 231, 0.45)',
+              color: '#C4B5FD',
+              fontSize: '0.72rem',
+              fontWeight: 600,
+              lineHeight: 1.4,
+              borderRadius: 6,
+              padding: '6px 10px',
+              cursor: 'pointer',
+              textAlign: 'center',
+            }}
+          >
+            Tài khoản Google của bạn chưa liên kết với tài khoản SmartTask. Vui lòng tạo tài khoản SmartTask để có thể khóa lịch trình!
+          </button>
+        )}
+
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: 2 }}>
           <button
             type="button"
@@ -339,26 +405,38 @@ export default function PrivacyCalloutPopover({
           </button>
           <button
             type="submit"
-            disabled={isLoading}
+            disabled={isUnlockDisabled}
+            title={isGoogleNoPassword ? 'Vui lòng tạo tài khoản SmartTask trước khi mở khóa' : undefined}
             style={{
               padding: '5px 15px',
               borderRadius: 6,
-              border: 'none',
-              background: 'var(--primary, #6C5CE7)',
-              color: '#FFFFFF',
+              border: isGoogleNoPassword ? '1px solid rgba(255, 255, 255, 0.12)' : 'none',
+              background: isGoogleNoPassword ? 'rgba(148, 163, 184, 0.18)' : 'var(--primary, #6C5CE7)',
+              color: isGoogleNoPassword ? 'rgba(203, 213, 225, 0.45)' : '#FFFFFF',
               fontSize: '0.76rem',
               fontWeight: 600,
-              cursor: isLoading ? 'not-allowed' : 'pointer',
+              cursor: isUnlockDisabled ? 'not-allowed' : 'pointer',
+              opacity: isGoogleNoPassword ? 0.65 : isLoading ? 0.75 : 1,
               display: 'flex',
               alignItems: 'center',
               gap: 4,
-              boxShadow: '0 2px 6px rgba(108, 92, 231, 0.3)',
+              boxShadow: isUnlockDisabled ? 'none' : '0 2px 6px rgba(108, 92, 231, 0.3)',
             }}
           >
             {isLoading ? <Loader2 size={12} className="spin-animate" /> : 'Mở khóa'}
           </button>
         </div>
       </form>
+      <GoogleAccountLinkModal
+        isOpen={showGoogleSetup}
+        onClose={() => setShowGoogleSetup(false)}
+        onSuccess={() => {
+          setShowGoogleSetup(false);
+          onSuccess();
+          onClose();
+        }}
+      />
+      </div>
     </div>
   );
 

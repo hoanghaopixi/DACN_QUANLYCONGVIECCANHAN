@@ -31,6 +31,10 @@ public interface NotificationRepository extends JpaRepository<ThongBao, Long> {
     @Query("UPDATE ThongBao n SET n.isDeleted = true, n.isRead = true, n.updatedAt = CURRENT_TIMESTAMP WHERE n.userId = :userId AND (n.isDeleted IS NULL OR n.isDeleted = false)")
     void clearAllByUserId(@Param("userId") Long userId);
 
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE ThongBao n SET n.taskId = null WHERE n.taskId = :taskId")
+    void detachTaskReferences(@Param("taskId") Long taskId);
+
     // Kiểm tra trùng lặp theo task: nếu đã từng tạo thông báo loại này cho task (kể cả đã đọc hoặc đã xóa) thì không tạo lại
     boolean existsByUserIdAndTaskIdAndType(Long userId, Long taskId, String type);
 
@@ -39,4 +43,11 @@ public interface NotificationRepository extends JpaRepository<ThongBao, Long> {
     boolean existsByUserIdAndTitleAndCreatedAtAfter(Long userId, String title, OffsetDateTime after);
 
     boolean existsByUserIdAndTypeAndCreatedAtAfter(Long userId, String type, OffsetDateTime after);
+
+    boolean existsByUserIdAndTaskIdAndTitleStartingWith(Long userId, Long taskId, String prefix);
+
+    boolean existsByUserIdAndTaskIdAndTitleStartingWithAndCreatedAtAfter(
+            Long userId, Long taskId, String prefix, OffsetDateTime after);
+
+    boolean existsByUserIdAndTitleStartingWithAndCreatedAtAfter(Long userId, String prefix, OffsetDateTime after);
 }

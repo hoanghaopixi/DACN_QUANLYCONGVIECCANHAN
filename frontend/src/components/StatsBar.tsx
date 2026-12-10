@@ -1,62 +1,77 @@
-import { CheckSquare, Clock, Sparkles } from 'lucide-react';
+import { ListChecks, Clock, CalendarClock } from 'lucide-react';
 import { UserStats } from '../types';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface StatsBarProps {
   stats: UserStats;
 }
 
+const formatHours = (value: number, isEnglish: boolean) => {
+  const rounded = Math.round(value * 10) / 10;
+  if (Number.isInteger(rounded)) return `${rounded}`;
+  return isEnglish ? rounded.toFixed(1) : rounded.toFixed(1).replace('.', ',');
+};
+
 export default function StatsBar({ stats }: StatsBarProps) {
-  const formattedHours = Number.isInteger(stats.focusHours)
-    ? stats.focusHours
-    : Number(stats.focusHours.toFixed(1));
+  const { t, isEnglish } = useLanguage();
+  const total = stats.totalTasksThisWeek || 0;
+  const completed = stats.completedTasks || 0;
+  const remaining = Math.max(total - completed, 0);
+  const completionPct = total > 0 ? Math.round((completed / total) * 100) : 0;
+
+  const formattedFocusHours = formatHours(stats.focusHours || 0, isEnglish);
+  const hasFreeHours = typeof stats.freeHours === 'number' && Number.isFinite(stats.freeHours);
+  const formattedFreeHours = hasFreeHours ? formatHours(stats.freeHours!, isEnglish) : null;
 
   return (
-    <div className="stats-bar-slim" role="region" aria-label="Thống kê tuần">
-      {/* Thẻ 1: Công việc tuần này */}
-      <div className="stat-card-slim" title="Số lượng công việc trong tuần được chọn">
+    <div className="stats-bar-slim" role="region" aria-label={t('stats.regionLabel')}>
+      {/* Thẻ 1: Tiến độ tuần này */}
+      <div className="stat-card-slim" title={t('stats.weeklyProgress')}>
         <div className="stat-icon-slim stat-icon-purple">
-          <CheckSquare size={16} />
+          <ListChecks size={15} />
         </div>
         <div className="stat-content-slim">
-          <span className="stat-label-slim">Công việc tuần này</span>
+          <span className="stat-label-slim">{t('stats.weeklyProgress')}</span>
           <div className="stat-val-row-slim">
-            <span className="stat-value-slim">{stats.totalTasksThisWeek}</span>
-            <span className="stat-sub-slim">
-              {stats.totalTasksThisWeek > 0
-                ? `(${stats.completedTasks} đã hoàn thành)`
-                : '(Chưa có việc)'}
+            <span className="stat-value-slim">
+              {total > 0 ? `${completed} / ${total} ${t('stats.tasksUnit')}` : `0 ${t('stats.tasksUnit')}`}
             </span>
+            {total > 0 && (
+              <span className="stat-sub-slim">
+                {remaining === 0
+                  ? t('stats.completedAll')
+                  : `${completionPct}% · ${t('stats.remainingPrefix')} ${remaining} ${t('stats.tasksUnit')}`}
+              </span>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Thẻ 2: Thời gian tập trung */}
-      <div className="stat-card-slim" title="Tổng thời gian học tập & công việc được lên lịch trong tuần">
+      {/* Thẻ 2: Thời lượng đã xếp */}
+      <div className="stat-card-slim" title={t('stats.scheduledTime')}>
         <div className="stat-icon-slim stat-icon-blue">
-          <Clock size={16} />
+          <Clock size={15} />
         </div>
         <div className="stat-content-slim">
-          <span className="stat-label-slim">Thời gian tập trung</span>
+          <span className="stat-label-slim">{t('stats.scheduledTime')}</span>
           <div className="stat-val-row-slim">
-            <span className="stat-value-slim">{formattedHours} giờ</span>
-            <span className="stat-sub-slim stat-sub-truncate" title={stats.focusLabel}>
-              {stats.focusLabel ? `(${stats.focusLabel})` : ''}
-            </span>
+            <span className="stat-value-slim">{formattedFocusHours} {t('stats.hoursUnit')}</span>
           </div>
         </div>
       </div>
 
-      {/* Thẻ 3: Khoảng trống phù hợp */}
-      <div className="stat-card-slim" title="Khoảng thời gian trống phù hợp sẵn sàng để AI xếp lịch">
+      {/* Thẻ 3: Thời gian còn trống */}
+      <div className="stat-card-slim" title={t('stats.freeTime')}>
         <div className="stat-icon-slim stat-icon-green">
-          <Sparkles size={16} />
+          <CalendarClock size={15} />
         </div>
         <div className="stat-content-slim">
-          <span className="stat-label-slim">Khoảng trống phù hợp</span>
+          <span className="stat-label-slim">{t('stats.freeTime')}</span>
           <div className="stat-val-row-slim">
-            <span className="stat-value-slim">{stats.freeSlots}</span>
-            <span className="stat-sub-slim">
-              {stats.freeSlots > 0 ? '(Sẵn sàng để AI xếp)' : '(Lịch đã kín)'}
+            <span className="stat-value-slim">
+              {formattedFreeHours !== null
+                ? `${formattedFreeHours} ${t('stats.hoursUnit')}`
+                : `${stats.freeSlots} ${t('stats.slotsUnit')}`}
             </span>
           </div>
         </div>

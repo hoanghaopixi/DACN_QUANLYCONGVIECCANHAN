@@ -36,7 +36,7 @@ public class HabitLogController {
             @RequestBody HabitLogDto dto,
             HttpServletRequest request) {
         Long userId = userResolver.resolveUserId(request);
-        log.info("Check-in thói quen cho công việc #{} ngày {}", dto.getTaskId(), dto.getCheckInDate());
+        log.info("Check-in thoi quen cho cong viec #{} ngay {}", dto.getTaskId(), dto.getCheckInDate());
         return ResponseEntity.ok(habitLogService.checkInHabit(userId, dto));
     }
 }

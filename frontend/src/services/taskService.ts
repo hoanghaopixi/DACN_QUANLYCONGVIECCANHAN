@@ -26,6 +26,17 @@ export interface BackendTaskDto {
   subtasksCount?: number;
   completedSubtasksCount?: number;
   isLocked?: boolean;
+  locationName?: string;
+  latitude?: number;
+  longitude?: number;
+  mapUrl?: string;
+  enableNearbySuggestion?: boolean;
+  isShared?: boolean;
+  sharePermission?: 'OWNER' | 'EDITOR' | 'VIEWER';
+  sharedByName?: string;
+  sharedByEmail?: string;
+  shareCode?: string | null;
+  participantCount?: number;
 }
 
 function formatOffsetDateTime(timeStr: string): string {
@@ -42,6 +53,7 @@ function mapDtoToTimeBlock(dto: BackendTaskDto): TimeBlock & { isRecurring?: boo
   return {
     id: dto.id || Date.now(),
     taskId: dto.id,
+    categoryId: dto.categoryId,
     title: dto.title,
     description: dto.description || dto.note,
     note: dto.note || dto.description,
@@ -62,6 +74,17 @@ function mapDtoToTimeBlock(dto: BackendTaskDto): TimeBlock & { isRecurring?: boo
     colorOverride: dto.colorCode,
     workspaceId: dto.workspaceId,
     isLocked: !!dto.isLocked,
+    locationName: dto.locationName || undefined,
+    latitude: dto.latitude,
+    longitude: dto.longitude,
+    mapUrl: dto.mapUrl || undefined,
+    enableNearbySuggestion: !!dto.enableNearbySuggestion,
+    isShared: !!dto.isShared,
+    sharePermission: dto.sharePermission,
+    sharedByName: dto.sharedByName,
+    sharedByEmail: dto.sharedByEmail,
+    shareCode: dto.shareCode || undefined,
+    participantCount: dto.participantCount || 0,
     subtext: dto.subtext || (dto.status === 'COMPLETED' ? 'Đã đánh dấu hoàn thành' : dto.status === 'OVERDUE' ? 'Đã qua' : dto.status === 'IN_PROGRESS' ? 'Đang làm' : 'Cần làm'),
   };
 }
@@ -93,6 +116,11 @@ export const taskService = {
       isAutoScheduled: !!data.isAutoScheduled,
       workspaceId: data.workspaceId,
       isLocked: !!data.isLocked,
+      locationName: data.locationName,
+      latitude: data.latitude,
+      longitude: data.longitude,
+      mapUrl: data.mapUrl,
+      enableNearbySuggestion: !!data.enableNearbySuggestion,
     };
     const response = await api.post<BackendTaskDto>('/tasks', payload);
     return mapDtoToTimeBlock(response.data);

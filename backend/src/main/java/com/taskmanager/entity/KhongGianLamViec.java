@@ -24,13 +24,30 @@ public class KhongGianLamViec {
     @Column(name = "\"TenKhongGian\"", nullable = false, length = 100)
     private String name;
 
-    @Column(name = "\"TenBieuTuong\"", length = 50)
-    @Builder.Default
-    private String iconName = "Briefcase";
-
     @Column(name = "\"MacDinh\"")
     @Builder.Default
     private Boolean isDefault = false;
+
+    @Column(name = "\"LoaiKhongGian\"", nullable = false, length = 20)
+    @Builder.Default
+    private String workspaceType = "PERSONAL"; // PERSONAL | TEAM
+
+    @Column(name = "\"MaDuAn\"", length = 16)
+    private String projectKey;
+
+    @Column(name = "\"MoTa\"", columnDefinition = "TEXT")
+    private String description;
+
+    @Column(name = "\"ChoPhepAi\"", nullable = false)
+    @Builder.Default
+    private Boolean aiAllowed = true;
+
+    @Column(name = "\"MaMoi\"", length = 32, unique = true)
+    private String inviteCode;
+
+    @Column(name = "\"VaiTroMoiMacDinh\"", nullable = false, length = 20)
+    @Builder.Default
+    private String inviteDefaultRole = "MEMBER";
 
     @Column(name = "\"NgayTao\"")
     @Builder.Default

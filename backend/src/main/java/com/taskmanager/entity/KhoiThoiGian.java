@@ -51,6 +51,22 @@ public class KhoiThoiGian {
     @Builder.Default
     private Boolean isLocked = false;
 
+    @Column(name = "\"DiaDiem\"", length = 255)
+    private String locationName;
+
+    @Column(name = "\"ViDo\"")
+    private Double latitude;
+
+    @Column(name = "\"KinhDo\"")
+    private Double longitude;
+
+    @Column(name = "\"LinkBanDo\"", length = 500)
+    private String mapUrl;
+
+    @Column(name = "\"GoiYDiaDiem\"")
+    @Builder.Default
+    private Boolean enableNearbySuggestion = false;
+
     @Column(name = "\"NgayTao\"")
     @Builder.Default
     private OffsetDateTime createdAt = OffsetDateTime.now();

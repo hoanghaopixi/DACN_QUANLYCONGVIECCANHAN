@@ -10,10 +10,13 @@ import {
   CalendarClock,
   CheckCircle2,
   Tag,
+  Share2,
 } from 'lucide-react';
 import { ViewMode, Category, TimeBlock } from '../types';
 import EyeLockIcon from './EyeLockIcon';
 import PrivacyCalloutPopover from './PrivacyCalloutPopover';
+import { useLanguage } from '../i18n/LanguageContext';
+import { getStoredTimezone } from '../utils/timezones';
 
 interface CalendarControlsProps {
   userName?: string;
@@ -38,23 +41,75 @@ interface CalendarControlsProps {
   onUnlockSingle?: (id: number) => void;
   onTogglePrivacyLock?: () => void;
   onUnlockSuccess?: () => void;
+  pendingInvitationsCount?: number;
+  onOpenInvitationsClick?: () => void;
 }
 
-const STATUS_OPTIONS = [
-  { id: 'ALL', label: 'Tất cả trạng thái', dotColor: '#6C5CE7' },
-  { id: 'TODO', label: 'Cần làm', dotColor: '#64748B' },
-  { id: 'IN_PROGRESS', label: 'Đang làm', dotColor: '#D97706' },
-  { id: 'OVERDUE', label: 'Đã qua', dotColor: '#EF4444' },
-  { id: 'COMPLETED', label: 'Đã hoàn thành', dotColor: '#10B981' },
-];
+const FALLBACK_CATEGORY_COLORS: Record<string, string> = {
+  WORK: '#74678D',
+  STUDY: '#527CA0',
+  HEALTH: '#4F806B',
+  ENTERTAINMENT: '#A47743',
+};
 
-const formatTimeOnly = (isoString: string) => {
+const getYmdInTimezone = (ms: number, timeZone: string): string => {
   try {
-    const d = new Date(isoString);
-    return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(ms));
+  } catch {
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+};
+
+const formatTimeInTimezone = (isoString: string, timeZone: string): string => {
+  try {
+    const ms = Date.parse(isoString);
+    if (Number.isNaN(ms)) return '--:--';
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(ms));
   } catch {
     return '--:--';
   }
+};
+
+const formatRelativeDayBadge = (
+  targetYmd: string,
+  todayYmd: string,
+  tomorrowYmd: string,
+  isEnglish: boolean
+): string | null => {
+  if (targetYmd === todayYmd) return null;
+  if (targetYmd === tomorrowYmd) return isEnglish ? 'Tomorrow' : 'Ngày mai';
+  const parts = targetYmd.split('-');
+  if (parts.length === 3) return `${parts[2]}/${parts[1]}`;
+  return null;
+};
+
+const resolveTaskAccentColor = (task: TimeBlock, categories: Category[]): string => {
+  const raw = (task.colorOverride || '').trim();
+  if (raw && raw.toUpperCase() !== '#6C5CE7') {
+    return raw;
+  }
+  const sub = (task.subtext || '').trim().toLowerCase();
+  const matched =
+    (task.categoryId != null
+      ? categories.find((c) => Number(c.id) === Number(task.categoryId))
+      : undefined) ||
+    (sub ? categories.find((c) => c.name?.trim().toLowerCase() === sub) : undefined) ||
+    categories.find((c) => c.type === task.categoryType);
+  if (matched?.colorCode && matched.colorCode.trim()) {
+    return matched.colorCode.trim();
+  }
+  return FALLBACK_CATEGORY_COLORS[(task.categoryType || 'WORK').toUpperCase()] || '#74678D';
 };
 
 export default function CalendarControls({
@@ -80,7 +135,20 @@ export default function CalendarControls({
   onUnlockSingle,
   onTogglePrivacyLock,
   onUnlockSuccess,
+  pendingInvitationsCount = 0,
+  onOpenInvitationsClick,
 }: CalendarControlsProps) {
+  const { t, isEnglish } = useLanguage();
+  const localizedStatusOptions = useMemo(
+    () => [
+      { id: 'ALL', label: t('cal.allStatuses'), dotColor: '#6C5CE7' },
+      { id: 'TODO', label: t('cal.statusTodo'), dotColor: '#64748B' },
+      { id: 'IN_PROGRESS', label: t('cal.statusInProgress'), dotColor: '#D97706' },
+      { id: 'OVERDUE', label: t('cal.statusOverdue'), dotColor: '#EF4444' },
+      { id: 'COMPLETED', label: t('cal.statusCompleted'), dotColor: '#10B981' },
+    ],
+    [t]
+  );
   const [isPrivacyPopoverOpen, setIsPrivacyPopoverOpen] = useState(false);
   const [activeLockedTaskId, setActiveLockedTaskId] = useState<number | null>(null);
   const [activeLockedTaskRect, setActiveLockedTaskRect] = useState<DOMRect | null>(null);
@@ -182,42 +250,56 @@ export default function CalendarControls({
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, [isCategoryOpen]);
 
-  // ── Tính toán công việc sắp tới hôm nay (Realtime không cache stale tasks) ──
-  const now = new Date(currentTimeMs);
+  // ── Tính toán công việc đang diễn ra & sắp tới (hỗ trợ đa ngày, múi giờ chuẩn, fallback 7 ngày) ──
+  const userTimeZone = getStoredTimezone();
   const nowTime = currentTimeMs;
-  const currentYMD = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const currentYMD = getYmdInTimezone(nowTime, userTimeZone);
+  const tomorrowYMD = getYmdInTimezone(nowTime + 24 * 60 * 60 * 1000, userTimeZone);
 
-  const todayTasks = useMemo(() => {
-    return timeBlocks
-      .filter((b) => {
-        try {
-          const d = new Date(b.startTime);
-          const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-          return ymd === currentYMD;
-        } catch {
-          return false;
-        }
+  const { currentTasks, upcomingTasks, isFutureLookahead } = useMemo(() => {
+    const normalized = timeBlocks
+      .filter((b) => b.status !== 'COMPLETED' && b.status !== 'CANCELLED' && Boolean(b.startTime))
+      .map((b) => {
+        const startMs = Date.parse(b.startTime);
+        if (Number.isNaN(startMs)) return null;
+        const parsedEnd = b.endTime ? Date.parse(b.endTime) : NaN;
+        const endMs =
+          !Number.isNaN(parsedEnd) && parsedEnd > startMs
+            ? parsedEnd
+            : startMs + 60 * 60 * 1000;
+        const startYmd = getYmdInTimezone(startMs, userTimeZone);
+        return { task: b, startMs, endMs, startYmd };
       })
-      .sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
-  }, [timeBlocks, currentYMD]);
+      .filter((item): item is { task: TimeBlock; startMs: number; endMs: number; startYmd: string } => item !== null);
 
-  // Công việc đang diễn ra: chỉ chọn công việc CHƯA hoàn thành và CHƯA hủy
-  const currentTask = useMemo(() => {
-    return todayTasks.find((t) => {
-      const s = new Date(t.startTime).getTime();
-      const e = new Date(t.endTime).getTime();
-      return s <= nowTime && nowTime < e && t.status !== 'COMPLETED' && t.status !== 'CANCELLED';
-    });
-  }, [todayTasks, nowTime]);
+    // 1. Đang diễn ra (kể cả công việc bắt đầu từ ngày hôm trước kéo dài qua nửa đêm)
+    const active = normalized
+      .filter((item) => item.startMs <= nowTime && nowTime < item.endMs)
+      .sort((a, b) => a.endMs - b.endMs || a.startMs - b.startMs);
 
-  // Công việc sắp tới hôm nay: loại bỏ công việc đã hoàn thành hoặc đã hủy
-  const upcomingTasks = useMemo(() => {
-    return todayTasks.filter((t) => {
-      if (currentTask && t.id === currentTask.id) return false;
-      const s = new Date(t.startTime).getTime();
-      return s > nowTime && t.status !== 'COMPLETED' && t.status !== 'CANCELLED';
-    });
-  }, [todayTasks, currentTask, nowTime]);
+    // 2. Sắp tới hôm nay
+    const todayFuture = normalized
+      .filter((item) => item.startMs > nowTime && item.startYmd === currentYMD)
+      .sort((a, b) => a.startMs - b.startMs);
+
+    // 3. Nếu hôm nay không còn việc, tự động mở rộng tìm trong 7 ngày tới (tối đa 8 mục)
+    const lookaheadLimitMs = nowTime + 7 * 24 * 60 * 60 * 1000;
+    const next7Days =
+      todayFuture.length === 0 && active.length === 0
+        ? normalized
+          .filter((item) => item.startMs > nowTime && item.startMs <= lookaheadLimitMs)
+          .sort((a, b) => a.startMs - b.startMs)
+          .slice(0, 8)
+        : [];
+
+    const chosenUpcoming = todayFuture.length > 0 ? todayFuture : next7Days;
+
+    return {
+      currentTasks: active.map((i) => ({ ...i.task, _ymd: i.startYmd })),
+      upcomingTasks: chosenUpcoming.map((i) => ({ ...i.task, _ymd: i.startYmd })),
+      isFutureLookahead: todayFuture.length === 0 && active.length === 0 && next7Days.length > 0,
+    };
+  }, [timeBlocks, nowTime, currentYMD, userTimeZone]);
 
   const isTaskLocked = (task: TimeBlock) =>
     Boolean(task.isLocked && !isGlobalPrivacyUnlocked && !unlockedScheduleIds?.has(task.id));
@@ -232,7 +314,7 @@ export default function CalendarControls({
     setActiveLockedTaskRect(null);
   };
 
-  const totalUpcomingCount = (currentTask ? 1 : 0) + upcomingTasks.length;
+  const totalUpcomingCount = currentTasks.length + upcomingTasks.length;
 
   return (
     <div className="calendar-controls-wrapper">
@@ -240,8 +322,8 @@ export default function CalendarControls({
       <div className="calendar-controls-left-col">
         {/* Lời chào trang chủ */}
         <div className="calendar-hero-greeting">
-          <h1 className="hero-greeting-title">Xin chào {userName}</h1>
-          <p className="hero-greeting-sub">Chúc bạn một ngày tốt lành !</p>
+          <h1 className="hero-greeting-title">{t('cal.hello')} {userName}</h1>
+          <p className="hero-greeting-sub">{t('cal.goodDay')}</p>
         </div>
 
         {/* Hàng 1: Điều hướng ngày bên trái, 2 nút tác vụ bên phải */}
@@ -249,35 +331,51 @@ export default function CalendarControls({
           <div className="date-nav-group">
             <span className="current-date-range-text">{currentWeekText}</span>
             <div className="date-arrows">
-              <button className="date-nav-btn" onClick={onPrevWeek} title="Khoảng trước" aria-label="Khoảng trước">
+              <button className="date-nav-btn" onClick={onPrevWeek} title={t('cal.prevRange')} aria-label={t('cal.prevRange')}>
                 <ChevronLeft size={16} />
               </button>
-              <button className="date-nav-btn" onClick={onNextWeek} title="Khoảng sau" aria-label="Khoảng sau">
+              <button className="date-nav-btn" onClick={onNextWeek} title={t('cal.nextRange')} aria-label={t('cal.nextRange')}>
                 <ChevronRight size={16} />
               </button>
             </div>
             <button className="today-btn" onClick={onToday}>
-              Hôm nay
+              {t('cal.today')}
             </button>
           </div>
 
           <div className="action-buttons-group">
+            {onOpenInvitationsClick && (
+              <button
+                type="button"
+                className="invitations-btn"
+                onClick={onOpenInvitationsClick}
+                title={t('cal.invitationsTooltip')}
+              >
+                <Share2 size={14} style={{ flexShrink: 0 }} />
+                <span className="invitations-btn-label">{t('cal.invitations')}</span>
+                {pendingInvitationsCount > 0 && (
+                  <span className="invitations-btn-badge">
+                    {pendingInvitationsCount > 99 ? '99+' : pendingInvitationsCount}
+                  </span>
+                )}
+              </button>
+            )}
             {onAutoScheduleClick && (
               <button
                 type="button"
                 onClick={onAutoScheduleClick}
                 className="auto-schedule-btn"
-                title="Tự động xếp lịch thông minh 1 chạm bằng AI"
+                title={t('cal.autoSchedule')}
               >
                 <Zap size={14} fill="currentColor" />
-                <span className="btn-label-text">Tự động xếp lịch AI</span>
+                <span className="btn-label-text">{t('cal.autoSchedule')}</span>
               </button>
             )}
 
             {onAddTaskClick && (
-              <button className="add-task-btn" onClick={onAddTaskClick} id="add-task-btn" title="Thêm công việc mới">
+              <button className="add-task-btn" onClick={onAddTaskClick} id="add-task-btn" title={t('cal.addTask')}>
                 <Plus size={15} strokeWidth={2.5} />
-                <span className="btn-label-text">Thêm công việc</span>
+                <span className="btn-label-text">{t('cal.addTask')}</span>
               </button>
             )}
           </div>
@@ -290,19 +388,19 @@ export default function CalendarControls({
               className={`view-btn ${viewMode === 'day' ? 'active' : ''}`}
               onClick={() => onViewModeChange('day')}
             >
-              Ngày
+              {t('cal.day')}
             </button>
             <button
               className={`view-btn ${viewMode === 'week' ? 'active' : ''}`}
               onClick={() => onViewModeChange('week')}
             >
-              Tuần
+              {t('cal.week')}
             </button>
             <button
               className={`view-btn ${viewMode === 'month' ? 'active' : ''}`}
               onClick={() => onViewModeChange('month')}
             >
-              Tháng
+              {t('cal.month')}
             </button>
           </div>
 
@@ -325,7 +423,7 @@ export default function CalendarControls({
                     : 'Lịch trình riêng tư đang KHÓA. Nhấn để mở khóa toàn bộ lịch trình!'
                 }
               >
-                <EyeLockIcon locked={!isPrivacyUnlocked} size={15} />
+                <EyeLockIcon locked={!isPrivacyUnlocked} size={14} />
               </button>
 
               <PrivacyCalloutPopover
@@ -362,7 +460,7 @@ export default function CalendarControls({
                   <Tag size={13} />
                 )}
                 <span className="btn-label-text">
-                  {selectedCategory || 'Phân loại'}
+                  {selectedCategory || t('cal.category')}
                 </span>
                 <ChevronDown
                   size={13}
@@ -391,8 +489,9 @@ export default function CalendarControls({
                     flexDirection: 'column',
                     gap: 2,
                     animation: isCategoryExiting
-                      ? 'dropdownFadeOut 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards'
-                      : 'dropdownSpringDown 0.24s cubic-bezier(0.16, 1.25, 0.3, 1) both',
+                      ? 'dropdownFadeOut 0.18s cubic-bezier(0.4, 0, 1, 1) forwards'
+                      : 'dropdownSpringDown 0.22s cubic-bezier(0.16, 1.2, 0.3, 1) both',
+                    pointerEvents: isCategoryExiting ? 'none' : 'auto',
                   }}
                 >
                   {/* Option: Tất cả phân loại */}
@@ -427,7 +526,7 @@ export default function CalendarControls({
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <Tag size={13} style={{ opacity: 0.7 }} />
-                      <span>Tất cả phân loại</span>
+                      <span>{t('cal.allCategories')}</span>
                     </div>
                     {!selectedCategory && <Check size={14} style={{ color: 'var(--primary)', flexShrink: 0 }} />}
                   </button>
@@ -499,11 +598,11 @@ export default function CalendarControls({
               >
                 <SlidersHorizontal size={13} />
                 <span className="btn-label-text">
-                  {statusFilter === 'ALL' && 'Tất cả trạng thái'}
-                  {statusFilter === 'TODO' && 'Cần làm'}
-                  {statusFilter === 'IN_PROGRESS' && 'Đang làm'}
-                  {statusFilter === 'OVERDUE' && 'Đã qua'}
-                  {statusFilter === 'COMPLETED' && 'Đã hoàn thành'}
+                  {statusFilter === 'ALL' && t('cal.allStatuses')}
+                  {statusFilter === 'TODO' && t('cal.statusTodo')}
+                  {statusFilter === 'IN_PROGRESS' && t('cal.statusInProgress')}
+                  {statusFilter === 'OVERDUE' && t('cal.statusOverdue')}
+                  {statusFilter === 'COMPLETED' && t('cal.statusCompleted')}
                 </span>
                 <ChevronDown
                   size={13}
@@ -532,11 +631,12 @@ export default function CalendarControls({
                     flexDirection: 'column',
                     gap: 2,
                     animation: isFilterExiting
-                      ? 'dropdownFadeOut 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards'
-                      : 'dropdownSpringDown 0.24s cubic-bezier(0.16, 1.25, 0.3, 1) both',
+                      ? 'dropdownFadeOut 0.18s cubic-bezier(0.4, 0, 1, 1) forwards'
+                      : 'dropdownSpringDown 0.22s cubic-bezier(0.16, 1.2, 0.3, 1) both',
+                    pointerEvents: isFilterExiting ? 'none' : 'auto',
                   }}
                 >
-                  {STATUS_OPTIONS.map((opt) => {
+                  {localizedStatusOptions.map((opt) => {
                     const isSelected = statusFilter === opt.id;
                     return (
                       <button
@@ -592,70 +692,108 @@ export default function CalendarControls({
       </div>
 
       {/* ── CỘT BÊN PHẢI: Thẻ dọc "CÔNG VIỆC SẮP TỚI" kèm danh sách cuộn được ── */}
-      <div className="upcoming-tasks-card" title="Danh sách công việc sắp tới hôm nay">
+      <div
+        className="upcoming-tasks-card"
+        title={isEnglish ? 'Live & upcoming scheduled tasks' : 'Danh sách công việc đang làm & sắp tới'}
+      >
         <div className="upcoming-tasks-header">
           <div className="upcoming-tasks-title">
-            <CalendarClock size={15} className="upcoming-icon-amber" />
-            <span>CÔNG VIỆC SẮP TỚI</span>
+            <CalendarClock size={14} className="upcoming-icon-amber" />
+            <span>{t('cal.upcomingTitle')}</span>
           </div>
           {totalUpcomingCount > 0 && (
             <span className="upcoming-count-badge">
-              {currentTask ? (isTaskLocked(currentTask) ? '1 đã khóa · ' : '1 đang làm · ') : ''}
-              {upcomingTasks.length > 0 ? `${upcomingTasks.length} sắp tới` : '1 việc'}
+              {currentTasks.length > 0
+                ? (currentTasks.length === 1 && isTaskLocked(currentTasks[0])
+                  ? (isEnglish ? '1 locked' : '1 đã khóa')
+                  : (isEnglish ? `${currentTasks.length} live` : `${currentTasks.length} đang làm`)) +
+                (upcomingTasks.length > 0 ? ' · ' : '')
+                : ''}
+              {upcomingTasks.length > 0
+                ? (isEnglish
+                  ? `${upcomingTasks.length} ${isFutureLookahead ? 'soon' : 'upcoming'}`
+                  : `${upcomingTasks.length} sắp tới`)
+                : ''}
             </span>
           )}
         </div>
 
         {/* Danh sách nhỏ cuộn được */}
         <div className="upcoming-tasks-scroll">
-          {currentTask && (
-            <div
-              className={`upcoming-task-item${isTaskLocked(currentTask) ? '' : ' is-live'}`}
-              onClick={(event) => {
-                if (isTaskLocked(currentTask)) openTaskUnlock(currentTask, event.currentTarget);
-                else onSelectTask?.(currentTask);
-              }}
-              title={isTaskLocked(currentTask)
-                ? `Đã khóa (${formatTimeOnly(currentTask.startTime)}–${formatTimeOnly(currentTask.endTime)})`
-                : `Đang diễn ra: ${currentTask.title} (${formatTimeOnly(currentTask.startTime)}–${formatTimeOnly(currentTask.endTime)})`}
-            >
-              <span className={`upcoming-dot${isTaskLocked(currentTask) ? '' : ' live-dot'}`} />
-              <span className="upcoming-time">
-                {isTaskLocked(currentTask)
-                  ? `${formatTimeOnly(currentTask.startTime)}–${formatTimeOnly(currentTask.endTime)}`
-                  : formatTimeOnly(currentTask.startTime)}
-              </span>
-              <span className="upcoming-name">{isTaskLocked(currentTask) ? 'Đã khóa' : currentTask.title}</span>
-              {!isTaskLocked(currentTask) && <span className="upcoming-live-tag">Đang làm</span>}
-            </div>
-          )}
+          {currentTasks.map((task) => {
+            const locked = isTaskLocked(task);
+            const accent = resolveTaskAccentColor(task, categories);
+            const startLabel = formatTimeInTimezone(task.startTime, userTimeZone);
+            const endLabel = formatTimeInTimezone(task.endTime, userTimeZone);
+            return (
+              <div
+                key={`live-${task.id}`}
+                className={`upcoming-task-item${locked ? '' : ' is-live'}`}
+                style={{ '--upcoming-accent': accent } as React.CSSProperties}
+                onClick={(event) => {
+                  if (locked) openTaskUnlock(task, event.currentTarget);
+                  else onSelectTask?.(task);
+                }}
+                title={
+                  locked
+                    ? `Đã khóa (${startLabel}–${endLabel})`
+                    : `Đang diễn ra: ${task.title} (${startLabel}–${endLabel})`
+                }
+              >
+                <span
+                  className={`upcoming-dot${locked ? '' : ' live-dot'}`}
+                  style={{ backgroundColor: accent }}
+                />
+                <span className="upcoming-time">
+                  {locked ? `${startLabel}–${endLabel}` : startLabel}
+                </span>
+                <span className="upcoming-name">{locked ? 'Đã khóa' : task.title}</span>
+                {!locked && (
+                  <span className="upcoming-live-tag">{isEnglish ? 'Live' : 'Đang làm'}</span>
+                )}
+              </div>
+            );
+          })}
 
-          {upcomingTasks.map((task) => (
-            <div
-              key={task.id}
-              className="upcoming-task-item"
-              onClick={(event) => {
-                if (isTaskLocked(task)) openTaskUnlock(task, event.currentTarget);
-                else onSelectTask?.(task);
-              }}
-              title={isTaskLocked(task)
-                ? `Đã khóa (${formatTimeOnly(task.startTime)}–${formatTimeOnly(task.endTime)})`
-                : `Sắp tới: ${task.title} (${formatTimeOnly(task.startTime)}–${formatTimeOnly(task.endTime)}) · Nhấp để xem`}
-            >
-              <span className="upcoming-dot" />
-              <span className="upcoming-time">
-                {isTaskLocked(task)
-                  ? `${formatTimeOnly(task.startTime)}–${formatTimeOnly(task.endTime)}`
-                  : formatTimeOnly(task.startTime)}
-              </span>
-              <span className="upcoming-name">{isTaskLocked(task) ? 'Đã khóa' : task.title}</span>
-            </div>
-          ))}
+          {upcomingTasks.map((task) => {
+            const locked = isTaskLocked(task);
+            const accent = resolveTaskAccentColor(task, categories);
+            const startLabel = formatTimeInTimezone(task.startTime, userTimeZone);
+            const endLabel = formatTimeInTimezone(task.endTime, userTimeZone);
+            const dayBadge = formatRelativeDayBadge(task._ymd, currentYMD, tomorrowYMD, isEnglish);
+            return (
+              <div
+                key={`up-${task.id}`}
+                className="upcoming-task-item"
+                style={{ '--upcoming-accent': accent } as React.CSSProperties}
+                onClick={(event) => {
+                  if (locked) openTaskUnlock(task, event.currentTarget);
+                  else onSelectTask?.(task);
+                }}
+                title={
+                  locked
+                    ? `Đã khóa (${dayBadge ? `${dayBadge} ` : ''}${startLabel}–${endLabel})`
+                    : `Sắp tới: ${task.title} (${dayBadge ? `${dayBadge} ` : ''}${startLabel}–${endLabel}) · Nhấp để xem`
+                }
+              >
+                <span className="upcoming-dot" style={{ backgroundColor: accent }} />
+                {dayBadge && <span className="upcoming-day-tag">{dayBadge}</span>}
+                <span className="upcoming-time">
+                  {locked ? `${startLabel}–${endLabel}` : startLabel}
+                </span>
+                <span className="upcoming-name">{locked ? 'Đã khóa' : task.title}</span>
+              </div>
+            );
+          })}
 
           {totalUpcomingCount === 0 && (
             <div className="upcoming-empty">
-              <CheckCircle2 size={13} />
-              <span>Không còn việc sắp tới hôm nay</span>
+              <CheckCircle2 size={14} className="upcoming-empty-icon" />
+              <span>
+                {isEnglish
+                  ? 'No upcoming tasks in the next 7 days'
+                  : 'Không có việc gì trong 7 ngày tới!'}
+              </span>
             </div>
           )}
         </div>

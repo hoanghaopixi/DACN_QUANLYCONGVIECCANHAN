@@ -9,4 +9,6 @@ import java.util.List;
 @Repository
 public interface AiSchedulingLogRepository extends JpaRepository<NhatKyAi, Long> {
     List<NhatKyAi> findByUserIdOrderByCreatedAtDesc(Long userId);
+    List<NhatKyAi> findTop30ByUserIdOrderByCreatedAtDesc(Long userId);
+    List<NhatKyAi> findTop20ByUserIdAndStatusOrderByCreatedAtDesc(Long userId, String status);
 }

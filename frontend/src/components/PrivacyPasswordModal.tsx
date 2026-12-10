@@ -4,6 +4,7 @@ import { Lock, Eye, EyeOff, X, CheckCircle2, Loader2, KeyRound } from 'lucide-re
 import { authService } from '../services/authService';
 import { formatAuthErrorMessage, validatePassword } from '../utils/authValidation';
 import { useModalAnimation } from '../hooks/useModalAnimation';
+import GoogleAccountLinkModal from './GoogleAccountLinkModal';
 
 interface PrivacyPasswordModalProps {
   isOpen: boolean;
@@ -21,7 +22,9 @@ export default function PrivacyPasswordModal({
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [showGoogleSetup, setShowGoogleSetup] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const isGoogleNoPassword = authService.needsPasswordSetupForPrivacyLock();
 
   useEffect(() => {
     if (isOpen) {
@@ -78,11 +81,16 @@ export default function PrivacyPasswordModal({
     }
   };
 
-  return createPortal(
-    <div
-      className="privacy-modal-overlay"
-      onClick={onClose}
-      onKeyDown={handleKeyDown}
+  return (
+    <>
+      {createPortal(
+        <div
+          className="privacy-modal-overlay"
+          onClick={onClose}
+          onKeyDown={(e) => {
+            if (showGoogleSetup) return;
+            handleKeyDown(e);
+          }}
       style={{
         position: 'fixed',
         inset: 0,
@@ -93,7 +101,7 @@ export default function PrivacyPasswordModal({
         alignItems: 'center',
         justifyContent: 'center',
         padding: '16px',
-        animation: isClosing ? 'privacyModalFadeOut 0.2s ease-in forwards' : 'privacyModalFadeIn 0.2s ease-out',
+        animation: isClosing ? 'privacyModalFadeOut 0.18s ease-in forwards' : 'privacyModalFadeIn 0.2s ease-out both',
         pointerEvents: isClosing ? 'none' : 'auto',
       }}
     >
@@ -111,8 +119,8 @@ export default function PrivacyPasswordModal({
           display: 'flex',
           flexDirection: 'column',
           animation: isClosing
-            ? 'privacyModalScaleDown 0.2s cubic-bezier(0.4, 0, 1, 1) forwards'
-            : 'privacyModalScaleUp 0.22s cubic-bezier(0.16, 1.3, 0.3, 1)',
+            ? 'privacyModalScaleDown 0.18s cubic-bezier(0.4, 0, 1, 1) forwards'
+            : 'privacyModalScaleUp 0.22s cubic-bezier(0.16, 1.3, 0.3, 1) both',
         }}
       >
         {/* Header */}
@@ -214,7 +222,7 @@ export default function PrivacyPasswordModal({
                 borderRadius: 10,
                 background: 'rgba(239, 68, 68, 0.1)',
                 border: '1px solid rgba(239, 68, 68, 0.3)',
-                color: '#DC2626',
+                color: 'var(--danger-text)',
                 fontSize: '0.82rem',
                 marginBottom: 16,
                 fontWeight: 500,
@@ -316,6 +324,25 @@ export default function PrivacyPasswordModal({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10 }}>
+            {isGoogleNoPassword && (
+              <button
+                type="button"
+                onClick={() => setShowGoogleSetup(true)}
+                style={{
+                  marginRight: 'auto',
+                  padding: '8px 12px',
+                  borderRadius: 10,
+                  border: '1px solid color-mix(in srgb, var(--primary) 35%, var(--border))',
+                  background: 'var(--primary-bg)',
+                  color: 'var(--primary)',
+                  fontSize: '0.8rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Tạo mật khẩu Google
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -370,8 +397,19 @@ export default function PrivacyPasswordModal({
           </div>
         </form>
       </div>
-    </div>,
-    document.body
+        </div>,
+        document.body
+      )}
+      <GoogleAccountLinkModal
+        isOpen={showGoogleSetup}
+        onClose={() => setShowGoogleSetup(false)}
+        onSuccess={() => {
+          setShowGoogleSetup(false);
+          onSuccess();
+          onClose();
+        }}
+      />
+    </>
   );
 }
 

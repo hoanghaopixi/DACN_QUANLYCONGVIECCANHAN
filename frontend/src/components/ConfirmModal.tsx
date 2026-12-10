@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
 import { useModalAnimation } from '../hooks/useModalAnimation';
@@ -31,6 +31,7 @@ export default function ConfirmModal({
   onCancel,
 }: ConfirmModalProps) {
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 180);
+  const backdropMouseDownRef = useRef(false);
 
   useEffect(() => {
     if (!shouldRender) return;
@@ -40,6 +41,17 @@ export default function ConfirmModal({
       document.body.style.overflow = prevOverflow;
     };
   }, [shouldRender]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isLoading) {
+        onCancel();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isLoading, onCancel]);
 
   if (!shouldRender || typeof document === 'undefined') return null;
 
@@ -58,10 +70,19 @@ export default function ConfirmModal({
         justifyContent: 'center',
         padding: 20,
         boxSizing: 'border-box',
-        animation: isClosing ? 'modalBackdropFadeOut 0.18s ease-in forwards' : 'modalBackdropFadeIn 0.18s ease-out',
+        animation: isClosing ? 'modalBackdropFadeOut 0.16s ease-in forwards' : 'modalBackdropFadeIn 0.18s ease-out both',
         pointerEvents: isClosing ? 'none' : 'auto',
       }}
-      onClick={onCancel}
+      onMouseDown={(e) => {
+        backdropMouseDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const startedOnBackdrop = backdropMouseDownRef.current;
+        backdropMouseDownRef.current = false;
+        if (startedOnBackdrop && e.target === e.currentTarget && !isLoading) {
+          onCancel();
+        }
+      }}
     >
       <div
         style={{
@@ -75,8 +96,11 @@ export default function ConfirmModal({
           display: 'flex',
           flexDirection: 'column',
           animation: isClosing
-            ? 'slideDownToast 0.18s cubic-bezier(0.4, 0, 1, 1) forwards'
-            : 'slideUpToast 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
+            ? 'modalSlideDown 0.16s cubic-bezier(0.4, 0, 1, 1) forwards'
+            : 'modalSlideUp 0.2s cubic-bezier(0.16, 1, 0.3, 1) both',
+        }}
+        onMouseDown={() => {
+          backdropMouseDownRef.current = false;
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -104,7 +128,7 @@ export default function ConfirmModal({
                 flexShrink: 0,
               }}
             >
-              {isDanger ? <AlertTriangle size={18} /> : <Trash2 size={18} />}
+              <AlertTriangle size={18} />
             </div>
             <h3 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text)', margin: 0 }}>
               {title}
@@ -141,12 +165,13 @@ export default function ConfirmModal({
             <div
               style={{
                 fontSize: '0.78rem',
-                color: '#B45309',
-                background: '#FEF3C7',
-                border: '1px solid #FDE68A',
+                color: '#D97706',
+                background: 'color-mix(in srgb, #F59E0B 13%, var(--surface))',
+                border: '1px solid color-mix(in srgb, #F59E0B 36%, var(--border))',
                 borderRadius: 8,
                 padding: '8px 12px',
                 lineHeight: 1.45,
+                fontWeight: 550,
               }}
             >
               {warningNote}
@@ -157,9 +182,9 @@ export default function ConfirmModal({
             <div
               style={{
                 fontSize: '0.8rem',
-                color: '#DC2626',
-                background: '#FEE2E2',
-                border: '1px solid #FECACA',
+                color: '#EF4444',
+                background: 'color-mix(in srgb, #EF4444 12%, var(--surface))',
+                border: '1px solid color-mix(in srgb, #EF4444 35%, var(--border))',
                 borderRadius: 8,
                 padding: '10px 12px',
                 lineHeight: 1.45,
@@ -214,7 +239,7 @@ export default function ConfirmModal({
               borderRadius: 8,
               border: 'none',
               background: isDanger ? '#EF4444' : 'var(--primary)',
-              color: '#FFFFFF',
+              color: isDanger ? '#FFFFFF' : 'var(--on-primary)',
               fontSize: '0.84rem',
               fontWeight: 600,
               cursor: isLoading ? 'not-allowed' : 'pointer',

@@ -1,5 +1,6 @@
 package com.taskmanager.service;
 
+import com.taskmanager.dto.AiNoteSummaryDto;
 import com.taskmanager.dto.AutoScheduleDto;
 import com.taskmanager.dto.SubtaskDto;
 import com.taskmanager.dto.request.AiParseTaskRequest;
@@ -27,4 +28,9 @@ public interface AiService {
      * Tự động sắp xếp các công việc chưa có lịch vào các khoảng thời gian trống tối ưu (1 chạm)
      */
     AutoScheduleDto.Response autoSchedule(Long userId, AutoScheduleDto request);
+
+    /**
+     * Tổng hợp và tóm tắt ghi chú cá nhân bằng AI (bỏ qua ghi chú khóa riêng tư & không gian tắt AI)
+     */
+    AiNoteSummaryDto.Response summarizeNotes(Long userId, AiNoteSummaryDto.Request request);
 }

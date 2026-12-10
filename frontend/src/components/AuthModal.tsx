@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Lock, Mail, User, Eye, EyeOff, Sparkles, KeyRound, RefreshCw, CheckCircle2, ArrowLeft } from 'lucide-react';
+import { X, Lock, Mail, User, Eye, EyeOff, KeyRound, RefreshCw, CheckCircle2, ArrowLeft } from 'lucide-react';
 import { authService } from '../services/authService';
 import { validateLoginForm, validateRegisterForm, formatAuthErrorMessage } from '../utils/authValidation';
 import ForgotPasswordModal from './ForgotPasswordModal';
+import BrandLogo from './BrandLogo';
 import { openGoogleLoginPopup } from '../services/googleAuth';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 
@@ -277,28 +278,30 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 10,
-                background: isRegisterOtpStep
-                  ? 'linear-gradient(135deg, #10B981, #059669)'
-                  : 'linear-gradient(135deg, #6C5CE7, #A29BFE)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#fff',
-              }}
-            >
-              {isRegisterOtpStep ? <KeyRound size={18} /> : <Sparkles size={18} />}
-            </div>
+            {isRegisterOtpStep ? (
+              <div
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 10,
+                  background: 'linear-gradient(135deg, #10B981, #059669)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: '#fff',
+                }}
+              >
+                <KeyRound size={18} />
+              </div>
+            ) : (
+              <BrandLogo variant="horizontal" height={28} />
+            )}
             <div>
-              <h2 style={{ fontSize: '1.15rem', fontWeight: 700, color: 'var(--text)', margin: 0 }}>
+              <h2 style={{ fontSize: '1.08rem', fontWeight: 700, color: 'var(--text)', margin: 0 }}>
                 {isRegisterOtpStep
                   ? 'Xác thực mã OTP'
                   : mode === 'login'
-                  ? 'Đăng nhập SmartTask'
+                  ? 'Đăng nhập'
                   : 'Tạo tài khoản mới'}
               </h2>
               <p style={{ fontSize: '0.76rem', color: 'var(--text-3)', margin: '2px 0 0' }}>
@@ -659,10 +662,11 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
               style={{
                 padding: '9px 12px',
                 borderRadius: 8,
-                background: '#FEF2F2',
-                border: '1px solid #FCA5A5',
-                color: '#DC2626',
+                background: 'color-mix(in srgb, #EF4444 12%, var(--surface))',
+                border: '1px solid color-mix(in srgb, #EF4444 35%, var(--border))',
+                color: '#EF4444',
                 fontSize: '0.78rem',
+                fontWeight: 550,
               }}
             >
               {errorMessage}
@@ -674,9 +678,9 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
               style={{
                 padding: '9px 12px',
                 borderRadius: 8,
-                background: '#ECFDF5',
-                border: '1px solid #A7F3D0',
-                color: '#059669',
+                background: 'color-mix(in srgb, #10B981 12%, var(--surface))',
+                border: '1px solid color-mix(in srgb, #10B981 35%, var(--border))',
+                color: '#10B981',
                 fontSize: '0.78rem',
                 fontWeight: 600,
               }}
@@ -694,12 +698,12 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
               padding: '11px 16px',
               borderRadius: 10,
               background: isRegisterOtpStep ? '#059669' : 'var(--primary)',
-              color: '#fff',
+              color: isRegisterOtpStep ? '#FFFFFF' : 'var(--on-primary)',
               fontSize: '0.9rem',
               fontWeight: 600,
               boxShadow: isRegisterOtpStep
                 ? '0 2px 8px rgba(5, 150, 105, 0.3)'
-                : '0 2px 8px rgba(108, 92, 231, 0.3)',
+                : '0 2px 8px color-mix(in srgb, var(--primary) 26%, transparent)',
               cursor: (isLoading || isSendingRegisterOtp || (isRegisterOtpStep && registerOtp.length < 6))
                 ? 'not-allowed'
                 : 'pointer',

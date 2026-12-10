@@ -31,7 +31,7 @@ Cơ sở dữ liệu được định nghĩa chuẩn hóa 3NF tại [CSDL_CHI_TI
 
 ### 2.1. Quy ước đặt tên bất biến (Naming Conventions):
 - **Tên bảng**: 100% chữ thường (lowercase), **tuyệt đối không dùng dấu gạch dưới `_`**.  
-  *Danh sách bảng chuẩn: `nguoidung`, `congviec`, `khoithoigian`, `danhmuc`, `khonggianlamviec`, `the`, `congvieccon`, `caidatnguoidung`, `thongbao`, `nhatkynangsuat`, `nhatkythoiquen`, `phientaptrung`, `nhacnho`, `nhatkyai`, `vaitro`, `vaitronguoidung`, `khunggio`.*
+  *Danh sách bảng chuẩn: `nguoidung`, `congviec`, `khoithoigian`, `danhmuc`, `khonggianlamviec`, `the`, `congvieccon`, `caidatnguoidung`, `thongbao`, `nhatkynangsuat`, `nhatkythoiquen`, `phientaptrung`, `nhacnho`, `nhatkyai`, `vaitro`, `vaitronguoidung`, `khunggio`, `ghichu`.*
 - **Tên thuộc tính (cột)**: Viết hoa từng từ (PascalCase), **tuyệt đối không dùng dấu gạch dưới `_`**.  
   *Ví dụ: `HoVaTen`, `NgayTao`, `HanChot`, `TieuDe`, `MaMau`, `TrangThai`, `MucDoUuTien`, `GocPhanTu`, `KhoaRiengTu`, `ThoiLuongUocTinh`, `LapLai`...*
 - **Cấu hình JPA**: Bắt buộc sử dụng `PhysicalNamingStrategyStandardImpl` trong `application.properties` để Hibernate giữ nguyên tên cột PascalCase khi sinh câu truy vấn:
@@ -85,6 +85,8 @@ Cơ sở dữ liệu được định nghĩa chuẩn hóa 3NF tại [CSDL_CHI_TI
     - Quản lý mã xác thực OTP 6 số gửi qua Gmail, hết hạn 5 phút, đếm số lần thử (tối đa 5 lần) phục vụ đặt lại mật khẩu an toàn.
 15. **`KhungGio` (Bảng `khunggio`, file `KhungGio.java`)**:
     - Quản lý danh sách khung giờ cố định cá nhân của người dùng (`TenKhungGio`, `SoThuTu`, `GioBatDau`, `GioKetThuc`, `GhiChu`, `LoaiKhungGio`, `KichHoat`). Cột `GhiChu` (ví dụ: *"Đi học - tiết 2"*) giúp Gemini AI tự động quy đổi thời khóa biểu và lịch trình sang giờ bắt đầu/kết thúc chính xác, lưu đồng bộ vĩnh viễn trên đám mây.
+16. **`GhiChu` (Bảng `ghichu`, file `GhiChu.java`)**:
+    - Quản lý ghi chú rich-text cá nhân (`TieuDe`, `NoiDungHtml`, `NoiDungThuan`, `FontChu`, `CoChu`, `MauNhan`, `Ghim`, `KhoaRiengTu`, `ThuTu`, `DaXoa`), liên kết `NguoiDungId` và `KhongGianId`, hỗ trợ đồng bộ đa nền tảng Web & Android.
 
 ---
 
@@ -230,6 +232,7 @@ app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://loc
 | | `POST /api/ai/parse-task` | Bóc tách ngôn ngữ tự nhiên thành thuộc tính công việc |
 | | `POST /api/ai/tasks/{taskId}/breakdown` | Phân rã task có sẵn thành các bước con |
 | | `POST /api/ai/breakdown` | Phân rã công việc trực tiếp từ prompt |
+| | `POST /api/ai/summarize-notes` | Tổng hợp & tóm tắt ghi chú cá nhân bằng AI (tôn trọng khóa riêng tư & quyền AI) |
 | | `POST /api/ai/import-schedule/preview` | Trích xuất thời khóa biểu từ ảnh/file sang danh sách sự kiện |
 | | `POST /api/ai/import-schedule/apply` | Áp dụng thời khóa biểu sau khi tinh chỉnh vào lịch trình |
 | **Workspaces**| `GET /api/workspaces` | Lấy danh sách không gian làm việc của user |
@@ -251,6 +254,13 @@ app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://loc
 | | `GET /api/uploads/{filename}` | Truy cập file media tĩnh (public) |
 | **Settings** | `GET /api/user-preferences` | Lấy cài đặt giao diện, giờ làm việc, theme, hình nền |
 | | `PUT /api/user-preferences` | Lưu cài đặt giao diện và hình nền |
+| **Notes** | `GET /api/notes` | Lấy danh sách ghi chú của user (lọc theo `workspaceId`, `search`) |
+| | `GET /api/notes/{id}` | Lấy chi tiết một ghi chú |
+| | `POST /api/notes` | Tạo ghi chú mới |
+| | `PUT /api/notes/{id}` | Cập nhật nội dung / định dạng ghi chú |
+| | `DELETE /api/notes/{id}` | Xóa mềm ghi chú |
+| | `PATCH /api/notes/{id}/pin` | Bật/tắt ghim ghi chú |
+| | `PATCH /api/notes/{id}/lock` | Bật/tắt khóa riêng tư ghi chú |
 
 ---
 
@@ -260,7 +270,8 @@ app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://loc
    - Luôn đọc kỹ cấu trúc của component và logic xung quanh để không làm mất các tính năng phụ trợ (như nút khóa/mở khóa, menu ba chấm, tooltip, âm thanh tick xanh, quick duplicate).
    - Kiểm tra xem file có liên quan đến các cấu hình bảo mật hay database hay không.
 2. **Sau khi sửa code Backend**:
-   - Bắt buộc chạy `mvn test-compile` hoặc `mvn test` tại thư mục `backend/` để đảm bảo code biên dịch sạch và vượt qua toàn bộ 19+ unit tests.
+   - Bắt buộc chạy `mvn test-compile` hoặc `mvn test` tại thư mục `backend/` để đảm bảo code biên dịch sạch và vượt qua toàn bộ unit tests.
+   - **Bắt buộc dừng tiến trình Backend cũ đang chạy trên cổng `8085` và khởi động lại Backend (`mvn spring-boot:run`), kiểm chứng endpoint mới/đã sửa phản hồi đúng trước khi báo hoàn tất.**
 3. **Sau khi sửa code Frontend**:
    - Bắt buộc kiểm tra kiểu dữ liệu TypeScript (`npx tsc --noEmit` hoặc build check) để không có lỗi type.
 4. **Quản lý dung lượng & Cache**:
@@ -270,3 +281,4 @@ app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://loc
    - Không tự ý sửa cấu trúc bảng trong CSDL nếu chưa đọc kỹ [CSDL_CHI_TIET_TRUONG_DU_LIEU.md](file:///d:/DACN_QUANLYCONGVIECCANHAN/CSDL_CHI_TIET_TRUONG_DU_LIEU.md).
    - Không bỏ fallback mặc định sau dấu `:` trong `application.properties`.
    - Không dùng `X-User-Email` hay các header mock để bypass authentication.
+   - **Quy tắc Animation CSS**: Không thêm rule toàn cục `@media (prefers-reduced-motion: reduce) { * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }` (vì trên Windows/MS Edge Efficiency Mode sẽ tự triệt tiêu 100% animation); mọi enter keyframe phải kết thúc bằng `transform: none` và dùng `animation-fill-mode: backwards` (không dùng `both`/`forwards` cho enter) để tránh khóa `:hover` transform, mờ chữ hoặc làm lệch `position: fixed` popover.

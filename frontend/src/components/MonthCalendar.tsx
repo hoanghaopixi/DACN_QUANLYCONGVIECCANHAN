@@ -1,9 +1,10 @@
-import { CSSProperties, useState, useRef, useEffect, useLayoutEffect } from 'react';
+import { CSSProperties, useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { TimeBlock, Category } from '../types';
 import { Plus, Trash2, Copy, Check } from 'lucide-react';
 import EyeLockIcon from './EyeLockIcon';
 import PrivacyCalloutPopover from './PrivacyCalloutPopover';
+import DuplicateSchedulePopover from './DuplicateSchedulePopover';
 import { formatDateDDMMYYYY } from '../utils/dateTimeFormat';
 
 interface MonthCalendarProps {
@@ -17,6 +18,10 @@ interface MonthCalendarProps {
   onDeleteTask?: (id: number) => void;
   onToggleTaskStatus?: (id: number, status: 'TODO' | 'COMPLETED') => void;
   onDuplicateTask?: (task: TimeBlock) => void;
+  onReload?: () => Promise<void> | void;
+  onShowToast?: (msg: string) => void;
+  onJumpToDate?: (date: Date) => void;
+  activeWorkspaceId?: number;
   onToggleTaskLock?: (id: number, locked: boolean) => void;
   isPrivacyUnlocked?: boolean;
   unlockedScheduleIds?: Set<number>;
@@ -42,7 +47,11 @@ export default function MonthCalendar({
   onAddAtDate,
   onDeleteTask,
   onToggleTaskStatus,
-  onDuplicateTask,
+  onDuplicateTask: _onDuplicateTask,
+  onReload,
+  onShowToast,
+  onJumpToDate,
+  activeWorkspaceId,
   onToggleTaskLock,
   isPrivacyUnlocked = false,
   unlockedScheduleIds,
@@ -56,14 +65,67 @@ export default function MonthCalendar({
   const [isMonthPopoverPinned, setIsMonthPopoverPinned] = useState(false);
   const [activeLockedTaskId, setActiveLockedTaskId] = useState<number | null>(null);
   const [activeLockedTaskRect, setActiveLockedTaskRect] = useState<DOMRect | null>(null);
+  const [duplicatePopoverTask, setDuplicatePopoverTask] = useState<{ task: TimeBlock & { priority?: string; colorOverride?: string }; rect: DOMRect } | null>(null);
+  const [isClosingDuplicatePopover, setIsClosingDuplicatePopover] = useState(false);
   const [hoveredActionTask, setHoveredActionTask] = useState<{ id: number; rect: DOMRect } | null>(null);
+
+  const closeDuplicatePopover = () => {
+    if (!duplicatePopoverTask) return;
+    setIsClosingDuplicatePopover(true);
+    window.setTimeout(() => {
+      setDuplicatePopoverTask(null);
+      setIsClosingDuplicatePopover(false);
+    }, 160);
+  };
+
+  useEffect(() => {
+    if (!duplicatePopoverTask) return;
+    const handleOutsideClick = () => closeDuplicatePopover();
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeDuplicatePopover();
+    };
+    window.addEventListener('click', handleOutsideClick);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('click', handleOutsideClick);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [duplicatePopoverTask]);
   const calendarWrapperRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const taskHoverCardRef = useRef<HTMLDivElement>(null);
-  const hoverShieldRef = useRef<HTMLDivElement>(null);
   const hoverCloseTimer = useRef<number | null>(null);
   const actionCloseTimer = useRef<number | null>(null);
   const daySwitchTimer = useRef<number | null>(null);
+
+  const computePopoverPos = (anchor: HTMLElement, measuredHeight = 160): CSSProperties | null => {
+    const rect = anchor.getBoundingClientRect();
+    const viewportWidth = document.documentElement.clientWidth;
+    const viewportHeight = window.innerHeight;
+    const edge = 10;
+    const gap = -6;
+    if (rect.bottom <= edge || rect.top >= viewportHeight - edge) {
+      return null;
+    }
+    const spaceBelow = Math.max(0, viewportHeight - rect.bottom - edge - gap);
+    const spaceAbove = Math.max(0, rect.top - edge - gap);
+    const maxHeight = Math.max(1, Math.min(320, viewportHeight - edge * 2));
+    const height = Math.min(measuredHeight, maxHeight);
+    const opensUp = spaceBelow < height && spaceAbove > spaceBelow;
+    const width = Math.max(1, Math.min(250, viewportWidth - edge * 2));
+    const left = Math.round(Math.max(edge, Math.min(rect.left, viewportWidth - width - edge)));
+    const preferredTop = opensUp ? rect.top - height - gap : rect.bottom + gap;
+    const top = Math.round(Math.max(edge, Math.min(preferredTop, viewportHeight - height - edge)));
+    return {
+      position: 'fixed',
+      top,
+      left,
+      width,
+      maxHeight,
+      zIndex: 99999,
+      transformOrigin: opensUp ? 'bottom left' : 'top left',
+    };
+  };
 
   const clearHoverClose = () => {
     if (hoverCloseTimer.current !== null) {
@@ -95,10 +157,11 @@ export default function MonthCalendar({
     setIsPopoverClosing(true);
     hoverCloseTimer.current = window.setTimeout(() => {
       setHoveredDay(null);
+      setHoveredActionTask(null);
       setPopoverPosition(null);
       setIsPopoverClosing(false);
       hoverCloseTimer.current = null;
-    }, 260);
+    }, 180);
   };
 
   const openLockedTaskUnlock = (taskId: number, target: HTMLElement) => {
@@ -110,29 +173,32 @@ export default function MonthCalendar({
     setActiveLockedTaskRect(target.getBoundingClientRect());
   };
 
-  // Keep the day list mounted while the password callout is being used. Once it
-  // closes, let the user move back to the list; otherwise dismiss it on pointer exit.
+  // Keep the day list mounted while the password callout or duplicate popover is open.
   useEffect(() => {
-    if (!hoveredDay || !isMonthPopoverPinned || activeLockedTaskId !== null) return;
+    if (!hoveredDay || !isMonthPopoverPinned || activeLockedTaskId !== null || duplicatePopoverTask !== null) return;
 
     const handlePointerMove = (event: PointerEvent) => {
       const target = event.target as Node | null;
       const overDayFloat = Boolean(target && popoverRef.current?.contains(target));
       const overTaskFloat = Boolean(target && taskHoverCardRef.current?.contains(target));
-      const overShield = Boolean(target && hoverShieldRef.current?.contains(target));
       const overAnchor = Boolean(target && hoveredDay.anchor.contains(target));
-      if (overDayFloat || overTaskFloat || overShield || overAnchor) {
+      if (overDayFloat || overTaskFloat || overAnchor) {
         clearHoverClose();
         setIsPopoverClosing(false);
-        setIsMonthPopoverPinned(overDayFloat || overTaskFloat || overShield);
+        setIsMonthPopoverPinned(overDayFloat || overTaskFloat);
+        return;
+      }
+      // If pointer moved directly onto another day cell, let that cell's onMouseEnter take over immediately
+      if (target instanceof Element && target.closest('.month-day-cell')) {
+        setIsMonthPopoverPinned(false);
         return;
       }
       scheduleHoverClose();
     };
 
-    document.addEventListener('pointermove', handlePointerMove);
+    document.addEventListener('pointermove', handlePointerMove, { passive: true });
     return () => document.removeEventListener('pointermove', handlePointerMove);
-  }, [hoveredDay, isMonthPopoverPinned, activeLockedTaskId]);
+  }, [hoveredDay, isMonthPopoverPinned, activeLockedTaskId, duplicatePopoverTask]);
 
   useEffect(() => () => {
     clearHoverClose();
@@ -151,57 +217,32 @@ export default function MonthCalendar({
       const popover = popoverRef.current;
       if (!anchor.isConnected || !popover) return;
 
-      const rect = anchor.getBoundingClientRect();
-      const viewportWidth = document.documentElement.clientWidth;
-      const viewportHeight = window.innerHeight;
-      const edge = 10;
-      // Slight overlap with the hovered day keeps the cursor from crossing
-      // a dead gap before it reaches the floating day list.
-      const gap = -6;
-      if (rect.bottom <= edge || rect.top >= viewportHeight - edge) {
+      const measuredHeight = popover.getBoundingClientRect().height || 160;
+      const nextPos = computePopoverPos(anchor, measuredHeight);
+      if (!nextPos) {
         scheduleHoverClose();
         return;
       }
-      const spaceBelow = Math.max(0, viewportHeight - rect.bottom - edge - gap);
-      const spaceAbove = Math.max(0, rect.top - edge - gap);
-      const maxHeight = Math.max(1, Math.min(320, viewportHeight - edge * 2));
-      const height = Math.min(popover.getBoundingClientRect().height, maxHeight);
-      const opensUp = spaceBelow < height && spaceAbove > spaceBelow;
-      const width = Math.max(1, Math.min(250, viewportWidth - edge * 2));
-      const left = Math.max(edge, Math.min(rect.left, viewportWidth - width - edge));
-      const preferredTop = opensUp ? rect.top - height - gap : rect.bottom + gap;
-      const top = Math.max(edge, Math.min(preferredTop, viewportHeight - height - edge));
 
       setPopoverPosition((current) => {
         if (
-          current?.top === top &&
-          current.left === left &&
-          current.width === width &&
-          current.maxHeight === maxHeight &&
-          current.transformOrigin === (opensUp ? 'bottom left' : 'top left')
+          current &&
+          current.top === nextPos.top &&
+          current.left === nextPos.left &&
+          current.width === nextPos.width &&
+          current.maxHeight === nextPos.maxHeight &&
+          current.transformOrigin === nextPos.transformOrigin
         ) return current;
-        return {
-          position: 'fixed',
-          top,
-          left,
-          width,
-          maxHeight,
-          zIndex: 99999,
-          transformOrigin: opensUp ? 'bottom left' : 'top left',
-        };
+        return nextPos;
       });
     };
 
     updatePopoverPosition();
     window.addEventListener('resize', updatePopoverPosition);
     window.addEventListener('scroll', updatePopoverPosition, true);
-    const observer = new ResizeObserver(updatePopoverPosition);
-    observer.observe(hoveredDay.anchor);
-    if (popoverRef.current) observer.observe(popoverRef.current);
     return () => {
       window.removeEventListener('resize', updatePopoverPosition);
       window.removeEventListener('scroll', updatePopoverPosition, true);
-      observer.disconnect();
     };
   }, [hoveredDay]);
   const year = currentDate.getFullYear();
@@ -226,51 +267,63 @@ export default function MonthCalendar({
 
   const weekHeaders = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ Nhật'];
 
-  // Filter blocks
-  const filteredBlocks = timeBlocks.filter((b) => {
-    if (statusFilter !== 'ALL') {
-      if (statusFilter === 'OVERDUE') {
-        const isPast = b.status === 'OVERDUE' || (b.status !== 'COMPLETED' && new Date(b.endTime || b.startTime).getTime() < Date.now());
-        if (!isPast) return false;
-      } else if (b.status !== statusFilter) {
-        return false;
+  // Memoized filtered blocks grouped by YYYY-MM-DD so hovering across days is O(1)
+  const tasksByDate = useMemo(() => {
+    const nowTs = Date.now();
+    const selectedCat = selectedCategory ? categories.find((c) => c.name === selectedCategory) : null;
+    const map = new Map<string, typeof timeBlocks>();
+    for (const b of timeBlocks) {
+      if (statusFilter !== 'ALL') {
+        if (statusFilter === 'OVERDUE') {
+          const isPast = b.status === 'OVERDUE' || (b.status !== 'COMPLETED' && new Date(b.endTime || b.startTime).getTime() < nowTs);
+          if (!isPast) continue;
+        } else if (b.status !== statusFilter) {
+          continue;
+        }
       }
+      if (selectedCat) {
+        if (b.categoryId != null) {
+          if (Number(b.categoryId) !== Number(selectedCat.id)) continue;
+        } else if (b.categoryType !== selectedCat.type) {
+          continue;
+        }
+      }
+      const d = new Date(b.startTime);
+      if (!Number.isFinite(d.getTime())) continue;
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const list = map.get(key);
+      if (list) list.push(b);
+      else map.set(key, [b]);
     }
-    if (selectedCategory) {
-      const cat = categories.find((c) => c.name === selectedCategory);
-      if (cat && b.categoryType !== cat.type) return false;
+    for (const list of map.values()) {
+      list.sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
     }
-    return true;
-  });
+    return map;
+  }, [timeBlocks, statusFilter, selectedCategory, categories]);
 
-  const hoveredDayTasks = hoveredDay
-    ? filteredBlocks.filter((block) => {
-        const date = new Date(block.startTime);
-        const dateStr = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-        return dateStr === hoveredDay.dateStr;
-      }).sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime())
-    : [];
+  const hoveredDayTasks = hoveredDay ? (tasksByDate.get(hoveredDay.dateStr) || []) : [];
 
-  const hoverShieldBounds = isMonthPopoverPinned && calendarWrapperRef.current
-    ? (() => {
-        const rect = calendarWrapperRef.current!.getBoundingClientRect();
-        const padding = 120;
-        const left = Math.max(0, rect.left - padding);
-        const top = Math.max(0, rect.top - padding);
-        const right = Math.min(document.documentElement.clientWidth, rect.right + padding);
-        const bottom = Math.min(window.innerHeight, rect.bottom + padding);
-        return { top, left, width: right - left, height: bottom - top };
-      })()
-    : null;
-
-  const getCategoryColor = (type: string, override?: string) => {
-    if (override) return override;
-    switch (type) {
-      case 'STUDY': return '#3B82F6';
-      case 'WORK': return '#8B5CF6';
-      case 'HEALTH': return '#10B981';
-      case 'ENTERTAINMENT': return '#F59E0B';
-      default: return '#6C5CE7';
+  const getCategoryColor = (task: { categoryId?: number; categoryType?: string; colorOverride?: string }) => {
+    const matchedCat =
+      (task.categoryId != null
+        ? categories.find((c) => c.id === task.categoryId)
+        : undefined) ||
+      (task.categoryType
+        ? categories.find((c) => c.type === task.categoryType)
+        : undefined);
+    if (matchedCat?.colorCode && /^#[0-9A-F]{6}$/i.test(matchedCat.colorCode.trim())) {
+      return matchedCat.colorCode.trim();
+    }
+    const rawOverride = task.colorOverride ? task.colorOverride.trim() : '';
+    if (rawOverride && rawOverride.toUpperCase() !== '#6C5CE7' && /^#[0-9A-F]{6}$/i.test(rawOverride)) {
+      return rawOverride;
+    }
+    switch (task.categoryType) {
+      case 'STUDY': return '#527CA0';
+      case 'WORK': return '#74678D';
+      case 'HEALTH': return '#4F806B';
+      case 'ENTERTAINMENT': return '#A47743';
+      default: return rawOverride && /^#[0-9A-F]{6}$/i.test(rawOverride) ? rawOverride : '#426C67';
     }
   };
 
@@ -357,14 +410,8 @@ export default function MonthCalendar({
           const cellDateStr = `${cellDate.getFullYear()}-${String(cellDate.getMonth() + 1).padStart(2, '0')}-${String(cellDate.getDate()).padStart(2, '0')}`;
           const isToday = cellDateStr === todayStr;
 
-          // Find tasks on this date
-          const dayTasks = filteredBlocks.filter((b) => {
-            const d = new Date(b.startTime);
-            const y = d.getFullYear();
-            const m = String(d.getMonth() + 1).padStart(2, '0');
-            const date = String(d.getDate()).padStart(2, '0');
-            return `${y}-${m}-${date}` === cellDateStr;
-          }).sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
+          // Find tasks on this date in O(1)
+          const dayTasks = tasksByDate.get(cellDateStr) || [];
 
           return (
             <div
@@ -391,28 +438,34 @@ export default function MonthCalendar({
                 transition: 'background 0.15s',
               }}
               onMouseEnter={(e) => {
-                clearHoverClose();
-                setHoveredActionTask(null);
-                setIsPopoverClosing(false);
-                if (activeLockedTaskId === null) setIsMonthPopoverPinned(false);
+                if (activeLockedTaskId !== null || duplicatePopoverTask !== null) return;
                 if (dayTasks.length > 0) {
+                  clearHoverClose();
+                  clearActionCloseTimer();
+                  setHoveredActionTask(null);
+                  setIsPopoverClosing(false);
+                  setIsMonthPopoverPinned(false);
                   clearDaySwitchTimer();
+                  const anchorEl = e.currentTarget;
+                  const estimatedH = Math.min(320, 48 + dayTasks.length * 44);
+                  const immediatePos = computePopoverPos(anchorEl, estimatedH);
+                  if (immediatePos) setPopoverPosition(immediatePos);
                   if (hoveredDay && hoveredDay.dateStr !== cellDateStr) {
                     setIsDaySwitching(true);
                     daySwitchTimer.current = window.setTimeout(() => {
                       setIsDaySwitching(false);
                       daySwitchTimer.current = null;
-                    }, 240);
+                    }, 120);
                   } else {
                     setIsDaySwitching(false);
                   }
-                  setHoveredDay({ date: cellDate, dateStr: cellDateStr, anchor: e.currentTarget });
-                } else if (hoveredDay) {
+                  setHoveredDay({ date: cellDate, dateStr: cellDateStr, anchor: anchorEl });
+                } else if (hoveredDay && !isMonthPopoverPinned && hoveredActionTask === null) {
                   scheduleHoverClose();
                 }
               }}
               onMouseLeave={() => {
-                if (hoveredDay?.dateStr === cellDateStr && !isMonthPopoverPinned && activeLockedTaskId === null) scheduleHoverClose();
+                if (hoveredDay?.dateStr === cellDateStr && !isMonthPopoverPinned && activeLockedTaskId === null && duplicatePopoverTask === null) scheduleHoverClose();
               }}
             >
               {/* Day Header Row */}
@@ -488,7 +541,7 @@ export default function MonthCalendar({
                   }}
                 >
                   {dayTasks.slice(0, 3).map((task) => {
-                    const color = getCategoryColor(task.categoryType, task.colorOverride);
+                    const color = getCategoryColor(task);
                     const start = new Date(task.startTime);
                     const timeStr = `${start.getHours().toString().padStart(2, '0')}:${start.getMinutes().toString().padStart(2, '0')}`;
                     const isTaskLocked = Boolean(task.isLocked && !isPrivacyUnlocked && !(unlockedScheduleIds && unlockedScheduleIds.has(task.id)));
@@ -546,10 +599,9 @@ export default function MonthCalendar({
                           borderRadius: 5,
                           fontSize: '0.78rem',
                           fontWeight: 650,
-                          backgroundColor: `${color}24`,
-                          border: `1px solid ${color}55`,
+                          backgroundColor: `color-mix(in srgb, ${color} 18%, var(--surface))`,
+                          border: `1px solid color-mix(in srgb, ${color} 42%, transparent)`,
                           borderLeft: `3.5px solid ${color}`,
-                          color: '#0F172A',
                           cursor: 'pointer',
                           whiteSpace: 'nowrap',
                           overflow: 'hidden',
@@ -560,10 +612,10 @@ export default function MonthCalendar({
                           textRendering: 'geometricPrecision',
                         }}
                       >
-                        <span style={{ fontSize: '0.72rem', color: '#1E293B', fontWeight: 750, flexShrink: 0 }}>
+                        <span className="month-task-chip-time" style={{ fontSize: '0.72rem', fontWeight: 750, flexShrink: 0 }}>
                           {timeStr}
                         </span>
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0, fontWeight: 650, color: '#0F172A' }}>
+                        <span className="month-task-chip-title" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0, fontWeight: 650 }}>
                           {task.title}
                         </span>
                       </div>
@@ -611,25 +663,6 @@ export default function MonthCalendar({
           );
         })}
       </div>
-      {hoverShieldBounds && typeof document !== 'undefined' && createPortal(
-        <div
-          ref={hoverShieldRef}
-          aria-hidden="true"
-          style={{
-            position: 'fixed',
-            top: hoverShieldBounds.top,
-            left: hoverShieldBounds.left,
-            width: hoverShieldBounds.width,
-            height: hoverShieldBounds.height,
-            zIndex: 99998,
-            background: 'transparent',
-            backdropFilter: 'none',
-            WebkitBackdropFilter: 'none',
-            pointerEvents: 'auto',
-          }}
-        />,
-        document.body,
-      )}
       {hoveredDay && typeof document !== 'undefined' && createPortal(
         <div
           ref={popoverRef}
@@ -665,7 +698,7 @@ export default function MonthCalendar({
             </div>
             <div className="month-day-popover-list">
               {hoveredDayTasks.map((task) => {
-              const color = getCategoryColor(task.categoryType, task.colorOverride);
+              const color = getCategoryColor(task);
               const start = new Date(task.startTime);
               const end = new Date(task.endTime);
               const time = `${start.getHours().toString().padStart(2, '0')}:${start.getMinutes().toString().padStart(2, '0')} – ${end.getHours().toString().padStart(2, '0')}:${end.getMinutes().toString().padStart(2, '0')}`;
@@ -673,11 +706,10 @@ export default function MonthCalendar({
               return (
                 <div key={task.id} className="month-popover-task-wrap" onMouseEnter={() => clearActionCloseTimer()} onMouseLeave={() => {
                   actionCloseTimer.current = window.setTimeout(() => {
-                    if (activeLockedTaskId !== null) return;
+                    if (activeLockedTaskId !== null || duplicatePopoverTask !== null) return;
                     setHoveredActionTask(null);
                     setIsMonthPopoverPinned(false);
-                    scheduleHoverClose();
-                  }, 700);
+                  }, 260);
                 }}>
                 <button
                   type="button"
@@ -731,28 +763,44 @@ export default function MonthCalendar({
         const width = 272;
         const height = 116;
         const rect = hoveredActionTask.rect;
-        const pointsLeft = rect.right + width + 16 <= window.innerWidth;
-        const left = pointsLeft ? rect.right + 16 : Math.max(8, rect.left - width - 16);
+        const popRect = popoverRef.current?.getBoundingClientRect();
+        const anchorRight = popRect ? popRect.right : rect.right;
+        const anchorLeft = popRect ? popRect.left : rect.left;
+        const pointsLeft = anchorRight + width + 14 <= window.innerWidth;
+        const left = pointsLeft ? anchorRight + 8 : Math.max(8, anchorLeft - width - 8);
         const top = Math.max(8, Math.min(rect.top - 8, window.innerHeight - height - 8));
         const arrowY = Math.max(16, Math.min(height - 16, rect.top + rect.height / 2 - top));
         const start = new Date(task.startTime);
         const end = new Date(task.endTime);
-        const categoryColor = getCategoryColor(task.categoryType, task.colorOverride);
+        const categoryColor = getCategoryColor(task);
         const timeRange = `${start.getHours().toString().padStart(2, '0')}:${start.getMinutes().toString().padStart(2, '0')} – ${end.getHours().toString().padStart(2, '0')}:${end.getMinutes().toString().padStart(2, '0')}`;
         const subtext = task.status === 'COMPLETED' ? 'Đã hoàn thành' : task.status === 'IN_PROGRESS' ? 'Đang làm' : 'Cần làm';
-        return <div ref={taskHoverCardRef} className={`event-block is-hovered month-task-hover-card ${pointsLeft ? 'points-left' : 'points-right'}`} style={{ position: 'fixed', top, left, right: 'auto', width, minWidth: 236, maxWidth: width, height: 'auto', zIndex: 100001, borderLeft: `3px solid ${isTaskLocked ? '#64748B' : categoryColor}`, boxSizing: 'border-box', '--month-arrow-y': `${arrowY}px` } as CSSProperties} onMouseEnter={() => {
+        const accentColor = isTaskLocked ? '#64748B' : categoryColor;
+        return <div ref={taskHoverCardRef} data-custom-color="true" className={`event-block is-hovered month-task-hover-card ${pointsLeft ? 'points-left' : 'points-right'}`} style={{ position: 'fixed', top, left, right: 'auto', width, minWidth: 236, maxWidth: width, height: 'auto', zIndex: 100001, backgroundColor: `color-mix(in srgb, ${accentColor} 20%, var(--surface))`, border: `1px solid color-mix(in srgb, ${accentColor} 54%, var(--border))`, borderLeft: `4px solid ${accentColor}`, boxSizing: 'border-box', '--month-arrow-y': `${arrowY}px`, '--card-accent': accentColor } as CSSProperties} onMouseEnter={() => {
           clearActionCloseTimer();
           clearHoverClose();
           setIsPopoverClosing(false);
           setIsMonthPopoverPinned(true);
         }} onMouseLeave={() => {
           actionCloseTimer.current = window.setTimeout(() => {
-            if (activeLockedTaskId !== null) return;
+            if (activeLockedTaskId !== null || duplicatePopoverTask !== null) return;
             setHoveredActionTask(null);
             setIsMonthPopoverPinned(false);
             scheduleHoverClose();
-          }, 700);
+          }, 260);
         }} onClick={(event) => event.stopPropagation()}>
+          {/* Invisible hover bridge spanning the gap between the day popover and this action card */}
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              top: -16,
+              bottom: -16,
+              width: 24,
+              [pointsLeft ? 'left' : 'right']: -22,
+              background: 'transparent',
+            }}
+          />
           <div className="event-title" style={{ fontWeight: 700 }}>{isTaskLocked ? 'Lịch trình đã khóa' : task.title}</div>
           <div className="event-time">{timeRange}</div>
           {!isTaskLocked && task.note?.trim() && <div className="event-note">💬 {task.note.trim()}</div>}
@@ -763,14 +811,38 @@ export default function MonthCalendar({
               <EyeLockIcon locked size={12} /><span>Mở khóa</span>
             </button>
           ) : <>
-            <button type="button" className="event-btn-action event-btn-delete" title="Xóa công việc khỏi lịch" onClick={() => onDeleteTask?.(task.id)}><Trash2 size={11} /></button>
-            <button type="button" className="event-btn-action event-btn-duplicate" title="Nhân bản công việc sang các ngày tiếp theo" onClick={() => onDuplicateTask?.(task)}><Copy size={11} /></button>
-            <button type="button" className={`event-btn-action event-btn-complete ${task.status === 'COMPLETED' ? 'is-done' : ''}`} title="Đánh dấu hoàn tất công việc" onClick={() => onToggleTaskStatus?.(task.id, task.status === 'COMPLETED' ? 'TODO' : 'COMPLETED')}><Check size={11} /><span>{task.status === 'COMPLETED' ? 'Đã xong' : 'Hoàn tất'}</span></button>
-            {task.isLocked && <button type="button" className="event-btn-action event-btn-unlock" title="Khóa lại để ẩn lịch trình này" onClick={() => { if (onLockSingle) onLockSingle(task.id); else onToggleTaskLock?.(task.id, false); }}><EyeLockIcon locked={false} size={11} /><span>Khóa lại</span></button>}
+            {!task.isShared && <button type="button" className="event-btn-action event-btn-delete" title="Xóa công việc khỏi lịch" onClick={() => onDeleteTask?.(task.id)}><Trash2 size={11} /></button>}
+            {!task.isShared && <button type="button" className="event-btn-action event-btn-duplicate" title="Nhân bản lịch trình" onClick={(event) => {
+              event.stopPropagation();
+              const cardRect = taskHoverCardRef.current?.getBoundingClientRect() || event.currentTarget.getBoundingClientRect();
+              setIsClosingDuplicatePopover(false);
+              setIsMonthPopoverPinned(true);
+              setDuplicatePopoverTask({ task, rect: cardRect });
+            }}><Copy size={11} /></button>}
+            {(!task.isShared || task.sharePermission === 'EDITOR') && <button type="button" className={`event-btn-action event-btn-complete ${task.status === 'COMPLETED' ? 'is-done' : ''}`} title="Đánh dấu hoàn tất công việc" onClick={() => onToggleTaskStatus?.(task.id, task.status === 'COMPLETED' ? 'TODO' : 'COMPLETED')}><Check size={11} /><span>{task.status === 'COMPLETED' ? 'Đã xong' : 'Hoàn tất'}</span></button>}
+            {!task.isShared && task.isLocked && <button type="button" className="event-btn-action event-btn-unlock" title="Khóa lại để ẩn lịch trình này" onClick={() => { if (onLockSingle) onLockSingle(task.id); else onToggleTaskLock?.(task.id, false); }}><EyeLockIcon locked={false} size={11} /><span>Khóa lại</span></button>}
           </>}
           </div>
         </div>;
       })(), document.body)}
+      {duplicatePopoverTask && createPortal(
+        <DuplicateSchedulePopover
+          task={duplicatePopoverTask.task}
+          timeBlocks={timeBlocks}
+          categories={categories}
+          activeWorkspaceId={activeWorkspaceId}
+          anchorRect={duplicatePopoverTask.rect}
+          isClosing={isClosingDuplicatePopover}
+          onClose={() => {
+            closeDuplicatePopover();
+            setIsMonthPopoverPinned(false);
+          }}
+          onReload={onReload}
+          onShowToast={onShowToast}
+          onJumpToDate={onJumpToDate}
+        />,
+        document.body
+      )}
       <PrivacyCalloutPopover
         isOpen={activeLockedTaskId !== null}
         title="Vui lòng nhập mật khẩu để mở khóa lịch trình này!"

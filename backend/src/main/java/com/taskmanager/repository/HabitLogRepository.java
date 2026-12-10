@@ -15,4 +15,5 @@ public interface HabitLogRepository extends JpaRepository<NhatKyThoiQuen, Long> 
     Optional<NhatKyThoiQuen> findByTaskIdAndCheckInDate(Long taskId, LocalDate checkInDate);
     List<NhatKyThoiQuen> findByUserIdAndTaskIdOrderByCheckInDateDesc(Long userId, Long taskId);
     Optional<NhatKyThoiQuen> findByUserIdAndTaskIdAndCheckInDate(Long userId, Long taskId, LocalDate checkInDate);
+    void deleteByTaskId(Long taskId);
 }

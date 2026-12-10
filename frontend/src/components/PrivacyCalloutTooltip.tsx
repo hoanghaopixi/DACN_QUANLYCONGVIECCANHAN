@@ -33,7 +33,6 @@ export default function PrivacyCalloutTooltip({
     zIndex: 99999,
     cursor: 'pointer',
     filter: 'drop-shadow(0 12px 28px rgba(0, 0, 0, 0.45))',
-    animation: 'privacyModalScaleUp 0.18s cubic-bezier(0.16, 1.25, 0.3, 1)',
     pointerEvents: 'none',
   };
 
@@ -109,6 +108,14 @@ export default function PrivacyCalloutTooltip({
       }}
       title={title}
     >
+      <div
+        style={{
+          position: 'relative',
+          width: '100%',
+          height: '100%',
+          animation: 'privacyModalScaleUp 0.18s cubic-bezier(0.16, 1.25, 0.3, 1) both',
+        }}
+      >
       <PrivacyCalloutFrame
         width={width}
         height={height}
@@ -162,6 +169,7 @@ export default function PrivacyCalloutTooltip({
         >
           (Nhấp để nhập mật khẩu)
         </span>
+      </div>
       </div>
     </div>
   );

@@ -1,3 +1,7 @@
+/* ====================================================== */
+/*  TASK MODAL — Compact Nordic Slate & Sage-Teal UI      */
+/* ====================================================== */
+
 .task-modal-overlay {
   position: fixed;
   inset: 0;
@@ -5,73 +9,152 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
-  background: rgba(12, 20, 30, .58);
-  backdrop-filter: blur(8px) saturate(115%);
-  -webkit-backdrop-filter: blur(8px) saturate(115%);
-  animation: modalBackdropFadeIn .2s ease-out forwards;
+  padding: 18px;
+  background: rgba(12, 20, 30, 0.58);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  animation: modalBackdropFadeIn 0.2s ease-out both;
 }
 
 .task-modal-overlay.is-closing {
   pointer-events: none;
-  animation: modalBackdropFadeOut .18s ease-in forwards;
+  animation: modalBackdropFadeOut 0.18s ease-in forwards;
 }
 
 .task-modal-shell {
   display: flex;
   flex-direction: column;
-  width: min(760px, 100%);
-  max-height: min(88vh, 860px);
-  max-height: min(88dvh, 860px);
+  width: min(560px, 100%);
+  max-height: min(92vh, 800px);
+  max-height: min(92dvh, 800px);
   overflow: hidden;
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 18px;
-  box-shadow: 0 28px 80px rgba(3, 10, 18, .32);
-  animation: modalSlideUp .22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  box-shadow: 0 24px 64px rgba(3, 10, 18, 0.34);
+  animation: modalSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .task-modal-shell.is-closing {
   pointer-events: none;
-  animation: modalSlideDown .18s cubic-bezier(0.4, 0, 1, 1) forwards;
+  animation: modalSlideDown 0.18s cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 
+/* Header */
 .task-modal-header {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
-  min-height: 64px;
-  padding: 12px 22px;
+  padding: 10px 18px;
   background: var(--surface);
   border-bottom: 1px solid var(--border-light);
 }
 
+.task-modal-header-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.task-modal-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tm-header-share-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+  background: var(--primary-bg);
+  color: var(--primary-dark);
+  font-size: 0.76rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.tm-header-share-btn:hover {
+  border-color: var(--primary);
+}
+
+.tm-share-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+
+.tm-shared-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  font-size: 0.78rem;
+  background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+  color: var(--primary-dark);
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
+}
+
+.tm-shared-banner.is-viewer {
+  background: color-mix(in srgb, #64748B 12%, var(--surface));
+  color: var(--text-2);
+  border-color: var(--border);
+}
+
+.tm-readonly-wrapper input,
+.tm-readonly-wrapper textarea,
+.tm-readonly-wrapper select,
+.tm-readonly-wrapper button:not(.tm-mini-action) {
+  pointer-events: none;
+  opacity: 0.78;
+}
+
 .task-modal-header h2 {
-  font-size: 1.12rem !important;
-  font-weight: 700 !important;
-  letter-spacing: -.02em;
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
 }
 
-.task-modal-header button {
-  width: 34px;
-  height: 34px;
-  color: var(--text-muted) !important;
-  border: 1px solid transparent !important;
-  border-radius: 9px !important;
+.task-modal-close-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
-.task-modal-header button:hover {
-  color: var(--text) !important;
-  background: var(--bg) !important;
-  border-color: var(--border-light) !important;
+.task-modal-close-btn:hover {
+  background: var(--bg);
+  color: var(--text);
 }
 
+/* Body & Form */
 .task-modal-body {
   flex: 1 1 auto;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
@@ -79,71 +162,177 @@
 .task-modal-form {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 20px 24px 0;
+  gap: 8px;
+  padding: 11px 18px 0;
 }
 
-.task-modal-form > div > label {
-  display: block;
-  margin-bottom: 7px !important;
-  color: var(--text-muted) !important;
-  font-size: .7rem !important;
-  font-weight: 700 !important;
-  letter-spacing: .055em !important;
+.tm-field-group {
+  min-width: 0;
+}
+
+.tm-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 22px;
+  margin-bottom: 3px;
+}
+
+.tm-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text-3);
+}
+
+.tm-auto-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 0.66rem;
+  font-weight: 650;
+  background: var(--primary-bg);
+  color: var(--primary-dark);
+  border: 0;
+  cursor: default;
+}
+
+.tm-auto-pill.is-clickable {
+  cursor: pointer;
+  background: var(--bg);
+  color: var(--text-3);
+  border: 1px solid var(--border);
+}
+
+.tm-auto-pill.is-clickable:hover {
+  border-color: var(--primary);
+  color: var(--primary);
 }
 
 .task-modal-form input:not([type='checkbox']),
 .task-modal-form select,
-.task-modal-form textarea {
-  min-height: 40px;
-  padding: 9px 11px !important;
+.task-modal-form textarea,
+.task-modal-form .hover-select-trigger {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
   color: var(--text) !important;
-  background: color-mix(in srgb, var(--surface) 88%, var(--bg)) !important;
+  background: transparent !important;
   border: 1px solid var(--border) !important;
-  border-radius: 9px !important;
-  font-size: .86rem !important;
-  font-weight: 500 !important;
-  box-shadow: inset 0 1px 1px rgba(20, 35, 48, .025);
-  transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
+  border-radius: 10px !important;
+  font-size: 0.82rem;
+  font-weight: 500;
+  box-sizing: border-box;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+
+.task-modal-form .hover-select {
+  display: block !important;
+  width: 100% !important;
+  min-width: 0 !important;
+}
+
+.task-modal-form .hover-select-trigger {
+  height: 34px;
+  padding: 0 10px;
+  cursor: pointer;
+}
+
+.task-modal-form .hover-select-trigger:hover {
+  border-color: var(--primary-light) !important;
+}
+
+.task-modal-form .hover-select-value {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  color: var(--text) !important;
+}
+
+.task-modal-form .hover-select-chevron {
+  color: var(--text-muted) !important;
+  flex-shrink: 0;
 }
 
 .task-modal-form input:not([type='checkbox']):focus,
 .task-modal-form select:focus,
-.task-modal-form textarea:focus {
-  outline: none !important;
-  border-color: var(--primary-light) !important;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent) !important;
+.task-modal-form textarea:focus,
+.task-modal-form .hover-select-trigger:focus {
+  outline: none;
+  background: var(--surface) !important;
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 15%, transparent);
 }
 
-.task-modal-form input[type='checkbox'] {
-  width: 16px !important;
-  height: 16px !important;
-  margin: 0;
-  flex: 0 0 auto;
+.tm-title-input {
+  min-height: 36px !important;
+  font-size: 0.86rem !important;
+  font-weight: 600 !important;
 }
 
+/* Category Pills (Android horizontal compact chips) */
 .task-modal-categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tm-cat-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+}
+
+.tm-cat-btn:hover {
+  border-color: var(--primary-light);
+  color: var(--text);
+}
+
+.tm-cat-btn.is-active {
+  font-weight: 700;
+}
+
+.tm-cat-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* Grids matching Android proportions */
+.task-modal-date-row {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: 5fr 3fr 3fr;
   gap: 8px;
 }
 
-.task-modal-categories button {
-  min-width: 0;
-  min-height: 38px;
-  padding: 7px 9px !important;
-  border-radius: 9px !important;
-}
-
-.task-modal-date-row {
+.task-modal-classify-row {
   display: grid;
-  grid-template-columns: 1.1fr 1fr 1fr;
-  gap: 12px !important;
-}
-
-.task-modal-date-row > div,
-.task-modal-select-row > div {
-  min-width: 0;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
 }
 
 .task-modal-date-row .time24-input-container {
@@ -152,63 +341,292 @@
 
 .task-modal-date-row .task-modal-date-input,
 .task-modal-date-row .time24-input-container input {
-  min-height: 40px;
+  min-height: 34px;
 }
 
-.task-modal-select-row,
-.task-modal-feature-row {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px !important;
+.tm-error-msg {
+  margin: 4px 0 0;
+  color: var(--danger-text);
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.25;
 }
 
-.task-modal-option-card {
+/* Android SmoothSwitchTile rows */
+.tm-switch-list {
   display: flex;
-  min-height: 62px;
   flex-direction: column;
-  justify-content: center;
-  padding: 11px 13px !important;
-  background: color-mix(in srgb, var(--surface) 55%, var(--bg)) !important;
-  border: 1px solid var(--border) !important;
-  border-radius: 11px !important;
-  transition: background .15s ease, border-color .15s ease;
+  gap: 2px;
 }
 
-.task-modal-option-card.is-selected {
-  background: color-mix(in srgb, var(--primary) 9%, var(--surface)) !important;
-  border-color: color-mix(in srgb, var(--primary) 42%, var(--border)) !important;
+.tm-switch-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
-.task-modal-option-card.is-locked {
-  background: color-mix(in srgb, #dc6262 7%, var(--surface)) !important;
-  border-color: color-mix(in srgb, #dc6262 35%, var(--border)) !important;
+.tm-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 4px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
 }
 
-.task-modal-option-card label {
-  font-size: .82rem !important;
+.tm-switch-row:hover {
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
 }
 
-.task-modal-checklist {
-  padding: 13px 14px !important;
-  background: color-mix(in srgb, var(--surface) 65%, var(--bg)) !important;
-  border: 1px solid var(--border) !important;
-  border-radius: 12px !important;
-}
-
-.task-modal-checklist button[style*='linear-gradient'] {
-  background: var(--primary) !important;
-  box-shadow: none !important;
-}
-
-.task-modal-checklist input:not([type='checkbox']) {
+.tm-switch-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
 }
 
-.task-modal-note textarea {
-  min-height: 68px !important;
-  resize: vertical !important;
+.tm-switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
 }
 
+.tm-switch-title {
+  font-size: 0.81rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tm-switch-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.tm-switch-sub.is-streak {
+  color: var(--warning-text);
+  font-weight: 600;
+}
+
+.tm-switch-sub.is-warn {
+  color: var(--warning-text);
+  font-weight: 600;
+}
+
+.tm-toggle-pill {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  padding: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.tm-toggle-pill.is-on {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.tm-toggle-pill.is-warn-tone.is-on {
+  background: #D97706;
+  border-color: #D97706;
+}
+
+.tm-toggle-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease;
+}
+
+.tm-toggle-pill.is-on .tm-toggle-thumb {
+  transform: translateX(16px);
+  background: var(--on-primary);
+}
+
+.tm-toggle-pill.is-warn-tone.is-on .tm-toggle-thumb {
+  background: #FFFFFF;
+}
+
+.tm-section-divider {
+  height: 1px;
+  background: var(--border-light);
+  margin: 0;
+}
+
+.tm-freq-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 0 4px 4px;
+}
+
+.tm-freq-btn {
+  padding: 6px 6px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 0.74rem;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.tm-freq-btn.is-active {
+  border-color: var(--primary);
+  background: var(--primary-bg);
+  color: var(--primary-dark);
+  font-weight: 700;
+}
+
+/* Location + Eisenhower 2-column row */
+.tm-details-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.tm-mini-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--primary);
+  font-size: 0.68rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.tm-mini-action:hover {
+  border-color: var(--primary);
+  background: var(--primary-bg);
+}
+
+.tm-mini-action.is-nearby {
+  border-color: color-mix(in srgb, #10B981 35%, var(--border));
+  background: color-mix(in srgb, #10B981 11%, transparent);
+  color: var(--success-text);
+}
+
+.tm-note-textarea {
+  min-height: 44px !important;
+  height: 44px;
+  resize: vertical !important;
+  line-height: 1.4;
+}
+
+/* Checklist Section (clean borderless Android style) */
+.task-modal-checklist {
+  padding: 0 0 4px;
+  background: transparent;
+  border: none;
+}
+
+.tm-checklist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.tm-subtask-heading {
+  font-size: 0.81rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.tm-ai-breakdown-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.tm-ai-breakdown-btn:hover:not(:disabled) {
+  background: var(--primary-bg);
+}
+
+.tm-ai-breakdown-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.tm-subtask-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 120px;
+  overflow-y: auto;
+  margin-bottom: 8px;
+}
+
+.tm-subtask-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  border: 1px solid var(--border-light);
+  font-size: 0.81rem;
+}
+
+.tm-add-subtask-row {
+  display: flex;
+  gap: 8px;
+}
+
+.tm-add-subtask-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+  background: var(--primary-bg);
+  color: var(--primary);
+  font-size: 0.77rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tm-add-subtask-btn:hover {
+  border-color: var(--primary);
+}
+
+/* Sticky Actions Footer */
 .task-modal-actions {
   position: sticky;
   bottom: 0;
@@ -216,76 +634,109 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin: 0 -24px;
-  padding: 14px 24px 18px;
-  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  gap: 8px;
+  margin: 2px -18px 0;
+  padding: 9px 18px 11px;
+  background: color-mix(in srgb, var(--surface) 95%, transparent);
   border-top: 1px solid var(--border-light);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
-.task-modal-actions button {
-  min-height: 40px;
-  padding: 8px 15px !important;
-  border-radius: 9px !important;
-  font-size: .84rem !important;
-  font-weight: 600 !important;
-  box-shadow: none !important;
+.tm-btn-delete {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, #EF4444 32%, var(--border));
+  background: color-mix(in srgb, #EF4444 9%, var(--surface));
+  color: #DC2626;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
 }
 
-.task-modal-actions button[type='submit'] {
-  padding-inline: 19px !important;
-  background: var(--primary) !important;
-  color: var(--on-primary) !important;
+[data-theme='dark'] .tm-btn-delete {
+  color: #FCA5A5;
 }
 
-.task-modal-actions button[type='submit']:hover {
-  background: var(--primary-dark) !important;
+.tm-btn-cancel {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
 }
 
-@media (max-width: 620px) {
+.tm-btn-cancel:hover {
+  background: var(--bg);
+}
+
+.tm-btn-submit {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 0;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 0.81rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.tm-btn-submit:hover:not(:disabled) {
+  background: var(--primary-dark);
+}
+
+.tm-btn-submit:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Confirmation / Warning views */
+.tm-dialog-state {
+  padding: 26px 24px;
+  text-align: center;
+}
+
+/* Responsive */
+@media (max-width: 640px) {
   .task-modal-overlay {
     align-items: flex-end;
-    padding: 10px;
+    padding: 8px;
   }
 
   .task-modal-shell {
     width: 100%;
-    max-height: 94vh;
     max-height: 94dvh;
-    border-radius: 16px;
-  }
-
-  .task-modal-header {
-    min-height: 56px;
-    padding: 10px 16px;
+    border-radius: 14px;
   }
 
   .task-modal-form {
-    gap: 14px;
-    padding: 16px 16px 0;
+    padding: 12px 14px 0;
+    gap: 10px;
   }
 
   .task-modal-categories {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .task-modal-date-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .task-modal-date-row > div:first-child {
-    grid-column: 1 / -1;
-  }
-
-  .task-modal-select-row,
-  .task-modal-feature-row {
+  .task-modal-date-row,
+  .task-modal-classify-row,
+  .task-modal-feature-row,
+  .tm-details-row {
     grid-template-columns: 1fr;
   }
 
   .task-modal-actions {
-    margin-inline: -16px;
-    padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+    margin: 4px -14px 0;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
   }
 }

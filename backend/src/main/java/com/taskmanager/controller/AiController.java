@@ -1,11 +1,16 @@
 package com.taskmanager.controller;
 
+import com.taskmanager.client.gemini.GeminiApiClient;
+import com.taskmanager.dto.AiNoteSummaryDto;
 import com.taskmanager.dto.AutoScheduleDto;
 import com.taskmanager.dto.SubtaskDto;
+import com.taskmanager.dto.TeamAiDto;
 import com.taskmanager.dto.request.AiParseTaskRequest;
 import com.taskmanager.dto.response.AiParseTaskResponse;
+import com.taskmanager.service.AiMemoryService;
 import com.taskmanager.service.AiService;
 import com.taskmanager.service.ScheduleImportService;
+import com.taskmanager.service.TeamAiService;
 import com.taskmanager.util.UserResolver;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
@@ -21,13 +26,39 @@ import java.util.List;
 public class AiController {
 
     private final AiService aiService;
+    private final AiMemoryService aiMemoryService;
     private final UserResolver userResolver;
     private final ScheduleImportService scheduleImportService;
+    private final GeminiApiClient geminiApiClient;
+    private final TeamAiService teamAiService;
 
-    public AiController(AiService aiService, UserResolver userResolver, ScheduleImportService scheduleImportService) {
+    public AiController(AiService aiService,
+                        AiMemoryService aiMemoryService,
+                        UserResolver userResolver,
+                        ScheduleImportService scheduleImportService,
+                        GeminiApiClient geminiApiClient,
+                        TeamAiService teamAiService) {
         this.aiService = aiService;
+        this.aiMemoryService = aiMemoryService;
         this.userResolver = userResolver;
         this.scheduleImportService = scheduleImportService;
+        this.geminiApiClient = geminiApiClient;
+        this.teamAiService = teamAiService;
+    }
+
+    /** Trạng thái xoay vòng model Gemini (sức khỏe, cooldown, độ trễ, thứ tự ưu tiên theo tác vụ). */
+    @GetMapping("/models/status")
+    public ResponseEntity<java.util.Map<String, Object>> getModelRotationStatus(HttpServletRequest servletRequest) {
+        userResolver.resolveUserId(servletRequest);
+        return ResponseEntity.ok(geminiApiClient.getRotationStatus());
+    }
+
+    @GetMapping("/history")
+    public ResponseEntity<List<AiMemoryService.AiHistoryItem>> getAiHistory(
+            @RequestParam(defaultValue = "20") int limit,
+            HttpServletRequest servletRequest) {
+        Long userId = userResolver.resolveUserId(servletRequest);
+        return ResponseEntity.ok(aiMemoryService.getRecentHistory(userId, limit));
     }
 
     @PostMapping("/parse-task")
@@ -37,7 +68,7 @@ public class AiController {
 
         Long userId = userResolver.resolveUserId(servletRequest);
         request.setUserId(userId);
-        log.info("Nhận yêu cầu bóc tách câu lệnh AI từ user {}", userId);
+        log.info("Nhan yeu cau boc tach cau lenh AI tu user {}", userId);
         AiParseTaskResponse response = aiService.parseTaskFromNaturalLanguage(request);
         return ResponseEntity.ok(response);
     }
@@ -47,7 +78,7 @@ public class AiController {
             @PathVariable Long taskId,
             HttpServletRequest servletRequest) {
         Long userId = userResolver.resolveUserId(servletRequest);
-        log.info("Nhận yêu cầu phân rã công việc #{} bằng AI từ user {}", taskId, userId);
+        log.info("Nhan yeu cau phan ra cong viec #{} bang AI tu user {}", taskId, userId);
         return ResponseEntity.ok(aiService.breakdownTask(userId, taskId));
     }
 
@@ -56,7 +87,7 @@ public class AiController {
             @RequestBody com.taskmanager.dto.request.AiBreakdownRequest request,
             HttpServletRequest servletRequest) {
         Long userId = userResolver.resolveUserId(servletRequest);
-        log.info("Nhận yêu cầu phân rã công việc trực tiếp bằng Gemini AI từ user {}", userId);
+        log.info("Nhan yeu cau phan ra cong viec truc tiep bang Gemini AI tu user {}", userId);
         return ResponseEntity.ok(aiService.breakdownTaskByPrompt(userId, request));
     }
 
@@ -68,8 +99,20 @@ public class AiController {
         if (request == null) {
             request = new AutoScheduleDto();
         }
-        log.info("Nhận yêu cầu tự động xếp lịch AI từ user {}", userId);
+        log.info("Nhan yeu cau tu dong xep lich AI tu user {}", userId);
         return ResponseEntity.ok(aiService.autoSchedule(userId, request));
+    }
+
+    @PostMapping("/summarize-notes")
+    public ResponseEntity<AiNoteSummaryDto.Response> summarizeNotes(
+            @RequestBody(required = false) AiNoteSummaryDto.Request request,
+            HttpServletRequest servletRequest) {
+        Long userId = userResolver.resolveUserId(servletRequest);
+        if (request == null) {
+            request = new AiNoteSummaryDto.Request(null, null, null);
+        }
+        log.info("Nhan yeu cau tong hop ghi chu AI tu user {}", userId);
+        return ResponseEntity.ok(aiService.summarizeNotes(userId, request));
     }
 
     @PostMapping(value = "/import-schedule/preview", consumes = "multipart/form-data")
@@ -79,6 +122,26 @@ public class AiController {
             HttpServletRequest servletRequest) {
         Long userId = userResolver.resolveUserId(servletRequest);
         return ResponseEntity.ok(scheduleImportService.preview(userId, files, prompt));
+    }
+
+    /** Trợ lý AI chuyên biệt cho Không gian Đội nhóm (độc lập hoàn toàn với cá nhân). */
+    @PostMapping("/team/{workspaceId}/assist")
+    public ResponseEntity<TeamAiDto.AssistResponse> teamAssist(
+            @PathVariable Long workspaceId,
+            @RequestBody(required = false) TeamAiDto.AssistRequest request,
+            HttpServletRequest servletRequest) {
+        Long userId = userResolver.resolveUserId(servletRequest);
+        log.info("Nhan yeu cau Team AI cho workspace #{} tu user {}", workspaceId, userId);
+        return ResponseEntity.ok(teamAiService.assist(userId, workspaceId, request));
+    }
+
+    /** Phân tích nhanh tiến độ, tải thành viên & rủi ro bottleneck của Đội nhóm. */
+    @GetMapping("/team/{workspaceId}/insights")
+    public ResponseEntity<TeamAiDto.AssistResponse> teamInsights(
+            @PathVariable Long workspaceId,
+            HttpServletRequest servletRequest) {
+        Long userId = userResolver.resolveUserId(servletRequest);
+        return ResponseEntity.ok(teamAiService.quickInsights(userId, workspaceId));
     }
 
     @PostMapping("/import-schedule/apply")

@@ -87,6 +87,10 @@ CREATE TABLE caidatnguoidung (
     "ThongBaoThietBi" BOOLEAN DEFAULT TRUE,
     "EmailTomTatBuoiSang" BOOLEAN DEFAULT FALSE,
     "NgonNgu" VARCHAR(50) DEFAULT 'Tiếng Việt',
+    "ChoPhepViTri" BOOLEAN DEFAULT FALSE,
+    "ViDoHienTai" DOUBLE PRECISION,
+    "KinhDoHienTai" DOUBLE PRECISION,
+    "TenKhuVuc" VARCHAR(255),
     "NgayTao" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     "NgayCapNhat" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
@@ -96,7 +100,6 @@ CREATE TABLE khonggianlamviec (
     "id" BIGSERIAL PRIMARY KEY,
     "NguoiDungId" BIGINT NOT NULL REFERENCES nguoidung("id") ON DELETE CASCADE,
     "TenKhongGian" VARCHAR(100) NOT NULL,
-    "TenBieuTuong" VARCHAR(50) DEFAULT 'Briefcase',
     "MacDinh" BOOLEAN DEFAULT FALSE,
     "NgayTao" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     "NgayCapNhat" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
@@ -145,6 +148,11 @@ CREATE TABLE congviec (
     "QuyTacLapLai" VARCHAR(100),                         -- VD: DAILY, WEEKLY_MON_WED_FRI, MONTHLY
     "CongViecChaId" BIGINT REFERENCES congviec("id") ON DELETE CASCADE, -- Quan hệ cha-con
     "KhoaRiengTu" BOOLEAN DEFAULT FALSE,                  -- Khóa riêng tư bảo vệ bằng mật khẩu
+    "DiaDiem" VARCHAR(255),                               -- Tên hoặc địa chỉ địa điểm cụ thể
+    "ViDo" DOUBLE PRECISION,                              -- Vĩ độ (latitude) của địa điểm
+    "KinhDo" DOUBLE PRECISION,                            -- Kinh độ (longitude) của địa điểm
+    "LinkBanDo" VARCHAR(500),                             -- Đường dẫn Google Maps của địa điểm
+    "GoiYDiaDiem" BOOLEAN DEFAULT FALSE,                  -- Cờ bật gợi ý địa điểm gần đây
     "HoanThanhLuc" TIMESTAMPTZ,
     "NgayTao" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     "NgayCapNhat" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
@@ -181,6 +189,11 @@ CREATE TABLE khoithoigian (
     "MaMau" VARCHAR(20),
     "GhiChu" TEXT,
     "KhoaRiengTu" BOOLEAN DEFAULT FALSE,           -- Khóa riêng tư bảo mật
+    "DiaDiem" VARCHAR(255),                        -- Tên hoặc địa chỉ địa điểm cụ thể
+    "ViDo" DOUBLE PRECISION,                       -- Vĩ độ (latitude) của địa điểm
+    "KinhDo" DOUBLE PRECISION,                     -- Kinh độ (longitude) của địa điểm
+    "LinkBanDo" VARCHAR(500),                      -- Đường dẫn Google Maps của địa điểm
+    "GoiYDiaDiem" BOOLEAN DEFAULT FALSE,           -- Cờ bật gợi ý địa điểm gần đây
     "NgayTao" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     "NgayCapNhat" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
@@ -220,6 +233,7 @@ CREATE TABLE thongbao (
     "TieuDe" VARCHAR(255) NOT NULL,
     "NoiDung" TEXT NOT NULL,
     "DaDoc" BOOLEAN DEFAULT FALSE,
+    "DaXoa" BOOLEAN DEFAULT FALSE,
     "NgayTao" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     "NgayCapNhat" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
@@ -291,6 +305,27 @@ CREATE TABLE khunggio (
     CONSTRAINT uq_khunggio_nguoidung_sothutu UNIQUE ("NguoiDungId", "SoThuTu")
 );
 
+-- 19. Bảng LICHSUDIADIEM (Lịch sử & tần suất địa điểm người dùng hay đến để gợi ý thông minh)
+CREATE TABLE lichsudiadiem (
+    "id" BIGSERIAL PRIMARY KEY,
+    "NguoiDungId" BIGINT NOT NULL REFERENCES nguoidung("id") ON DELETE CASCADE,
+    "LoaiHoatDong" VARCHAR(80) NOT NULL,            -- Nhóm hoạt động chuẩn hóa (VD: bida, quán cà phê, quán ăn...)
+    "TenDiaDiem" VARCHAR(255) NOT NULL,             -- Tên địa điểm
+    "DiaChi" VARCHAR(500),                          -- Địa chỉ cụ thể
+    "PlaceId" VARCHAR(150),                         -- Google Maps Place ID
+    "Cid" VARCHAR(80),                              -- Google Maps CID
+    "ViDo" DOUBLE PRECISION,                        -- Vĩ độ địa điểm
+    "KinhDo" DOUBLE PRECISION,                      -- Kinh độ địa điểm
+    "DanhGiaSao" DOUBLE PRECISION,                  -- Điểm đánh giá sao trên Google Maps
+    "SoLuotDanhGia" INT,                            -- Số lượt đánh giá
+    "LinkBanDo" VARCHAR(500),                       -- Link Google Maps trực tiếp
+    "SoLanChon" INT NOT NULL DEFAULT 1,             -- Tần suất người dùng đã chọn / thêm vào ghi chú
+    "LanCuoiChon" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    "NgayTao" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    "NgayCapNhat" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_lichsudiadiem_nguoidung_hoatdong ON lichsudiadiem("NguoiDungId", "LoaiHoatDong");
+
 -- ==============================================================================
 -- INDEXES TỐI ƯU HÓA HIỆU NĂNG TRUY VẤN
 -- ==============================================================================
@@ -330,10 +365,10 @@ INSERT INTO caidatnguoidung ("id", "NguoiDungId", "GioBatDauLamViec", "GioKetThu
 ON CONFLICT ("id") DO NOTHING;
 
 -- Khởi tạo không gian làm việc
-INSERT INTO khonggianlamviec ("id", "NguoiDungId", "TenKhongGian", "TenBieuTuong", "MacDinh") VALUES
-(1, 1, 'Không gian cá nhân', 'User', TRUE),
-(2, 1, 'Đồ án Tốt nghiệp SmartTask', 'Briefcase', FALSE),
-(3, 1, 'Học tập & Nghiên cứu', 'GraduationCap', FALSE)
+INSERT INTO khonggianlamviec ("id", "NguoiDungId", "TenKhongGian", "MacDinh") VALUES
+(1, 1, 'Không gian cá nhân', TRUE),
+(2, 1, 'Đồ án Tốt nghiệp SmartTask', FALSE),
+(3, 1, 'Học tập & Nghiên cứu', FALSE)
 ON CONFLICT ("id") DO NOTHING;
 
 -- Khởi tạo danh mục thuộc workspace 1 (Không gian cá nhân)
@@ -345,3 +380,84 @@ INSERT INTO danhmuc ("id", "NguoiDungId", "KhongGianId", "TenDanhMuc", "MaMau", 
 ON CONFLICT ("id") DO NOTHING;
 
 -- Thông báo được tự động tạo và lưu vào bảng thongbao bởi Thuật toán Quyết định Thông minh (NotificationDecisionService)
+
+
+-- ============================================================================
+-- BỔ SUNG KHÔNG GIAN LÀM VIỆC & LỊCH TRÌNH NHÓM (KIỂU JIRA)
+-- ============================================================================
+ALTER TABLE khonggianlamviec
+    ADD COLUMN IF NOT EXISTS "LoaiKhongGian" VARCHAR(20) NOT NULL DEFAULT 'PERSONAL',
+    ADD COLUMN IF NOT EXISTS "MaDuAn" VARCHAR(16),
+    ADD COLUMN IF NOT EXISTS "MoTa" TEXT,
+    ADD COLUMN IF NOT EXISTS "ChoPhepAi" BOOLEAN NOT NULL DEFAULT TRUE;
+
+CREATE TABLE IF NOT EXISTS thanhviennhom (
+    "id" BIGSERIAL PRIMARY KEY,
+    "KhongGianId" BIGINT NOT NULL REFERENCES khonggianlamviec("id") ON DELETE CASCADE,
+    "NguoiDungId" BIGINT NOT NULL REFERENCES nguoidung("id") ON DELETE CASCADE,
+    "VaiTro" VARCHAR(20) NOT NULL DEFAULT 'MEMBER',
+    "NgayThamGia" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_thanhviennhom_kg_nd UNIQUE ("KhongGianId", "NguoiDungId")
+);
+CREATE INDEX IF NOT EXISTS idx_thanhviennhom_nguoidung ON thanhviennhom("NguoiDungId");
+CREATE INDEX IF NOT EXISTS idx_thanhviennhom_khonggian ON thanhviennhom("KhongGianId");
+
+ALTER TABLE congviec
+    ADD COLUMN IF NOT EXISTS "NguoiDuocGiaoId" BIGINT REFERENCES nguoidung("id") ON DELETE SET NULL,
+    ADD COLUMN IF NOT EXISTS "MaCongViec" VARCHAR(24),
+    ADD COLUMN IF NOT EXISTS "LoaiCongViec" VARCHAR(20) DEFAULT 'TASK',
+    ADD COLUMN IF NOT EXISTS "TrangThaiNhom" VARCHAR(24),
+    ADD COLUMN IF NOT EXISTS "DiemUocLuong" INT;
+
+CREATE INDEX IF NOT EXISTS idx_congviec_khonggian_trangthainhom
+    ON congviec("KhongGianId", "TrangThaiNhom");
+CREATE INDEX IF NOT EXISTS idx_congviec_nguoiduocgiao
+    ON congviec("NguoiDuocGiaoId");
+
+ALTER TABLE khonggianlamviec
+    ADD COLUMN IF NOT EXISTS "MaMoi" VARCHAR(32) UNIQUE,
+    ADD COLUMN IF NOT EXISTS "VaiTroMoiMacDinh" VARCHAR(20) NOT NULL DEFAULT 'MEMBER';
+
+ALTER TABLE congviec
+    ADD COLUMN IF NOT EXISTS "MaChiaSe" VARCHAR(32) UNIQUE,
+    ADD COLUMN IF NOT EXISTS "QuyenChiaSeLink" VARCHAR(20) NOT NULL DEFAULT 'VIEWER';
+
+CREATE TABLE IF NOT EXISTS chiaselich (
+    "id" BIGSERIAL PRIMARY KEY,
+    "CongViecId" BIGINT NOT NULL REFERENCES congviec("id") ON DELETE CASCADE,
+    "NguoiMoiId" BIGINT NOT NULL REFERENCES nguoidung("id") ON DELETE CASCADE,
+    "NguoiDuocMoiId" BIGINT NOT NULL REFERENCES nguoidung("id") ON DELETE CASCADE,
+    "Quyen" VARCHAR(20) NOT NULL DEFAULT 'VIEWER',
+    "TrangThai" VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+    "LoiNhan" VARCHAR(255),
+    "NgayTao" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    "NgayCapNhat" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_chiaselich_congviec_nguoi UNIQUE ("CongViecId", "NguoiDuocMoiId")
+);
+CREATE INDEX IF NOT EXISTS idx_chiaselich_nguoiduocmoi ON chiaselich("NguoiDuocMoiId", "TrangThai");
+CREATE INDEX IF NOT EXISTS idx_chiaselich_congviec ON chiaselich("CongViecId");
+
+-- ============================================================================
+-- BỔ SUNG CHỨC NĂNG GHI CHÚ VĂN BẢN ĐỊNH DẠNG (RICH-TEXT NOTES)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS ghichu (
+    "id" BIGSERIAL PRIMARY KEY,
+    "NguoiDungId" BIGINT NOT NULL REFERENCES nguoidung("id") ON DELETE CASCADE,
+    "KhongGianId" BIGINT REFERENCES khonggianlamviec("id") ON DELETE SET NULL,
+    "TieuDe" VARCHAR(200) NOT NULL DEFAULT 'Ghi chú mới',
+    "NoiDungHtml" TEXT NOT NULL DEFAULT '',
+    "NoiDungThuan" TEXT NOT NULL DEFAULT '',
+    "FontChu" VARCHAR(80) NOT NULL DEFAULT 'Inter',
+    "CoChu" INT NOT NULL DEFAULT 15,
+    "MauNhan" VARCHAR(20),
+    "Ghim" BOOLEAN NOT NULL DEFAULT FALSE,
+    "KhoaRiengTu" BOOLEAN NOT NULL DEFAULT FALSE,
+    "ThuTu" INT NOT NULL DEFAULT 0,
+    "DaXoa" BOOLEAN NOT NULL DEFAULT FALSE,
+    "NgayTao" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "NgayCapNhat" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_ghichu_nguoidung_capnhat
+    ON ghichu("NguoiDungId", "DaXoa", "Ghim" DESC, "NgayCapNhat" DESC);
+CREATE INDEX IF NOT EXISTS idx_ghichu_khonggian
+    ON ghichu("NguoiDungId", "KhongGianId");

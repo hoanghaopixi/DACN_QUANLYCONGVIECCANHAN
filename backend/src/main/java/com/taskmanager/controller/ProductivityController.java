@@ -22,8 +22,9 @@ public class ProductivityController {
     @GetMapping("/daily")
     public ResponseEntity<ProductivityReportDto> getDailyReport(
             @RequestParam(required = false) String date,
+            @RequestParam(required = false, defaultValue = "false") boolean refresh,
             HttpServletRequest request) {
         Long userId = userResolver.resolveUserId(request);
-        return ResponseEntity.ok(productivityService.getDailyReport(userId, date));
+        return ResponseEntity.ok(productivityService.getDailyReport(userId, date, refresh));
     }
 }

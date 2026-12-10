@@ -3,6 +3,7 @@ package com.taskmanager.service.impl;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import com.taskmanager.client.gemini.GeminiApiClient;
+import com.taskmanager.dto.AiNoteSummaryDto;
 import com.taskmanager.dto.AutoScheduleDto;
 import com.taskmanager.dto.SubtaskDto;
 import com.taskmanager.dto.request.AiParseTaskRequest;
@@ -10,11 +11,17 @@ import com.taskmanager.dto.response.AiParseTaskResponse;
 import com.taskmanager.entity.CaiDatNguoiDung;
 import com.taskmanager.entity.CongViec;
 import com.taskmanager.entity.CongViecCon;
+import com.taskmanager.entity.GhiChu;
 import com.taskmanager.entity.KhoiThoiGian;
-import com.taskmanager.entity.NhatKyAi;
+import com.taskmanager.entity.KhongGianLamViec;
 import com.taskmanager.repository.*;
+import com.taskmanager.service.AiMemoryService;
 import com.taskmanager.service.AiService;
+import com.taskmanager.util.NoteHtmlSanitizer;
+import com.taskmanager.util.ScheduleSlotOptimizer;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -36,8 +43,12 @@ public class AiServiceImpl implements AiService {
     private final CategoryRepository categoryRepository;
     private final SubtaskRepository subtaskRepository;
     private final UserPreferenceRepository userPreferenceRepository;
-    private final AiSchedulingLogRepository aiSchedulingLogRepository;
+    private final WorkspaceRepository workspaceRepository;
+    private final TeamMemberRepository teamMemberRepository;
+    private final AiMemoryService aiMemoryService;
     private final JsonMapper objectMapper;
+    private final ScheduleShareRepository scheduleShareRepository;
+    private final NoteRepository noteRepository;
 
     public AiServiceImpl(GeminiApiClient geminiApiClient,
                          TimeBlockRepository timeBlockRepository,
@@ -45,16 +56,56 @@ public class AiServiceImpl implements AiService {
                          CategoryRepository categoryRepository,
                          SubtaskRepository subtaskRepository,
                          UserPreferenceRepository userPreferenceRepository,
-                         AiSchedulingLogRepository aiSchedulingLogRepository,
+                         WorkspaceRepository workspaceRepository,
+                         TeamMemberRepository teamMemberRepository,
+                         AiMemoryService aiMemoryService,
                          JsonMapper objectMapper) {
+        this(geminiApiClient, timeBlockRepository, taskRepository, categoryRepository,
+                subtaskRepository, userPreferenceRepository, workspaceRepository,
+                teamMemberRepository, aiMemoryService, objectMapper, null, null);
+    }
+
+    public AiServiceImpl(GeminiApiClient geminiApiClient,
+                         TimeBlockRepository timeBlockRepository,
+                         TaskRepository taskRepository,
+                         CategoryRepository categoryRepository,
+                         SubtaskRepository subtaskRepository,
+                         UserPreferenceRepository userPreferenceRepository,
+                         WorkspaceRepository workspaceRepository,
+                         TeamMemberRepository teamMemberRepository,
+                         AiMemoryService aiMemoryService,
+                         JsonMapper objectMapper,
+                         ScheduleShareRepository scheduleShareRepository) {
+        this(geminiApiClient, timeBlockRepository, taskRepository, categoryRepository,
+                subtaskRepository, userPreferenceRepository, workspaceRepository,
+                teamMemberRepository, aiMemoryService, objectMapper, scheduleShareRepository, null);
+    }
+
+    @Autowired
+    public AiServiceImpl(GeminiApiClient geminiApiClient,
+                         TimeBlockRepository timeBlockRepository,
+                         TaskRepository taskRepository,
+                         CategoryRepository categoryRepository,
+                         SubtaskRepository subtaskRepository,
+                         UserPreferenceRepository userPreferenceRepository,
+                         WorkspaceRepository workspaceRepository,
+                         TeamMemberRepository teamMemberRepository,
+                         AiMemoryService aiMemoryService,
+                         JsonMapper objectMapper,
+                         ScheduleShareRepository scheduleShareRepository,
+                         NoteRepository noteRepository) {
         this.geminiApiClient = geminiApiClient;
         this.timeBlockRepository = timeBlockRepository;
         this.taskRepository = taskRepository;
         this.categoryRepository = categoryRepository;
         this.subtaskRepository = subtaskRepository;
         this.userPreferenceRepository = userPreferenceRepository;
-        this.aiSchedulingLogRepository = aiSchedulingLogRepository;
+        this.workspaceRepository = workspaceRepository;
+        this.teamMemberRepository = teamMemberRepository;
+        this.aiMemoryService = aiMemoryService;
         this.objectMapper = objectMapper;
+        this.scheduleShareRepository = scheduleShareRepository;
+        this.noteRepository = noteRepository;
     }
 
     private static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
@@ -63,7 +114,6 @@ public class AiServiceImpl implements AiService {
     private static final int MAX_AI_SUBTASKS = 20;
 
     private record ScheduleSlot(OffsetDateTime start, OffsetDateTime end) {}
-    private record SlotChoice(int slotIndex, OffsetDateTime start) {}
 
     // 1. Nhận diện từ ngữ thô tục / nói bậy / chửi bậy / xúc phạm
     private static final Pattern PROFANITY_PATTERN = Pattern.compile(
@@ -134,6 +184,7 @@ public class AiServiceImpl implements AiService {
 
     @Override
     public AiParseTaskResponse parseTaskFromNaturalLanguage(AiParseTaskRequest request) {
+        long startTimeMs = System.currentTimeMillis();
         String prompt = request.getPrompt() != null ? request.getPrompt().trim() : "";
         Long userId = request.getUserId();
         if (userId == null) {
@@ -142,11 +193,29 @@ public class AiServiceImpl implements AiService {
         if (prompt.length() > 4000) {
             throw new IllegalArgumentException("Nội dung yêu cầu AI không được vượt quá 4.000 ký tự.");
         }
+        if (request.getWorkspaceId() != null) {
+            KhongGianLamViec requestedWs = workspaceRepository.findById(request.getWorkspaceId()).orElse(null);
+            if (requestedWs != null && Boolean.FALSE.equals(requestedWs.getAiAllowed())) {
+                throw new AccessDeniedException("Không gian này đang tắt quyền trợ lý AI để bảo vệ dữ liệu riêng tư.");
+            }
+        }
 
         // 0. Kiểm tra tính hợp lệ trước (Chặn nói bậy, nói chơi, câu chào, chuỗi vô nghĩa)
         AiParseTaskResponse preCheck = validatePromptContent(prompt);
         if (preCheck != null) {
-            log.info("Yêu cầu AI bị chặn: type={}", preCheck.getValidationType());
+            log.info("Yeu cau AI bi chan: type={}", preCheck.getValidationType());
+            aiMemoryService.recordLog(
+                    userId,
+                    "INAPPROPRIATE".equalsIgnoreCase(preCheck.getValidationType()) ? "AI_MODERATION" : "AI_CHAT",
+                    prompt,
+                    Map.of(
+                            "isValidTask", false,
+                            "validationType", String.valueOf(preCheck.getValidationType()),
+                            "validationMessage", String.valueOf(preCheck.getValidationMessage())
+                    ),
+                    "INAPPROPRIATE".equalsIgnoreCase(preCheck.getValidationType()) ? "BLOCKED" : "SUCCESS",
+                    System.currentTimeMillis() - startTimeMs
+            );
             return preCheck;
         }
 
@@ -154,20 +223,36 @@ public class AiServiceImpl implements AiService {
         OffsetDateTime refDateTime = parseReferenceDateTime(request.getCurrentDateTime());
 
         AiParseTaskResponse response = null;
+        boolean usedGemini = false;
 
-        // 2. Thử gọi Google Gemini 1.5 Flash nếu client đã cấu hình
+        // 2. Thử gọi Google Gemini kèm trí nhớ cá nhân từ nhatkyai
         if (geminiApiClient.isConfigured() && !prompt.isBlank()) {
-            response = tryGeminiParse(prompt, refDateTime);
+            response = tryGeminiParse(prompt, refDateTime, userId);
+            if (response != null) {
+                usedGemini = true;
+            }
         }
 
         // 3. Fallback Heuristic Parser nếu Gemini chưa cấu hình hoặc gọi API thất bại
         if (response == null) {
-            log.info("Sử dụng Heuristic Fallback Parser cho yêu cầu AI.");
+            log.info("Su dung Heuristic Fallback Parser cho yeu cau AI.");
             response = fallbackHeuristicParse(prompt, refDateTime);
         }
 
-        // Nếu response xác định không phải task hợp lệ thì trả về ngay (không kiểm tra xung đột)
+        // Nếu response xác định không phải task hợp lệ thì lưu nhật ký CHAT/MODERATION và trả về ngay
         if (response != null && Boolean.FALSE.equals(response.getIsValidTask())) {
+            aiMemoryService.recordLog(
+                    userId,
+                    "INAPPROPRIATE".equalsIgnoreCase(response.getValidationType()) ? "AI_MODERATION" : "AI_CHAT",
+                    prompt,
+                    Map.of(
+                            "isValidTask", false,
+                            "validationType", String.valueOf(response.getValidationType()),
+                            "validationMessage", String.valueOf(response.getValidationMessage())
+                    ),
+                    "INAPPROPRIATE".equalsIgnoreCase(response.getValidationType()) ? "BLOCKED" : "SUCCESS",
+                    System.currentTimeMillis() - startTimeMs
+            );
             return response;
         }
 
@@ -176,7 +261,9 @@ public class AiServiceImpl implements AiService {
             if (response.getTasks() != null && !response.getTasks().isEmpty()) {
                 for (AiParseTaskResponse t : response.getTasks()) {
                     if (t.getTitle() != null) {
-                        t.setTitle(cleanTitle(t.getTitle()));
+                        t.setTitle(usedGemini
+                                ? t.getTitle().trim().replaceAll("\\s+", " ")
+                                : cleanTitle(t.getTitle()));
                     }
                     checkAndResolveConflicts(t, userId);
                 }
@@ -189,10 +276,10 @@ public class AiServiceImpl implements AiService {
                             AiParseTaskResponse t2 = tasks.get(j);
                             if (t1.getStartTime() != null && t1.getEndTime() != null && t2.getStartTime() != null && t2.getEndTime() != null) {
                                 try {
-                                    OffsetDateTime s1 = OffsetDateTime.parse(t1.getStartTime());
-                                    OffsetDateTime e1 = OffsetDateTime.parse(t1.getEndTime());
-                                    OffsetDateTime s2 = OffsetDateTime.parse(t2.getStartTime());
-                                    OffsetDateTime e2 = OffsetDateTime.parse(t2.getEndTime());
+                                    OffsetDateTime s1 = OffsetDateTime.parse(t1.getStartTime()).atZoneSameInstant(VIETNAM_ZONE).toOffsetDateTime();
+                                    OffsetDateTime e1 = OffsetDateTime.parse(t1.getEndTime()).atZoneSameInstant(VIETNAM_ZONE).toOffsetDateTime();
+                                    OffsetDateTime s2 = OffsetDateTime.parse(t2.getStartTime()).atZoneSameInstant(VIETNAM_ZONE).toOffsetDateTime();
+                                    OffsetDateTime e2 = OffsetDateTime.parse(t2.getEndTime()).atZoneSameInstant(VIETNAM_ZONE).toOffsetDateTime();
                                     if (s1.toInstant().isBefore(e2.toInstant()) && e1.toInstant().isAfter(s2.toInstant())) {
                                         t2.setHasConflict(true);
                                         t2.setConflictMessage("Trùng khung giờ với '" + t1.getTitle() + "' ("
@@ -204,24 +291,44 @@ public class AiServiceImpl implements AiService {
                     }
                 }
             } else if (response.getTitle() != null) {
-                response.setTitle(cleanTitle(response.getTitle()));
+                response.setTitle(usedGemini
+                        ? response.getTitle().trim().replaceAll("\\s+", " ")
+                        : cleanTitle(response.getTitle()));
                 if ("Việc".equalsIgnoreCase(response.getTitle()) || "Công việc mới".equalsIgnoreCase(response.getTitle()) || response.getTitle().length() < 2) {
                     response.setIsValidTask(false);
                     response.setValidationType("GREETING");
                     response.setValidationMessage("SmartTask AI chưa nhận diện được công việc cụ thể. Hãy nhập tên việc bạn muốn làm (ví dụ: 'Học tiếng Anh lúc 8h tối mai').");
+                    aiMemoryService.recordLog(
+                            userId,
+                            "AI_CHAT",
+                            prompt,
+                            Map.of("isValidTask", false, "validationType", "GREETING"),
+                            "SUCCESS",
+                            System.currentTimeMillis() - startTimeMs
+                    );
                     return response;
                 }
                 checkAndResolveConflicts(response, userId);
             }
         }
 
+        // Lưu kết quả bóc tách đầy đủ vào bảng nhatkyai để AI học thói quen của tài khoản này
+        aiMemoryService.recordLog(
+                userId,
+                "NATURAL_PARSING",
+                prompt,
+                response,
+                response != null ? "SUCCESS" : "FAILED",
+                System.currentTimeMillis() - startTimeMs
+        );
+
         return response;
     }
 
     /**
-     * Gọi Gemini Flash bằng WebClient với JSON schema hỗ trợ 1 hoặc nhiều công việc
+     * Gọi Gemini Flash bằng WebClient với JSON schema hỗ trợ 1 hoặc nhiều công việc + trí nhớ nhatkyai
      */
-    private AiParseTaskResponse tryGeminiParse(String prompt, OffsetDateTime refDateTime) {
+    private AiParseTaskResponse tryGeminiParse(String prompt, OffsetDateTime refDateTime, Long userId) {
         try {
             String dayOfWeekName = getVietnameseDayOfWeek(refDateTime.getDayOfWeek());
             String dateStr = refDateTime.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss"));
@@ -229,6 +336,7 @@ public class AiServiceImpl implements AiService {
             // Lấy danh sách các ngày trong tuần hiện tại để Gemini tham chiếu chính xác
             DayOfWeek currentDow = refDateTime.getDayOfWeek();
             String weekCalendar = buildWeekCalendarReference(refDateTime);
+            String userMemoryContext = aiMemoryService.buildPersonalizedMemoryContext(userId);
 
             String systemInstruction = String.format(
                     "Vai trò: Bạn là SmartTask Scheduler — trợ lý AI lập lịch công việc cá nhân thông minh hàng đầu cho người Việt Nam.\n"
@@ -277,10 +385,12 @@ public class AiServiceImpl implements AiService {
                             + "  \"validationType\": \"VALID\" | \"INAPPROPRIATE\" | \"CHAT\",\n"
                             + "  \"validationMessage\": string hoặc null,\n"
                             + "  \"tasks\": [ ... ]\n"
-                            + "}",
-                    dayOfWeekName, dateStr, dayOfWeekName, currentDow.getValue(), weekCalendar);
+                            + "}%s",
+                    dayOfWeekName, dateStr, dayOfWeekName, currentDow.getValue(), weekCalendar,
+                    userMemoryContext != null ? userMemoryContext : "");
 
-            Optional<String> geminiResult = geminiApiClient.generateJsonResponse(systemInstruction, prompt);
+            Optional<String> geminiResult = geminiApiClient.generateJsonResponse(
+                    GeminiApiClient.AiTask.PARSE, systemInstruction, prompt);
             if (geminiResult.isPresent()) {
                 String jsonText = geminiResult.get().trim();
                 if (jsonText.startsWith("```json")) {
@@ -317,13 +427,13 @@ public class AiServiceImpl implements AiService {
                     int taskLimit = Math.min(tasksNode.size(), MAX_AI_TASKS);
                     for (int taskIndex = 0; taskIndex < taskLimit; taskIndex++) {
                         JsonNode tNode = tasksNode.get(taskIndex);
-                        String tTitle = cleanTitle(tNode.path("title").asString(""));
+                        String tTitle = tNode.path("title").asString("").trim().replaceAll("\\s+", " ");
                         if (tTitle.length() < 2 || tTitle.length() > 255 || "Việc".equalsIgnoreCase(tTitle) || "Công việc mới".equalsIgnoreCase(tTitle)
                                 || "Alo".equalsIgnoreCase(tTitle) || "Alo alo".equalsIgnoreCase(tTitle)) {
                             continue;
                         }
                         String catType = normalizeAiCategory(tNode.path("categoryType").asString("WORK"));
-                        String startStr = tNode.path("startTime").asString();
+                        String startStr = tNode.path("startTime").asString("");
                         int duration = tNode.path("estimatedDurationMinutes").asInt(60);
                         if (duration < 1 || duration > 1440) {
                             continue;
@@ -351,11 +461,11 @@ public class AiServiceImpl implements AiService {
                                 .build());
                     }
                 } else if (node.has("title")) {
-                    String tTitle = cleanTitle(node.path("title").asString(""));
+                    String tTitle = node.path("title").asString("").trim().replaceAll("\\s+", " ");
                     if (tTitle.length() >= 2 && tTitle.length() <= 255 && !"Việc".equalsIgnoreCase(tTitle) && !"Công việc mới".equalsIgnoreCase(tTitle)
                             && !"Alo".equalsIgnoreCase(tTitle)) {
                         String catType = normalizeAiCategory(node.path("categoryType").asString("WORK"));
-                        String startStr = node.path("startTime").asString();
+                        String startStr = node.path("startTime").asString("");
                         int duration = node.path("estimatedDurationMinutes").asInt(60);
                         if (duration < 1 || duration > 1440) {
                             return null;
@@ -409,7 +519,7 @@ public class AiServiceImpl implements AiService {
                         .build();
             }
         } catch (Exception e) {
-            log.warn("Gemini parse failed ({}). Sẽ chuyển sang Heuristic.", e.getClass().getSimpleName());
+            log.warn("Gemini parse failed ({}). Se chuyen sang Heuristic.", e.getClass().getSimpleName());
         }
         return null;
     }
@@ -498,7 +608,7 @@ public class AiServiceImpl implements AiService {
         normalized = normalized.replaceAll("(?i)\\b(?:một|mốt)\\s*(?:lịch|lich)\\b", "1 lịch");
         normalized = normalized.replaceAll("(?i)\\b(?:một|mốt)\\s*(?:ngày|ngay)\\b", "1 ngày");
         normalized = normalized.replaceAll("(?i)\\b(?:một|mốt)\\s*(?:phút|phut|p)\\b", "1 phút");
-        normalized = normalized.replaceAll("(?i)\\b(?:vào lúc|lúc|từ|đến|tới|khoảng|tầm)\\s+(?:một|mốt)\\b", "$0 1");
+        normalized = normalized.replaceAll("(?i)\\b(vào lúc|lúc|từ|đến|tới|khoảng|tầm)\\s+(?:một|mốt)\\b", "$1 1");
         normalized = normalized.replaceAll("(?i)\\b(?:một|mốt)\\b", "1");
 
         // Chuẩn hóa các số khác trong ngữ cảnh thời gian:
@@ -949,23 +1059,46 @@ public class AiServiceImpl implements AiService {
             OffsetDateTime start = OffsetDateTime.parse(response.getStartTime());
             OffsetDateTime end = OffsetDateTime.parse(response.getEndTime());
 
-            // Lấy các timeblocks trong khoảng +- 2 ngày
+            // Lấy các timeblocks đang hoạt động trong khoảng +- 2 ngày
             OffsetDateTime windowStart = start.minusDays(2);
             OffsetDateTime windowEnd = end.plusDays(2);
 
-            List<KhoiThoiGian> existingBlocks = timeBlockRepository.findByUserIdAndStartTimeBetween(userId, windowStart,
-                    windowEnd);
+            List<KhoiThoiGian> existingBlocks = new ArrayList<>(timeBlockRepository
+                    .findByUserIdAndStartTimeBetween(userId, windowStart, windowEnd)
+                    .stream()
+                    .filter(this::isActiveTimeBlock)
+                    .toList());
 
-            if (existingBlocks != null && !existingBlocks.isEmpty()) {
+            CaiDatNguoiDung userPref = userPreferenceRepository.findByUserId(userId).orElse(null);
+            int bufferMinutes = (userPref != null && userPref.getBufferMinutes() != null
+                    && userPref.getBufferMinutes() >= 0 && userPref.getBufferMinutes() <= 120)
+                    ? userPref.getBufferMinutes()
+                    : 15;
+            LocalTime workStart = (userPref != null && userPref.getWorkStartTime() != null)
+                    ? userPref.getWorkStartTime()
+                    : LocalTime.of(8, 0);
+            LocalTime workEnd = (userPref != null && userPref.getWorkEndTime() != null)
+                    ? userPref.getWorkEndTime()
+                    : LocalTime.of(20, 0);
+            if (!workEnd.isAfter(workStart)) {
+                workStart = LocalTime.of(8, 0);
+                workEnd = LocalTime.of(20, 0);
+            }
+
+            Set<Long> blockedTaskIds = collectLockedOrAiBlockedTaskIds(existingBlocks, userId);
+            if (!existingBlocks.isEmpty()) {
                 existingBlocks.sort(Comparator.comparing(KhoiThoiGian::getStartTime));
 
                 for (KhoiThoiGian b : existingBlocks) {
                     if (b.getStartTime() != null && b.getEndTime() != null) {
                         // CẢI TIẾN: Dùng toInstant() để so sánh chuẩn xác tuyệt đối bất kể offset
-                        if (start.toInstant().isBefore(b.getEndTime().toInstant()) 
+                        if (start.toInstant().isBefore(b.getEndTime().toInstant())
                                 && end.toInstant().isAfter(b.getStartTime().toInstant())) {
+                            String conflictTitle = blockedTaskIds.contains(b.getId())
+                                    ? "Lịch trình riêng tư"
+                                    : b.getTitle();
                             response.setHasConflict(true);
-                            response.setConflictingTaskTitle(b.getTitle());
+                            response.setConflictingTaskTitle(conflictTitle);
 
                             // Chuyển đổi múi giờ sang GMT+7 chuẩn để hiển thị cho người dùng
                             OffsetDateTime bStartVn = b.getStartTime().atZoneSameInstant(VIETNAM_ZONE).toOffsetDateTime();
@@ -978,8 +1111,14 @@ public class AiServiceImpl implements AiService {
                                     ? response.getEstimatedDurationMinutes()
                                     : 60;
 
-                            // Tìm khung giờ trống tiếp theo hợp lệ (tránh các task khác và tránh giờ nghỉ trưa)
-                            OffsetDateTime altStart = findNextAvailableFreeSlot(existingBlocks, bEndVn.plusMinutes(15), dur);
+                            // Tìm khung giờ trống tiếp theo hợp lệ (tôn trọng giờ làm việc + thời gian đệm cá nhân)
+                            OffsetDateTime altStart = findNextAvailableFreeSlot(
+                                    existingBlocks,
+                                    ScheduleSlotOptimizer.snapUp(bEndVn.plusMinutes(bufferMinutes)),
+                                    dur,
+                                    workStart,
+                                    workEnd,
+                                    bufferMinutes);
                             OffsetDateTime altEnd = altStart.plusMinutes(dur);
 
                             String altStartStr = altStart.format(DateTimeFormatter.ofPattern("HH:mm"));
@@ -987,7 +1126,7 @@ public class AiServiceImpl implements AiService {
 
                             response.setConflictMessage(String.format(
                                     "Trùng với %s (%s–%s). Hệ thống đề xuất dời sang giờ trống: %s–%s.",
-                                    b.getTitle(), bStartStr, bEndStr, altStartStr, altEndStr));
+                                    conflictTitle, bStartStr, bEndStr, altStartStr, altEndStr));
 
                             response.setSuggestedAlternativeStartTime(altStart.format(ISO_FORMATTER));
                             response.setSuggestedAlternativeEndTime(altEnd.format(ISO_FORMATTER));
@@ -1019,15 +1158,28 @@ public class AiServiceImpl implements AiService {
                 }
             }
         } catch (Exception e) {
-            log.warn("Lỗi kiểm tra xung đột lịch: {}", e.getMessage());
+            log.warn("Loi kiem tra xung dot lich: {}", e.getMessage());
         }
     }
 
     /**
-     * Tìm khung giờ trống kế tiếp trong ngày làm việc (07:00 - 20:00, tránh nghỉ trưa 12:00 - 13:00)
+     * Tìm khung giờ trống kế tiếp tôn trọng giờ làm việc & thời gian đệm cá nhân (tránh nghỉ trưa 12:00 - 13:00)
      */
-    private OffsetDateTime findNextAvailableFreeSlot(List<KhoiThoiGian> existingBlocks, OffsetDateTime candidateStart, int durationMinutes) {
-        OffsetDateTime candidate = candidateStart.atZoneSameInstant(VIETNAM_ZONE).toOffsetDateTime();
+    private OffsetDateTime findNextAvailableFreeSlot(
+            List<KhoiThoiGian> existingBlocks,
+            OffsetDateTime candidateStart,
+            int durationMinutes,
+            LocalTime workStart,
+            LocalTime workEnd,
+            int bufferMinutes) {
+        OffsetDateTime candidate = ScheduleSlotOptimizer.snapUp(
+                candidateStart.atZoneSameInstant(VIETNAM_ZONE).toOffsetDateTime());
+        LocalTime effectiveWorkEnd = workEnd.isBefore(LocalTime.of(20, 0)) ? LocalTime.of(20, 0) : workEnd;
+
+        // Nếu sớm hơn giờ bắt đầu làm việc, nâng lên workStart
+        if (candidate.toLocalTime().isBefore(workStart)) {
+            candidate = candidate.withHour(workStart.getHour()).withMinute(workStart.getMinute());
+        }
 
         // Đảm bảo không rơi vào giờ nghỉ trưa (12:00 - 13:00)
         int h = candidate.getHour();
@@ -1037,14 +1189,15 @@ public class AiServiceImpl implements AiService {
 
         // Lặp kiểm tra xem candidate có bị trùng với block nào khác không
         boolean hasConflict = true;
-        int maxAttempts = 15;
+        int maxAttempts = 20;
         while (hasConflict && maxAttempts-- > 0) {
             hasConflict = false;
             OffsetDateTime candidateEnd = candidate.plusMinutes(durationMinutes);
 
-            // Nếu vượt quá 20:00, chuyển sang sáng hôm sau lúc 08:00
-            if (candidateEnd.getHour() > 20 || (candidateEnd.getHour() == 20 && candidateEnd.getMinute() > 0)) {
-                candidate = candidate.plusDays(1).withHour(8).withMinute(0);
+            // Nếu vượt quá khung giờ cuối ngày, chuyển sang sáng hôm sau lúc workStart
+            OffsetDateTime dayLimit = candidate.withHour(effectiveWorkEnd.getHour()).withMinute(effectiveWorkEnd.getMinute());
+            if (candidateEnd.isAfter(dayLimit)) {
+                candidate = candidate.plusDays(1).withHour(workStart.getHour()).withMinute(workStart.getMinute());
                 candidateEnd = candidate.plusMinutes(durationMinutes);
             }
 
@@ -1061,8 +1214,8 @@ public class AiServiceImpl implements AiService {
                         OffsetDateTime bEndVn = b.getEndTime().atZoneSameInstant(VIETNAM_ZONE).toOffsetDateTime();
 
                         if (candidate.isBefore(bEndVn) && candidateEnd.isAfter(bStartVn)) {
-                            // Bị trùng! Dời candidate sang sau khi block b kết thúc + 15 phút đệm
-                            candidate = bEndVn.plusMinutes(15);
+                            // Bị trùng! Dời candidate sang sau khi block b kết thúc + bufferMinutes (làm tròn mốc 5 phút)
+                            candidate = ScheduleSlotOptimizer.snapUp(bEndVn.plusMinutes(bufferMinutes));
                             hasConflict = true;
                             break;
                         }
@@ -1074,11 +1227,44 @@ public class AiServiceImpl implements AiService {
         return candidate;
     }
 
+    private Set<Long> collectLockedOrAiBlockedTaskIds(List<KhoiThoiGian> blocks, Long userId) {
+        if (blocks == null || blocks.isEmpty()) {
+            return Set.of();
+        }
+        Set<Long> blockedWsIds = workspaceRepository.findByUserIdOrderByIdAsc(userId).stream()
+                .filter(ws -> Boolean.FALSE.equals(ws.getAiAllowed()))
+                .map(KhongGianLamViec::getId)
+                .collect(Collectors.toSet());
+        List<Long> linkedTaskIds = blocks.stream()
+                .map(KhoiThoiGian::getTaskId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        Map<Long, CongViec> tasksById = linkedTaskIds.isEmpty()
+                ? Map.of()
+                : taskRepository.findByIdInAndUserId(linkedTaskIds, userId).stream()
+                        .collect(Collectors.toMap(CongViec::getId, t -> t, (a, b) -> a));
+        Set<Long> maskedBlockIds = new HashSet<>();
+        for (KhoiThoiGian block : blocks) {
+            if (block.getId() == null) continue;
+            if (Boolean.TRUE.equals(block.getIsLocked())) {
+                maskedBlockIds.add(block.getId());
+                continue;
+            }
+            CongViec linked = block.getTaskId() != null ? tasksById.get(block.getTaskId()) : null;
+            if (linked != null && (Boolean.TRUE.equals(linked.getIsLocked())
+                    || (linked.getWorkspaceId() != null && blockedWsIds.contains(linked.getWorkspaceId())))) {
+                maskedBlockIds.add(block.getId());
+            }
+        }
+        return maskedBlockIds;
+    }
+
     private OffsetDateTime parseReferenceDateTime(String clientDateTime) {
         if (clientDateTime != null && !clientDateTime.isBlank()) {
             String trimmed = clientDateTime.trim();
             try {
-                return OffsetDateTime.parse(trimmed);
+                return OffsetDateTime.parse(trimmed).atZoneSameInstant(VIETNAM_ZONE).toOffsetDateTime();
             } catch (Exception ignored) {
             }
             try {
@@ -1097,7 +1283,7 @@ public class AiServiceImpl implements AiService {
         if (str != null && !str.isBlank()) {
             String trimmed = str.trim();
             try {
-                return OffsetDateTime.parse(trimmed);
+                return OffsetDateTime.parse(trimmed).atZoneSameInstant(VIETNAM_ZONE).toOffsetDateTime();
             } catch (Exception ignored) {
             }
             try {
@@ -1168,12 +1354,21 @@ public class AiServiceImpl implements AiService {
     }
 
     @Override
-    @Transactional
     public List<SubtaskDto> breakdownTask(Long userId, Long taskId) {
         long startTime = System.currentTimeMillis();
         CongViec task = taskRepository.findById(taskId)
-                .filter(item -> Objects.equals(item.getUserId(), userId))
+                .filter(item -> canAccessTask(userId, item))
                 .orElseThrow(() -> new com.taskmanager.exception.ResourceNotFoundException("Không tìm thấy công việc #" + taskId));
+        if (Boolean.TRUE.equals(task.getIsLocked())) {
+            throw new AccessDeniedException("Không thể dùng AI phân rã công việc đang khóa riêng tư.");
+        }
+        if (task.getWorkspaceId() != null) {
+            KhongGianLamViec ws = workspaceRepository.findById(task.getWorkspaceId()).orElse(null);
+            if (ws != null && Boolean.FALSE.equals(ws.getAiAllowed())) {
+                throw new AccessDeniedException("Không gian này đang tắt quyền trợ lý AI để bảo vệ dữ liệu riêng tư.");
+            }
+        }
+        int existingSubtaskCount = subtaskRepository.findByTaskIdOrderByOrderIndexAsc(taskId).size();
 
         String prompt = String.format("Công việc: '%s'. Mô tả: '%s'. Thời lượng dự kiến: %d phút.",
                 task.getTitle(), task.getDescription() != null ? task.getDescription() : "",
@@ -1193,7 +1388,8 @@ public class AiServiceImpl implements AiService {
         String rawResponse = null;
 
         if (geminiApiClient.isConfigured()) {
-            Optional<String> geminiResult = geminiApiClient.generateJsonResponse(systemInstruction, prompt);
+            Optional<String> geminiResult = geminiApiClient.generateJsonResponse(
+                    GeminiApiClient.AiTask.BREAKDOWN, systemInstruction, prompt);
             if (geminiResult.isPresent()) {
                 rawResponse = geminiResult.get().trim();
                 try {
@@ -1206,21 +1402,25 @@ public class AiServiceImpl implements AiService {
                     JsonNode root = objectMapper.readTree(cleanJson);
                     JsonNode array = root.path("subtasks");
                     if (array.isArray() && !array.isEmpty()) {
-                        int order = 0;
+                        int order = existingSubtaskCount;
+                        List<CongViecCon> toSave = new ArrayList<>();
                         int subtaskLimit = Math.min(array.size(), MAX_AI_SUBTASKS);
                         for (int subtaskIndex = 0; subtaskIndex < subtaskLimit; subtaskIndex++) {
                             JsonNode n = array.get(subtaskIndex);
                             String stTitle = n.path("title").asString("").trim();
                             int dur = n.path("durationMinutes").asInt(15);
                             if (!stTitle.isEmpty() && stTitle.length() <= 255 && dur >= 1 && dur <= 1440) {
-                                CongViecCon subtask = CongViecCon.builder()
+                                toSave.add(CongViecCon.builder()
                                         .taskId(taskId)
                                         .title(stTitle)
                                         .isCompleted(false)
                                         .durationMinutes(dur)
                                         .orderIndex(order++)
-                                        .build();
-                                CongViecCon saved = subtaskRepository.save(subtask);
+                                        .build());
+                            }
+                        }
+                        if (!toSave.isEmpty()) {
+                            for (CongViecCon saved : subtaskRepository.saveAll(toSave)) {
                                 result.add(SubtaskDto.builder()
                                         .id(saved.getId())
                                         .taskId(taskId)
@@ -1234,14 +1434,14 @@ public class AiServiceImpl implements AiService {
                         }
                     }
                 } catch (Exception e) {
-                    log.warn("Lỗi phân tích JSON subtasks từ Gemini ({}).", e.getClass().getSimpleName());
+                    log.warn("Loi phan tich JSON subtasks tu Gemini ({}).", e.getClass().getSimpleName());
                 }
             }
         }
 
         // Heuristic fallback if Gemini is offline or didn't return valid subtasks
         if (result.isEmpty()) {
-            log.info("Sử dụng Heuristic Subtask Breakdown cho task #{}", task.getId());
+            log.info("Su dung Heuristic Subtask Breakdown cho task #{}", task.getId());
             List<String> defaultTitles;
             String lower = task.getTitle().toLowerCase();
             if (lower.contains("ôn") || lower.contains("thi") || lower.contains("học") || lower.contains("bài")) {
@@ -1267,16 +1467,18 @@ public class AiServiceImpl implements AiService {
             }
 
             int stepDur = Math.max((task.getEstimatedDurationMinutes() != null ? task.getEstimatedDurationMinutes() : 60) / defaultTitles.size(), 15);
-            int order = 0;
+            int order = existingSubtaskCount;
+            List<CongViecCon> fallbackToSave = new ArrayList<>();
             for (String title : defaultTitles) {
-                CongViecCon subtask = CongViecCon.builder()
+                fallbackToSave.add(CongViecCon.builder()
                         .taskId(taskId)
                         .title(title)
                         .isCompleted(false)
                         .durationMinutes(stepDur)
                         .orderIndex(order++)
-                        .build();
-                CongViecCon saved = subtaskRepository.save(subtask);
+                        .build());
+            }
+            for (CongViecCon saved : subtaskRepository.saveAll(fallbackToSave)) {
                 result.add(SubtaskDto.builder()
                         .id(saved.getId())
                         .taskId(taskId)
@@ -1289,20 +1491,37 @@ public class AiServiceImpl implements AiService {
             }
         }
 
-        // Log to nhatkyai
-        try {
-            NhatKyAi aiLog = NhatKyAi.builder()
-                    .userId(userId)
-                    .actionType("TASK_BREAKDOWN")
-                    .promptInput("TASK_BREAKDOWN #" + taskId)
-                    .aiResponse("{\"status\":\"completed\"}")
-                    .status("SUCCESS")
-                    .executionTimeMs(System.currentTimeMillis() - startTime)
-                    .build();
-            aiSchedulingLogRepository.save(aiLog);
-        } catch (Exception ignored) {}
+        // Log to nhatkyai with full structured subtasks & estimated tokens
+        aiMemoryService.recordLog(
+                userId,
+                "TASK_BREAKDOWN",
+                "Phân rã công việc #" + taskId + ": " + task.getTitle(),
+                Map.of("taskId", taskId, "title", task.getTitle(), "subtasks", result),
+                "SUCCESS",
+                System.currentTimeMillis() - startTime
+        );
 
         return result;
+    }
+
+    private boolean canAccessTask(Long userId, CongViec task) {
+        if (task.getWorkspaceId() != null) {
+            KhongGianLamViec ws = workspaceRepository.findById(task.getWorkspaceId()).orElse(null);
+            if (ws != null && "TEAM".equalsIgnoreCase(ws.getWorkspaceType())) {
+                return Objects.equals(ws.getUserId(), userId)
+                        || teamMemberRepository.existsByWorkspaceIdAndUserId(ws.getId(), userId);
+            }
+        }
+        if (Objects.equals(task.getUserId(), userId)) {
+            return true;
+        }
+        if (scheduleShareRepository != null && task.getId() != null) {
+            return scheduleShareRepository.findByTaskIdAndInviteeId(task.getId(), userId)
+                    .map(share -> "ACCEPTED".equalsIgnoreCase(share.getStatus())
+                            && "EDITOR".equalsIgnoreCase(share.getPermission()))
+                    .orElse(false);
+        }
+        return false;
     }
 
     @Override
@@ -1344,7 +1563,8 @@ public class AiServiceImpl implements AiService {
         String rawResponse = null;
 
         if (geminiApiClient.isConfigured()) {
-            Optional<String> geminiResult = geminiApiClient.generateJsonResponse(systemInstruction, prompt);
+            Optional<String> geminiResult = geminiApiClient.generateJsonResponse(
+                    GeminiApiClient.AiTask.BREAKDOWN, systemInstruction, prompt);
             if (geminiResult.isPresent()) {
                 rawResponse = geminiResult.get().trim();
                 try {
@@ -1378,7 +1598,7 @@ public class AiServiceImpl implements AiService {
                         }
                     }
                 } catch (Exception e) {
-                    log.warn("Lỗi phân tích JSON subtasks từ Gemini cho preview ({}).", e.getClass().getSimpleName());
+                    log.warn("Loi phan tich JSON subtasks tu Gemini cho preview ({}).", e.getClass().getSimpleName());
                 }
             }
         }
@@ -1424,18 +1644,18 @@ public class AiServiceImpl implements AiService {
             }
         }
 
-        // Log to nhatkyai
-        try {
-            NhatKyAi aiLog = NhatKyAi.builder()
-                    .userId(userId)
-                    .actionType("TASK_BREAKDOWN_PREVIEW")
-                    .promptInput("TASK_BREAKDOWN_PROMPT")
-                    .aiResponse("{\"status\":\"completed\"}")
-                    .status("SUCCESS")
-                    .executionTimeMs(System.currentTimeMillis() - startTime)
-                    .build();
-            aiSchedulingLogRepository.save(aiLog);
-        } catch (Exception ignored) {}
+        // Log to nhatkyai with actual breakdown prompt & steps
+        String breakdownPromptSummary = request.getTitle() != null && !request.getTitle().isBlank()
+                ? "Phân rã công việc: " + request.getTitle().trim()
+                : "Phân rã công việc trực tiếp";
+        aiMemoryService.recordLog(
+                userId,
+                "TASK_BREAKDOWN",
+                breakdownPromptSummary,
+                Map.of("title", request.getTitle() != null ? request.getTitle() : "", "subtasks", result),
+                "SUCCESS",
+                System.currentTimeMillis() - startTime
+        );
 
         return result;
     }
@@ -1500,9 +1720,17 @@ public class AiServiceImpl implements AiService {
             dayStart = nextWholeMinute.isBefore(dayEnd) ? nextWholeMinute : dayEnd;
         }
 
-        ScheduleSlot breakWindow = resolveBreakWindow(request, targetDate, scheduleZone, dayStart, dayEnd);
+        ScheduleSlot breakWindow = resolveBreakWindow(request, pref, targetDate, scheduleZone, dayStart, dayEnd);
         Set<DayOfWeek> workDays = parseWorkingDays(pref != null ? pref.getWorkDays() : null);
+        boolean isWeekend = targetDate.getDayOfWeek() == DayOfWeek.SATURDAY || targetDate.getDayOfWeek() == DayOfWeek.SUNDAY;
+        boolean allowWeekendTasks = pref == null || !Boolean.FALSE.equals(pref.getAllowWeekendTasks());
         boolean isWorkDay = workDays.contains(targetDate.getDayOfWeek());
+        boolean isWeekendLeisureMode = !isWorkDay && isWeekend && allowWeekendTasks;
+        boolean canScheduleDay = isWorkDay || isWeekendLeisureMode;
+
+        boolean aiAutoFindSlot = pref == null || !Boolean.FALSE.equals(pref.getAiAutoFindSlot());
+        boolean aiAllowSplitLongTasks = pref == null || !Boolean.FALSE.equals(pref.getAiAllowSplitLongTasks());
+        boolean aiAutoMoveFixedTasks = pref != null && Boolean.TRUE.equals(pref.getAiAutoMoveFixedTasks());
 
         // Query only time blocks intersecting this day; fetch task IDs separately to prevent
         // duplicate schedules across dates without loading the user's full calendar into memory.
@@ -1517,27 +1745,74 @@ public class AiServiceImpl implements AiService {
                 .toList();
         Set<Long> alreadyScheduledTaskIds = new HashSet<>(timeBlockRepository.findScheduledTaskIdsByUserId(userId));
 
+        // Enforce server-side workspace AI privacy (ChoPhepAi in khonggianlamviec) and exclude TEAM workspaces on personal auto-schedule
+        List<KhongGianLamViec> userWorkspaces = workspaceRepository.findByUserIdOrderByIdAsc(userId);
+        Set<Long> blockedWorkspaceIds = userWorkspaces.stream()
+                .filter(ws -> Boolean.FALSE.equals(ws.getAiAllowed()))
+                .map(KhongGianLamViec::getId)
+                .collect(Collectors.toSet());
+        Set<Long> teamWorkspaceIds = userWorkspaces.stream()
+                .filter(ws -> "TEAM".equalsIgnoreCase(ws.getWorkspaceType()))
+                .map(KhongGianLamViec::getId)
+                .collect(Collectors.toCollection(HashSet::new));
+        if (teamMemberRepository != null) {
+            teamMemberRepository.findByUserIdOrderByIdAsc(userId).forEach(member -> {
+                if (member.getWorkspaceId() != null) {
+                    teamWorkspaceIds.add(member.getWorkspaceId());
+                }
+            });
+        }
+        final Long requestedWorkspaceId = request.getWorkspaceId();
+        if (requestedWorkspaceId != null) {
+            KhongGianLamViec targetWs = userWorkspaces.stream()
+                    .filter(ws -> Objects.equals(ws.getId(), requestedWorkspaceId))
+                    .findFirst()
+                    .orElse(null);
+            if (targetWs == null) {
+                throw new AccessDeniedException("Bạn không có quyền xếp lịch cho không gian làm việc này.");
+            }
+            if ("TEAM".equalsIgnoreCase(targetWs.getWorkspaceType())) {
+                throw new AccessDeniedException("Lập lịch tự động cá nhân không áp dụng cho không gian đội nhóm.");
+            }
+            if (Boolean.FALSE.equals(targetWs.getAiAllowed())) {
+                throw new AccessDeniedException("Không gian này đang bị khóa quyền truy cập AI để bảo vệ dữ liệu riêng tư.");
+            }
+        }
+
         // Get candidate tasks
         List<CongViec> candidateTasks;
         if (restrictToTaskIds && requestedTaskIds.isEmpty()) {
             candidateTasks = List.of();
         } else if (restrictToTaskIds) {
-            candidateTasks = taskRepository.findByIdInAndUserId(requestedTaskIds, userId);
-        } else if (request.getWorkspaceId() != null) {
-            candidateTasks = taskRepository.findByUserIdAndWorkspaceId(userId, request.getWorkspaceId());
+            candidateTasks = taskRepository.findByIdInAndUserId(requestedTaskIds, userId).stream()
+                    .filter(task -> task.getWorkspaceId() == null || !teamWorkspaceIds.contains(task.getWorkspaceId()))
+                    .toList();
+        } else if (requestedWorkspaceId != null) {
+            candidateTasks = taskRepository.findByUserIdAndWorkspaceId(userId, requestedWorkspaceId);
         } else {
-            candidateTasks = taskRepository.findByUserId(userId);
+            candidateTasks = taskRepository.findByUserId(userId).stream()
+                    .filter(task -> task.getWorkspaceId() == null || !teamWorkspaceIds.contains(task.getWorkspaceId()))
+                    .toList();
         }
-        if (restrictToTaskIds && request.getWorkspaceId() != null) {
-            Long requestedWorkspaceId = request.getWorkspaceId();
+        if (restrictToTaskIds && requestedWorkspaceId != null) {
             candidateTasks = candidateTasks.stream()
                     .filter(task -> Objects.equals(task.getWorkspaceId(), requestedWorkspaceId))
                     .toList();
         }
+        if (!blockedWorkspaceIds.isEmpty()) {
+            candidateTasks = candidateTasks.stream()
+                    .filter(task -> task.getWorkspaceId() == null || !blockedWorkspaceIds.contains(task.getWorkspaceId()))
+                    .toList();
+        }
 
         Map<Long, String> categoryTypesById = new HashMap<>();
-        categoryRepository.findByUserId(userId).forEach(category ->
-                categoryTypesById.put(category.getId(), normalizeCategoryType(category.getName())));
+        Map<Long, String> categoryColorsById = new HashMap<>();
+        categoryRepository.findByUserId(userId).forEach(category -> {
+            categoryTypesById.put(category.getId(), normalizeCategoryType(category.getName()));
+            if (category.getColorCode() != null && !category.getColorCode().isBlank()) {
+                categoryColorsById.put(category.getId(), category.getColorCode().trim());
+            }
+        });
 
         // Keep locked tasks and fixed appointments out of the flexible scheduling pass.
         candidateTasks = candidateTasks.stream()
@@ -1552,12 +1827,13 @@ public class AiServiceImpl implements AiService {
 
         List<AutoScheduleDto.ScheduledTaskProposal> proposals = new ArrayList<>();
         Set<Long> fixedTaskIds = new HashSet<>();
-        List<ScheduleSlot> freeSlots = isWorkDay
+        List<ScheduleSlot> freeSlots = canScheduleDay
                 ? buildFreeSlots(dayStart, dayEnd, breakWindow, existingBlocks, bufferMinutes)
                 : new ArrayList<>();
 
-        // Fixed tasks retain their exact time. They are never moved by the flexible scheduler.
+        // Fixed tasks retain their exact time unless user explicitly enables aiAutoMoveFixedTasks.
         List<CongViec> fixedTasks = candidateTasks.stream().filter(this::isFixedTask).toList();
+        List<CongViec> relocatableFixedTasks = new ArrayList<>();
         List<ScheduleSlot> acceptedFixedSlots = new ArrayList<>();
         for (CongViec task : fixedTasks) {
             OffsetDateTime fixedStart = task.getFixedStartTime();
@@ -1576,6 +1852,9 @@ public class AiServiceImpl implements AiService {
                             fixedStart.minusMinutes(bufferMinutes), fixedEnd.plusMinutes(bufferMinutes))
                     || hasOverlapSlots(acceptedFixedSlots,
                             fixedStart.minusMinutes(bufferMinutes), fixedEnd.plusMinutes(bufferMinutes))) {
+                if (aiAutoMoveFixedTasks) {
+                    relocatableFixedTasks.add(task);
+                }
                 continue;
             }
 
@@ -1586,13 +1865,28 @@ public class AiServiceImpl implements AiService {
                     "Giữ nguyên khung giờ cố định đã chọn."));
         }
 
-        ScheduleSlot peakWindow = isWorkDay
+        ScheduleSlot peakWindow = canScheduleDay
                 ? resolvePeakWindow(pref, targetDate, scheduleZone, workStart, workEnd)
                 : null;
-        List<CongViec> flexibleTasks = candidateTasks.stream()
-                .filter(task -> !isFixedTask(task))
-                .limit(500)
-                .toList();
+        // Học khung giờ ưa thích theo từng danh mục từ lịch sử nhatkyai của tài khoản này
+        Map<String, Integer> learnedHoursByCategory = aiMemoryService.getLearnedPreferredHoursByCategory(userId);
+
+        List<CongViec> flexibleTasks = new ArrayList<>();
+        if (aiAutoFindSlot || restrictToTaskIds) {
+            candidateTasks.stream()
+                    .filter(task -> !isFixedTask(task))
+                    .filter(task -> {
+                        if (!isWeekendLeisureMode) return true;
+                        String ct = task.getCategoryId() != null
+                                ? categoryTypesById.getOrDefault(task.getCategoryId(), "WORK")
+                                : "WORK";
+                        return "HEALTH".equalsIgnoreCase(ct) || "LEISURE".equalsIgnoreCase(ct)
+                                || "ENTERTAINMENT".equalsIgnoreCase(ct) || "PERSONAL".equalsIgnoreCase(ct);
+                    })
+                    .limit(500)
+                    .forEach(flexibleTasks::add);
+        }
+        flexibleTasks.addAll(relocatableFixedTasks);
 
         for (CongViec task : flexibleTasks) {
             Integer configuredDuration = task.getEstimatedDurationMinutes();
@@ -1601,13 +1895,82 @@ public class AiServiceImpl implements AiService {
                 continue;
             }
 
-            SlotChoice choice = findBestSlot(freeSlots, duration, isFocusTask(task), peakWindow);
-            if (choice == null) continue;
+            String catType = task.getCategoryId() != null
+                    ? categoryTypesById.getOrDefault(task.getCategoryId(), "WORK")
+                    : "WORK";
+            Integer learnedHour = learnedHoursByCategory.get(catType);
+            ScheduleSlot preferredWindow = peakWindow;
+            boolean usedLearnedWindow = false;
+            if (!isFocusTask(task) && learnedHour != null && canScheduleDay) {
+                LocalTime prefStart = LocalTime.of(Math.max(workStart.getHour(), Math.min(workEnd.getHour() - 1, learnedHour)), 0);
+                LocalTime prefEnd = prefStart.plusHours(2).isAfter(workEnd) ? workEnd : prefStart.plusHours(2);
+                if (prefEnd.isAfter(prefStart)) {
+                    preferredWindow = new ScheduleSlot(
+                            targetDate.atTime(prefStart).atZone(scheduleZone).toOffsetDateTime(),
+                            targetDate.atTime(prefEnd).atZone(scheduleZone).toOffsetDateTime());
+                    usedLearnedWindow = true;
+                }
+            }
+
+            boolean wantsPreferredWindow = isFocusTask(task) || usedLearnedWindow;
+            ScheduleSlotOptimizer.TaskRequirement requirement = new ScheduleSlotOptimizer.TaskRequirement(
+                    duration,
+                    resolveSameDayDeadline(task, targetDate, scheduleZone),
+                    wantsPreferredWindow && preferredWindow != null
+                            ? new ScheduleSlotOptimizer.Slot(preferredWindow.start(), preferredWindow.end())
+                            : null,
+                    resolveUrgencyWeight(task, targetDate, scheduleZone));
+            List<ScheduleSlotOptimizer.Slot> optimizerSlots = freeSlots.stream()
+                    .map(slot -> new ScheduleSlotOptimizer.Slot(slot.start(), slot.end()))
+                    .toList();
+            ScheduleSlotOptimizer.Choice choice = ScheduleSlotOptimizer.findBestSlot(
+                    optimizerSlots, requirement, dayStart, bufferMinutes);
+            if (choice == null) {
+                // Nếu người dùng bật "Cho phép chia nhỏ công việc dài" (mỗi phiên >= 60 phút) và không phải việc cố định
+                if (aiAllowSplitLongTasks && !isFixedTask(task) && duration >= 120) {
+                    int remainingMinutes = duration;
+                    int sessionIndex = 1;
+                    while (remainingMinutes >= 15 && !freeSlots.isEmpty()) {
+                        int chunk = (remainingMinutes > 60 && remainingMinutes <= 85)
+                                ? remainingMinutes
+                                : Math.min(remainingMinutes, 60);
+                        ScheduleSlotOptimizer.TaskRequirement chunkReq = new ScheduleSlotOptimizer.TaskRequirement(
+                                chunk,
+                                requirement.deadline(),
+                                requirement.preferredWindow(),
+                                requirement.urgencyWeight());
+                        List<ScheduleSlotOptimizer.Slot> curSlots = freeSlots.stream()
+                                .map(slot -> new ScheduleSlotOptimizer.Slot(slot.start(), slot.end()))
+                                .toList();
+                        ScheduleSlotOptimizer.Choice chunkChoice = ScheduleSlotOptimizer.findBestSlot(
+                                curSlots, chunkReq, dayStart, bufferMinutes);
+                        if (chunkChoice == null) break;
+                        OffsetDateTime cStart = chunkChoice.start();
+                        OffsetDateTime cEnd = cStart.plusMinutes(chunk);
+                        proposals.add(buildScheduleProposal(task, cStart, cEnd, categoryTypesById,
+                                "Tự động chia nhỏ công việc dài (Phiên " + sessionIndex + ", " + chunk + " phút)."));
+                        reserveSlot(freeSlots, chunkChoice.slotIndex(), cStart, cEnd, bufferMinutes);
+                        remainingMinutes -= chunk;
+                        sessionIndex++;
+                    }
+                }
+                continue;
+            }
 
             OffsetDateTime slotStart = choice.start();
             OffsetDateTime slotEnd = slotStart.plusMinutes(duration);
-            String rationale = generateRationale(task, slotStart, scheduleZone);
-            if (isFocusTask(task) && peakWindow != null && !slotStart.isBefore(peakWindow.start())
+            String rationale = isFixedTask(task)
+                    ? "Đã tự động dời khung giờ cố định bị trùng sang khoảng trống khả dụng (theo thiết lập Quyền AI)."
+                    : generateRationale(task, slotStart, scheduleZone);
+            if (!choice.meetsDeadline()) {
+                rationale += " Không còn khung trống trước hạn chót, đã xếp vào khung sớm nhất có thể.";
+            } else if (requirement.deadline() != null) {
+                rationale += " Đảm bảo hoàn thành trước hạn chót trong ngày.";
+            }
+            if (usedLearnedWindow && preferredWindow != null && !slotStart.isBefore(preferredWindow.start())
+                    && slotEnd.compareTo(preferredWindow.end()) <= 0) {
+                rationale += String.format(" Khớp thói quen lịch sử AI (~%02d:00).", learnedHour);
+            } else if (isFocusTask(task) && peakWindow != null && !slotStart.isBefore(peakWindow.start())
                     && slotEnd.compareTo(peakWindow.end()) <= 0) {
                 rationale += " Ưu tiên khung giờ hiệu suất cao đã cài đặt.";
             }
@@ -1630,7 +1993,9 @@ public class AiServiceImpl implements AiService {
                         .startTime(proposal.getStartTime())
                         .endTime(proposal.getEndTime())
                         .isAutoScheduled(!fixedTaskIds.contains(task.getId()))
-                        .colorCode("#6C5CE7")
+                        .colorCode(task.getCategoryId() != null
+                                ? categoryColorsById.getOrDefault(task.getCategoryId(), "#426C67")
+                                : "#426C67")
                         .note(fixedTaskIds.contains(task.getId()) ? "Giữ nguyên khung giờ cố định." :
                                 "Tự động xếp lịch: " + proposal.getSlotRationale())
                         .isLocked(Boolean.TRUE.equals(task.getIsLocked()))
@@ -1638,21 +2003,28 @@ public class AiServiceImpl implements AiService {
             }
         }
 
-        int remainingUnscheduled = Math.max(0, candidateTasks.size() - proposals.size());
-        String summary = buildScheduleSummary(targetDate, isWorkDay, proposals.size(),
+        Set<Long> scheduledTaskIds = proposals.stream()
+                .map(AutoScheduleDto.ScheduledTaskProposal::getTaskId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        int remainingUnscheduled = Math.max(0, candidateTasks.size() - scheduledTaskIds.size());
+        String summary = buildScheduleSummary(targetDate, isWorkDay, isWeekendLeisureMode, proposals.size(),
                 remainingUnscheduled, bufferMinutes, pref);
 
-        try {
-            NhatKyAi aiLog = NhatKyAi.builder()
-                    .userId(userId)
-                    .actionType("AUTO_SCHEDULE")
-                    .promptInput("AUTO_SCHEDULE " + targetDate + " tasks=" + proposals.size())
-                    .aiResponse("{\"scheduledCount\":" + proposals.size() + "}")
-                    .status("SUCCESS")
-                    .executionTimeMs(System.currentTimeMillis() - startTime)
-                    .build();
-            aiSchedulingLogRepository.save(aiLog);
-        } catch (Exception ignored) {}
+        aiMemoryService.recordLog(
+                userId,
+                Boolean.TRUE.equals(request.getApplyImmediately()) ? "AUTO_SCHEDULE_APPLY" : "AUTO_SCHEDULE",
+                "Tự động xếp lịch ngày " + targetDate + " (" + proposals.size() + " công việc)",
+                Map.of(
+                        "targetDate", targetDate.toString(),
+                        "applied", Boolean.TRUE.equals(request.getApplyImmediately()) && !proposals.isEmpty(),
+                        "scheduledCount", proposals.size(),
+                        "remainingUnscheduled", remainingUnscheduled,
+                        "proposals", proposals
+                ),
+                "SUCCESS",
+                System.currentTimeMillis() - startTime
+        );
 
         return AutoScheduleDto.Response.builder()
                 .targetDate(targetDate.toString())
@@ -1669,7 +2041,7 @@ public class AiServiceImpl implements AiService {
             try {
                 return ZoneId.of(preference.getTimeZone().trim());
             } catch (DateTimeException ignored) {
-                log.warn("Múi giờ trong thiết lập không hợp lệ; dùng Asia/Ho_Chi_Minh cho lịch tự động.");
+                log.warn("Mui gio trong thiet lap khong hop le; dung Asia/Ho_Chi_Minh cho lich tu dong.");
             }
         }
         return VIETNAM_ZONE;
@@ -1703,6 +2075,7 @@ public class AiServiceImpl implements AiService {
 
     private ScheduleSlot resolveBreakWindow(
             AutoScheduleDto request,
+            CaiDatNguoiDung pref,
             LocalDate targetDate,
             ZoneId zone,
             OffsetDateTime dayStart,
@@ -1710,8 +2083,12 @@ public class AiServiceImpl implements AiService {
         String startText = request.getBreakStartTime();
         String endText = request.getBreakEndTime();
         if ((startText == null || startText.isBlank()) && (endText == null || endText.isBlank())) {
-            startText = "12:00";
-            endText = "13:00";
+            LocalTime prefStart = (pref != null && pref.getLunchBreakStart() != null)
+                    ? pref.getLunchBreakStart() : LocalTime.of(12, 0);
+            LocalTime prefEnd = (pref != null && pref.getLunchBreakEnd() != null)
+                    ? pref.getLunchBreakEnd() : LocalTime.of(13, 0);
+            startText = String.format("%02d:%02d", prefStart.getHour(), prefStart.getMinute());
+            endText = String.format("%02d:%02d", prefEnd.getHour(), prefEnd.getMinute());
         } else if (startText == null || startText.isBlank() || endText == null || endText.isBlank()) {
             throw new IllegalArgumentException("Cần chọn đầy đủ giờ bắt đầu và kết thúc giờ nghỉ.");
         }
@@ -1818,6 +2195,10 @@ public class AiServiceImpl implements AiService {
                 preferredStart = LocalTime.of(17, 0);
                 preferredEnd = workEnd;
             }
+            case "ALL_DAY" -> {
+                preferredStart = workStart;
+                preferredEnd = workEnd;
+            }
             default -> {
                 preferredStart = workStart;
                 preferredEnd = LocalTime.NOON;
@@ -1868,22 +2249,23 @@ public class AiServiceImpl implements AiService {
         return free;
     }
 
-    private SlotChoice findBestSlot(List<ScheduleSlot> freeSlots, int duration, boolean focus, ScheduleSlot peakWindow) {
-        if (focus && peakWindow != null) {
-            for (int i = 0; i < freeSlots.size(); i++) {
-                ScheduleSlot slot = freeSlots.get(i);
-                OffsetDateTime candidateStart = slot.start().isAfter(peakWindow.start()) ? slot.start() : peakWindow.start();
-                OffsetDateTime candidateEnd = candidateStart.plusMinutes(duration);
-                OffsetDateTime latestEnd = slot.end().isBefore(peakWindow.end()) ? slot.end() : peakWindow.end();
-                if (!candidateStart.isBefore(latestEnd)) continue;
-                if (!candidateEnd.isAfter(latestEnd)) return new SlotChoice(i, candidateStart);
-            }
-        }
-        for (int i = 0; i < freeSlots.size(); i++) {
-            ScheduleSlot slot = freeSlots.get(i);
-            if (!slot.start().plusMinutes(duration).isAfter(slot.end())) return new SlotChoice(i, slot.start());
-        }
-        return null;
+    /** Hạn chót chỉ ràng buộc cứng khi rơi đúng ngày đang xếp lịch (việc quá hạn được xử lý qua độ khẩn). */
+    private OffsetDateTime resolveSameDayDeadline(CongViec task, LocalDate targetDate, ZoneId zone) {
+        if (task.getDueDate() == null) return null;
+        LocalDate dueDate = task.getDueDate().atZoneSameInstant(zone).toLocalDate();
+        return dueDate.equals(targetDate) ? task.getDueDate() : null;
+    }
+
+    /** Hệ số kéo việc về sớm: quá hạn / hạn hôm nay rất gấp, Q3/Q4 thoải mái để nhường giờ đẹp. */
+    private double resolveUrgencyWeight(CongViec task, LocalDate targetDate, ZoneId zone) {
+        int deadline = deadlineRank(task, targetDate, zone);
+        if (deadline <= 1) return 3.0;
+        if (deadline == 2) return 1.6;
+        int quadrant = getQuadrantRank(task.getEisenhowerQuadrant(), task.getPriority());
+        if (quadrant == 1) return 1.4;
+        if (quadrant == 2) return 0.8;
+        if (quadrant == 3) return 0.5;
+        return 0.25;
     }
 
     private void reserveSlot(
@@ -1893,7 +2275,8 @@ public class AiServiceImpl implements AiService {
             OffsetDateTime end,
             int bufferMinutes) {
         ScheduleSlot original = freeSlots.remove(slotIndex);
-        if (start.isAfter(original.start())) freeSlots.add(new ScheduleSlot(original.start(), start));
+        OffsetDateTime previousAvailableEnd = start.minusMinutes(bufferMinutes);
+        if (previousAvailableEnd.isAfter(original.start())) freeSlots.add(new ScheduleSlot(original.start(), previousAvailableEnd));
         OffsetDateTime nextAvailable = end.plusMinutes(bufferMinutes);
         if (original.end().isAfter(nextAvailable)) freeSlots.add(new ScheduleSlot(nextAvailable, original.end()));
         freeSlots.sort(Comparator.comparing(ScheduleSlot::start));
@@ -1960,17 +2343,28 @@ public class AiServiceImpl implements AiService {
     private String buildScheduleSummary(
             LocalDate date,
             boolean workDay,
+            boolean weekendLeisureMode,
             int scheduledCount,
             int remainingCount,
             int bufferMinutes,
             CaiDatNguoiDung preference) {
         String dateText = date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"));
+        if (weekendLeisureMode) {
+            return String.format("Cuối tuần (%s): đã xếp %d hoạt động cá nhân, sức khỏe hoặc giải trí theo khoảng nghỉ %d phút; còn %d việc chưa có khung phù hợp.",
+                    dateText, scheduledCount, bufferMinutes, remainingCount);
+        }
         if (!workDay) {
             return String.format("Ngày %s không nằm trong ngày làm việc đã cài đặt. Lịch cố định được giữ nguyên; không xếp thêm việc linh hoạt.", dateText);
         }
-        String peak = preference != null && preference.getPeakProductivityTime() != null
-                ? preference.getPeakProductivityTime().trim().toLowerCase(Locale.ROOT)
-                : "buổi sáng";
+        String rawPeak = preference != null && preference.getPeakProductivityTime() != null
+                ? preference.getPeakProductivityTime().trim().toUpperCase(Locale.ROOT)
+                : "MORNING";
+        String peak = switch (rawPeak) {
+            case "AFTERNOON" -> "buổi chiều";
+            case "EVENING" -> "buổi tối";
+            case "ALL_DAY" -> "cả ngày";
+            default -> "buổi sáng";
+        };
         return String.format("Đã xếp %d việc cho ngày %s theo hạn chót, mức ưu tiên và ma trận Eisenhower; việc cần tập trung được ưu tiên vào khung hiệu suất cao (%s). Đã chừa %d phút giữa các phiên; còn %d việc chưa có khung phù hợp.",
                 scheduledCount, dateText, peak, bufferMinutes, remainingCount);
     }
@@ -1994,8 +2388,10 @@ public class AiServiceImpl implements AiService {
             case "DONT_DO" -> "Xếp việc Q4 sau khi đã phân bổ các nhiệm vụ ưu tiên hơn.";
             default -> "Xếp theo mức ưu tiên và khung giờ còn trống.";
         };
-        if ("URGENT".equalsIgnoreCase(task.getPriority()) || "HIGH".equalsIgnoreCase(task.getPriority())) {
-            rationale += " Mức ưu tiên " + task.getPriority().toLowerCase(Locale.ROOT) + ".";
+        if ("URGENT".equalsIgnoreCase(task.getPriority())) {
+            rationale += " Mức ưu tiên khẩn cấp.";
+        } else if ("HIGH".equalsIgnoreCase(task.getPriority())) {
+            rationale += " Mức ưu tiên cao.";
         }
         if (task.getDueDate() != null) {
             String deadline = task.getDueDate().atZoneSameInstant(zone)
@@ -2003,6 +2399,240 @@ public class AiServiceImpl implements AiService {
             rationale += " Hạn chót: " + deadline + ".";
         }
         return rationale;
+    }
+
+    @Override
+    public AiNoteSummaryDto.Response summarizeNotes(Long userId, AiNoteSummaryDto.Request request) {
+        long startMs = System.currentTimeMillis();
+        if (userId == null) {
+            throw new IllegalArgumentException("Yêu cầu cần phiên đăng nhập hợp lệ.");
+        }
+        String customPrompt = request != null && request.prompt() != null ? request.prompt().trim() : "";
+        if (customPrompt.length() > 2000) {
+            throw new IllegalArgumentException("Yêu cầu tổng hợp ghi chú không được vượt quá 2.000 ký tự.");
+        }
+        if (noteRepository == null) {
+            return new AiNoteSummaryDto.Response(
+                    "Chưa có dữ liệu ghi chú khả dụng.",
+                    List.of(),
+                    List.of(),
+                    0,
+                    0,
+                    "none"
+            );
+        }
+
+        List<KhongGianLamViec> userWorkspaces = workspaceRepository.findByUserIdOrderByIdAsc(userId);
+        Set<Long> blockedWorkspaceIds = userWorkspaces.stream()
+                .filter(ws -> Boolean.FALSE.equals(ws.getAiAllowed()) || "TEAM".equalsIgnoreCase(ws.getWorkspaceType()))
+                .map(KhongGianLamViec::getId)
+                .collect(Collectors.toSet());
+
+        if (request != null && request.workspaceId() != null) {
+            Long reqWsId = request.workspaceId();
+            KhongGianLamViec targetWs = userWorkspaces.stream()
+                    .filter(ws -> Objects.equals(ws.getId(), reqWsId))
+                    .findFirst()
+                    .orElse(null);
+            if (targetWs == null) {
+                throw new AccessDeniedException("Bạn không có quyền truy cập không gian làm việc này.");
+            }
+            if (blockedWorkspaceIds.contains(reqWsId)) {
+                throw new AccessDeniedException("Không gian này đang tắt quyền trợ lý AI để bảo vệ dữ liệu riêng tư.");
+            }
+        }
+
+        List<GhiChu> eligibleNotes = new ArrayList<>();
+        int skippedLockedCount = 0;
+
+        if (request != null && request.noteId() != null) {
+            GhiChu single = noteRepository.findByIdAndUserIdAndIsDeletedFalse(request.noteId(), userId)
+                    .orElseThrow(() -> new com.taskmanager.exception.ResourceNotFoundException(
+                            "Không tìm thấy ghi chú #" + request.noteId()));
+            if (Boolean.TRUE.equals(single.getIsLocked())) {
+                throw new AccessDeniedException("Không thể dùng AI tổng hợp ghi chú đang khóa riêng tư.");
+            }
+            if (single.getWorkspaceId() != null && blockedWorkspaceIds.contains(single.getWorkspaceId())) {
+                throw new AccessDeniedException("Không gian chứa ghi chú này đang tắt quyền trợ lý AI để bảo vệ dữ liệu riêng tư.");
+            }
+            eligibleNotes.add(single);
+        } else {
+            List<GhiChu> rawNotes = (request != null && request.workspaceId() != null)
+                    ? noteRepository.findByUserIdAndWorkspaceIdAndIsDeletedFalseOrderByIsPinnedDescUpdatedAtDesc(
+                            userId, request.workspaceId())
+                    : noteRepository.findByUserIdAndIsDeletedFalseOrderByIsPinnedDescUpdatedAtDesc(userId);
+
+            for (GhiChu note : rawNotes) {
+                if (note.getWorkspaceId() != null && blockedWorkspaceIds.contains(note.getWorkspaceId())) {
+                    continue;
+                }
+                if (Boolean.TRUE.equals(note.getIsLocked())) {
+                    skippedLockedCount++;
+                    continue;
+                }
+                String body = resolveNoteBodyText(note);
+                String title = note.getTitle() != null ? note.getTitle().trim() : "";
+                if (title.isEmpty() && body.isEmpty()) {
+                    continue;
+                }
+                eligibleNotes.add(note);
+                if (eligibleNotes.size() >= 15) {
+                    break;
+                }
+            }
+        }
+
+        if (eligibleNotes.isEmpty()) {
+            String emptyMsg = skippedLockedCount > 0
+                    ? String.format("Không có ghi chú công khai nào để tổng hợp (đã bỏ qua %d ghi chú đang khóa riêng tư).", skippedLockedCount)
+                    : "Bạn chưa có ghi chú nào có nội dung trong không gian này để tổng hợp.";
+            return new AiNoteSummaryDto.Response(emptyMsg, List.of(), List.of(), 0, skippedLockedCount, "none");
+        }
+
+        StringBuilder noteCorpus = new StringBuilder();
+        for (int i = 0; i < eligibleNotes.size(); i++) {
+            GhiChu n = eligibleNotes.get(i);
+            String title = (n.getTitle() != null && !n.getTitle().isBlank()) ? n.getTitle().trim() : "Không tiêu đề";
+            String body = limitText(resolveNoteBodyText(n), 1200);
+            String entry = String.format("%d) [%s%s] %s\n",
+                    i + 1,
+                    title,
+                    Boolean.TRUE.equals(n.getIsPinned()) ? " · Ghim" : "",
+                    body.isEmpty() ? "(Chưa có nội dung)" : body);
+            if (noteCorpus.length() + entry.length() > 12_000) {
+                break;
+            }
+            noteCorpus.append(entry);
+        }
+
+        String systemInstruction = """
+                Vai trò: Bạn là Trợ lý tổng hợp kiến thức SmartTask AI.
+                Nhiệm vụ: Đọc kỹ các ghi chú cá nhân được cung cấp và tổng hợp ngắn gọn, súc tích, thực tế bằng tiếng Việt.
+                Trả về đúng định dạng JSON (không giải thích ngoài JSON):
+                {
+                  "summary": "Đoạn tóm tắt tổng quan 2-4 câu nêu rõ bức tranh chung hoặc chủ đề chính của ghi chú.",
+                  "keyPoints": ["Ý chính ngắn gọn 1", "Ý chính ngắn gọn 2"],
+                  "actionItems": [
+                    {
+                      "title": "Việc cần làm rút ra từ ghi chú (nếu có, tối đa 5 mục)",
+                      "priority": "LOW|MEDIUM|HIGH|URGENT",
+                      "categoryType": "WORK|STUDY|HEALTH|ENTERTAINMENT",
+                      "estimatedDurationMinutes": 30
+                    }
+                  ]
+                }
+                Nếu ghi chú không có việc cần làm rõ ràng, trả về "actionItems": [].
+                """;
+
+        String userPrompt = (!customPrompt.isEmpty() ? "Trọng tâm người dùng hỏi: " + customPrompt + "\n\n" : "")
+                + "Danh sách ghi chú (" + eligibleNotes.size() + " mục):\n" + noteCorpus;
+
+        AiNoteSummaryDto.Response finalResponse = null;
+        if (geminiApiClient.isConfigured()) {
+            Optional<GeminiApiClient.GeneratedContent> aiOut = geminiApiClient.generateJson(
+                    GeminiApiClient.AiTask.GENERAL, systemInstruction, userPrompt);
+            if (aiOut.isPresent()) {
+                try {
+                    String jsonText = GeminiApiClient.extractJsonString(aiOut.get().text());
+                    JsonNode root = objectMapper.readTree(jsonText);
+                    String summary = root.path("summary").asString("").trim();
+                    List<String> keyPoints = new ArrayList<>();
+                    JsonNode kpNode = root.path("keyPoints");
+                    if (kpNode.isArray()) {
+                        for (JsonNode kp : kpNode) {
+                            String txt = kp.asString("").trim();
+                            if (!txt.isEmpty() && keyPoints.size() < 8) {
+                                keyPoints.add(txt);
+                            }
+                        }
+                    }
+                    List<AiNoteSummaryDto.ActionItem> actionItems = new ArrayList<>();
+                    JsonNode aiNode = root.path("actionItems");
+                    if (aiNode.isArray()) {
+                        for (JsonNode act : aiNode) {
+                            String actTitle = act.path("title").asString("").trim();
+                            if (actTitle.length() < 2 || actionItems.size() >= 6) continue;
+                            int dur = act.path("estimatedDurationMinutes").asInt(45);
+                            if (dur < 10 || dur > 480) dur = 45;
+                            actionItems.add(new AiNoteSummaryDto.ActionItem(
+                                    limitText(actTitle, 200),
+                                    normalizeAiPriority(act.path("priority").asString("MEDIUM")),
+                                    normalizeAiCategory(act.path("categoryType").asString("WORK")),
+                                    dur
+                            ));
+                        }
+                    }
+                    if (!summary.isEmpty()) {
+                        finalResponse = new AiNoteSummaryDto.Response(
+                                summary,
+                                keyPoints,
+                                actionItems,
+                                eligibleNotes.size(),
+                                skippedLockedCount,
+                                aiOut.get().model()
+                        );
+                    }
+                } catch (Exception e) {
+                    log.warn("Loi phan tich JSON tong hop ghi chu ({}).", e.getClass().getSimpleName());
+                }
+            }
+        }
+
+        if (finalResponse == null) {
+            finalResponse = buildHeuristicNoteSummary(eligibleNotes, skippedLockedCount);
+        }
+
+        aiMemoryService.recordLog(
+                userId,
+                "NOTE_SUMMARY",
+                customPrompt.isEmpty()
+                        ? String.format("Tổng hợp %d ghi chú", eligibleNotes.size())
+                        : customPrompt,
+                Map.of(
+                        "noteCount", eligibleNotes.size(),
+                        "skippedLockedCount", skippedLockedCount,
+                        "modelUsed", finalResponse.modelUsed(),
+                        "summary", limitText(finalResponse.summary(), 500)
+                ),
+                "SUCCESS",
+                System.currentTimeMillis() - startMs
+        );
+        log.info("Da tong hop {} ghi chu bang AI (bo qua {} ghi chu khoa) cho user {}.",
+                eligibleNotes.size(), skippedLockedCount, userId);
+
+        return finalResponse;
+    }
+
+    private String resolveNoteBodyText(GhiChu note) {
+        if (note == null) return "";
+        if (note.getPlainText() != null && !note.getPlainText().isBlank()) {
+            return note.getPlainText().trim();
+        }
+        return NoteHtmlSanitizer.extractPlainText(note.getContentHtml());
+    }
+
+    private AiNoteSummaryDto.Response buildHeuristicNoteSummary(List<GhiChu> notes, int skippedLockedCount) {
+        List<String> keyPoints = new ArrayList<>();
+        for (int i = 0; i < Math.min(notes.size(), 6); i++) {
+            GhiChu n = notes.get(i);
+            String title = (n.getTitle() != null && !n.getTitle().isBlank()) ? n.getTitle().trim() : "Ghi chú";
+            String body = resolveNoteBodyText(n).replaceAll("\\s+", " ").trim();
+            String preview = body.isEmpty() ? "Chưa có nội dung chi tiết." : limitText(body, 110);
+            keyPoints.add(title + ": " + preview);
+        }
+        String summary = String.format(
+                "Đã rà soát %d ghi chú gần nhất%s. Bạn có thể xem lại các ý trọng tâm bên dưới hoặc nhờ AI bóc tách thành việc cụ thể.",
+                notes.size(),
+                skippedLockedCount > 0 ? " (đã bỏ qua " + skippedLockedCount + " ghi chú riêng tư)" : ""
+        );
+        return new AiNoteSummaryDto.Response(
+                summary,
+                keyPoints,
+                List.of(),
+                notes.size(),
+                skippedLockedCount,
+                "heuristic-fallback"
+        );
     }
 
 }

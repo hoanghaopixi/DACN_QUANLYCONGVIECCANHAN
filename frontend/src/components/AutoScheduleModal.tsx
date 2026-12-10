@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X, Sparkles, CheckCircle2,
@@ -8,6 +8,7 @@ import { AutoScheduleResponse } from '../types';
 import { autoScheduleService } from '../services/autoScheduleService';
 import { aiPrivacyService } from '../services/aiPrivacyService';
 import { useModalAnimation } from '../hooks/useModalAnimation';
+import { formatApiErrorMessage } from '../utils/apiErrorHandler';
 
 interface AutoScheduleModalProps {
   isOpen: boolean;
@@ -47,6 +48,7 @@ export default function AutoScheduleModal({
     breakStartTime: string;
     breakEndTime: string;
   } | null>(null);
+  const backdropMouseDownRef = useRef(false);
 
   const getBreakTimeSettings = () => {
     try {
@@ -67,7 +69,17 @@ export default function AutoScheduleModal({
   };
 
   useEffect(() => {
-    if (!shouldRender) return;
+    setPreviewResult(null);
+    setPreviewContext(null);
+  }, [workspaceId]);
+
+  useEffect(() => {
+    if (!shouldRender) {
+      setPreviewResult(null);
+      setPreviewContext(null);
+      backdropMouseDownRef.current = false;
+      return;
+    }
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
@@ -75,13 +87,24 @@ export default function AutoScheduleModal({
     };
   }, [shouldRender]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isLoading && !isApplying) {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isLoading, isApplying, onClose]);
+
   if (!shouldRender || typeof document === 'undefined') return null;
 
   const isWorkspaceAllowed = aiPrivacyService.isWorkspaceAllowed(workspaceId);
 
   const handleGeneratePreview = async () => {
     if (!isWorkspaceAllowed) {
-      onShowToast(' Không gian này đang bị khóa quyền riêng tư để bảo vệ dữ liệu bí mật.');
+      onShowToast('Không gian này đang bị khóa quyền riêng tư để bảo vệ dữ liệu bí mật.');
       return;
     }
     setIsLoading(true);
@@ -98,11 +121,11 @@ export default function AutoScheduleModal({
       if (res.proposals.length === 0) {
         onShowToast('Không có công việc nào cần xếp lịch hoặc không còn khoảng trống phù hợp!');
       } else {
-        onShowToast(` Đã tìm thấy ${res.proposals.length} vị trí sắp xếp tối ưu!`);
+        onShowToast(`Đã tìm thấy ${res.proposals.length} vị trí sắp xếp tối ưu!`);
       }
     } catch (err) {
       console.error('Lỗi khi chạy tự động xếp lịch:', err);
-      onShowToast('Lỗi khi gọi trợ lý AI xếp lịch!');
+      onShowToast(formatApiErrorMessage(err, 'Lỗi khi gọi trợ lý AI xếp lịch!'));
     } finally {
       setIsLoading(false);
     }
@@ -129,7 +152,7 @@ export default function AutoScheduleModal({
       onClose();
     } catch (err) {
       console.error('Lỗi khi áp dụng lịch trình:', err);
-      onShowToast('Lỗi khi lưu lịch trình vào máy chủ!');
+      onShowToast(formatApiErrorMessage(err, 'Không thể áp dụng lịch trình lúc này. Vui lòng thử lại!'));
     } finally {
       setIsApplying(false);
     }
@@ -143,7 +166,16 @@ export default function AutoScheduleModal({
 
   return createPortal(
     <div
-      onClick={onClose}
+      onMouseDown={(e) => {
+        backdropMouseDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const startedOnBackdrop = backdropMouseDownRef.current;
+        backdropMouseDownRef.current = false;
+        if (startedOnBackdrop && e.target === e.currentTarget && !isLoading && !isApplying) {
+          onClose();
+        }
+      }}
       style={{
         position: 'fixed',
         inset: 0,
@@ -154,11 +186,14 @@ export default function AutoScheduleModal({
         justifyContent: 'center',
         zIndex: 9999,
         padding: 16,
-        animation: isClosing ? 'modalBackdropFadeOut 0.22s ease-in forwards' : 'modalBackdropFadeIn 0.22s ease-out',
+        animation: isClosing ? 'modalBackdropFadeOut 0.2s ease-in forwards' : 'modalBackdropFadeIn 0.2s ease-out both',
         pointerEvents: isClosing ? 'none' : 'auto',
       }}
     >
       <div
+        onMouseDown={() => {
+          backdropMouseDownRef.current = false;
+        }}
         onClick={(e) => e.stopPropagation()}
         style={{
           background: 'var(--surface)',
@@ -172,8 +207,8 @@ export default function AutoScheduleModal({
           boxShadow: 'var(--shadow-lg)',
           overflow: 'hidden',
           animation: isClosing
-            ? 'modalSlideDown 0.22s cubic-bezier(0.4, 0, 1, 1) forwards'
-            : 'modalSlideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
+            ? 'modalSlideDown 0.2s cubic-bezier(0.4, 0, 1, 1) forwards'
+            : 'modalSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both',
         }}
       >
         {/* Header */}
@@ -283,8 +318,8 @@ export default function AutoScheduleModal({
                 width: '100%',
                 padding: '12px 20px',
                 borderRadius: 12,
-                background: 'linear-gradient(135deg, var(--primary), #3B82F6)',
-                color: '#fff',
+                background: 'var(--primary)',
+                color: 'var(--on-primary)',
                 fontSize: '0.92rem',
                 fontWeight: 700,
                 border: 'none',
@@ -293,7 +328,6 @@ export default function AutoScheduleModal({
                 justifyContent: 'center',
                 gap: 10,
                 cursor: isLoading ? 'not-allowed' : 'pointer',
-                boxShadow: '0 4px 14px rgba(108, 92, 231, 0.3)',
                 marginBottom: 16,
               }}
             >
@@ -319,10 +353,10 @@ export default function AutoScheduleModal({
                   padding: '12px 16px',
                   borderRadius: 12,
                   background: 'var(--primary-bg)',
-                  border: '1px solid rgba(108, 92, 231, 0.2)',
+                  border: '1px solid color-mix(in srgb, var(--primary) 26%, var(--border))',
                   marginBottom: 16,
                   fontSize: '0.84rem',
-                  color: 'var(--primary-dark)',
+                  color: 'var(--text)',
                   display: 'flex',
                   alignItems: 'flex-start',
                   gap: 10,
@@ -387,10 +421,12 @@ export default function AutoScheduleModal({
                       <div style={{ fontSize: '0.76rem', color: 'var(--text-3)', display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span
                           style={{
-                            padding: '2px 6px',
-                            borderRadius: 4,
-                            background: p.eisenhowerQuadrant === 'DO_FIRST' ? '#FEE2E2' : '#EDE9FE',
-                            color: p.eisenhowerQuadrant === 'DO_FIRST' ? '#DC2626' : '#4F46E5',
+                            padding: '2px 7px',
+                            borderRadius: 5,
+                            background: p.eisenhowerQuadrant === 'DO_FIRST'
+                              ? 'color-mix(in srgb, #EF4444 15%, var(--surface))'
+                              : 'color-mix(in srgb, #6366F1 15%, var(--surface))',
+                            color: p.eisenhowerQuadrant === 'DO_FIRST' ? '#EF4444' : 'var(--primary)',
                             fontWeight: 700,
                             fontSize: '0.7rem',
                           }}

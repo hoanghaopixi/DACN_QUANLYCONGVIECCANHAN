@@ -25,5 +25,7 @@ public interface TimeBlockRepository extends JpaRepository<KhoiThoiGian, Long> {
             "and (b.status is null or upper(b.status) not in ('CANCELLED', 'CANCELED', 'DELETED'))")
     List<Long> findScheduledTaskIdsByUserId(@Param("userId") Long userId);
 
+    List<KhoiThoiGian> findByTaskIdIn(List<Long> taskIds);
+    java.util.Optional<KhoiThoiGian> findFirstByTaskId(Long taskId);
     void deleteByTaskId(Long taskId);
 }

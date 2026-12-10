@@ -28,6 +28,7 @@ export interface TimeBlock {
   id: number;
   taskId?: number;
   workspaceId?: number;
+  categoryId?: number;
   title: string;
   description?: string;
   note?: string;
@@ -48,6 +49,52 @@ export interface TimeBlock {
   subtext?: string;
   colorOverride?: string;
   isLocked?: boolean;
+  locationName?: string;
+  latitude?: number;
+  longitude?: number;
+  mapUrl?: string;
+  enableNearbySuggestion?: boolean;
+  isShared?: boolean;
+  sharePermission?: 'OWNER' | 'EDITOR' | 'VIEWER';
+  sharedByName?: string;
+  sharedByEmail?: string;
+  shareCode?: string | null;
+  participantCount?: number;
+}
+
+export interface NearbyPlaceItem {
+  name: string;
+  address: string;
+  category: string;
+  latitude: number;
+  longitude: number;
+  distanceMeters: number;
+  distanceKm: number;
+  distanceLabel: string;
+  estimatedMinutes: number;
+  rating?: number | null;
+  ratingCount?: number | null;
+  placeId?: string | null;
+  cid?: string | null;
+  phone?: string | null;
+  googleMapsUrl: string;
+  directionsUrl: string;
+  source?: string;
+  visitCount?: number;
+  isFrequentPlace?: boolean;
+}
+
+export interface NearbySearchResponse {
+  eligible: boolean;
+  hasSpecificLocation: boolean;
+  detectedActivity?: string;
+  activityIcon?: string;
+  searchKeyword?: string;
+  userAreaName?: string;
+  dataProvider?: string;
+  googleMapsSearchUrl?: string;
+  totalFound: number;
+  places: NearbyPlaceItem[];
 }
 
 export interface ScheduledTaskProposal {
@@ -88,6 +135,7 @@ export interface ProductivityTaskItem {
   categoryColor: string;
   status: string;
   dueTimeStr: string;
+  isLocked?: boolean;
 }
 
 export interface ProductivityReport {
@@ -103,6 +151,7 @@ export interface ProductivityReport {
   completedTaskItems?: ProductivityTaskItem[];
   pendingTaskItems?: ProductivityTaskItem[];
   aiFeedback: string;
+  aiFeedbackGenerated?: boolean;
   aiStrengths: string;
   aiImprovementTips: string;
   pastWeekTrends: DailySummary[];
@@ -145,4 +194,5 @@ export interface UserStats {
   focusHours: number;
   focusLabel: string;
   freeSlots: number;
+  freeHours?: number;
 }

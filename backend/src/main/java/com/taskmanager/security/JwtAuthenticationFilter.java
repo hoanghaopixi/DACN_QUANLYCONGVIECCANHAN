@@ -2,6 +2,7 @@ package com.taskmanager.security;
 
 import com.taskmanager.entity.NguoiDung;
 import com.taskmanager.repository.UserRepository;
+import com.taskmanager.service.UserSessionService;
 import io.jsonwebtoken.JwtException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -24,6 +25,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtTokenService tokenService;
     private final UserRepository userRepository;
+    private final UserSessionService userSessionService;
 
     @Override
     protected void doFilterInternal(
@@ -37,7 +39,19 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
 
         try {
-            Long userId = tokenService.readUserId(authorization.substring(7).trim());
+            String jwt = authorization.substring(7).trim();
+            var claims = tokenService.parseClaims(jwt);
+            Long userId = Long.valueOf(claims.getSubject());
+            Object sidObj = claims.get("sid");
+            String sessionId = sidObj != null ? sidObj.toString() : null;
+            if (sessionId != null && !sessionId.isBlank()) {
+                if (!userSessionService.validateAndTouchSession(sessionId)) {
+                    SecurityContextHolder.clearContext();
+                    reject(response);
+                    return;
+                }
+                request.setAttribute("smarttask.sessionId", sessionId);
+            }
             NguoiDung user = userRepository.findById(userId).orElse(null);
             if (user == null || !Boolean.TRUE.equals(user.getIsActive())) {
                 reject(response);
