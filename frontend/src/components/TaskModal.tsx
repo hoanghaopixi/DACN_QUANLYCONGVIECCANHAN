@@ -1,17 +1,25 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X, Trash2, AlertTriangle, Sparkles,
-  CheckSquare, Loader2, Flame, CheckCircle2, Circle, EyeOff
+  Loader2, Flame, CheckCircle2, Circle, MapPin, ExternalLink, RotateCcw, Share2, Users, LogOut, Repeat, Plus
 } from 'lucide-react';
-import { Category, Priority, TaskStatus, EisenhowerQuadrant, RecurrenceRule, Subtask } from '../types';
+import { Category, Priority, TaskStatus, EisenhowerQuadrant, RecurrenceRule, Subtask, NearbyPlaceItem } from '../types';
 import { checkWorkHoursConstraint, WorkHoursValidationResult } from '../utils/workHoursConstraint';
 import { subtaskService } from '../services/subtaskService';
 import EyeLockIcon from './EyeLockIcon';
 import Time24Input from './Time24Input';
 import DateInput from './DateInput';
 import HoverSelect from './HoverSelect';
+import NearbyPlacesPopover from './NearbyPlacesPopover';
+import { evaluateLocationEligibility } from '../utils/locationEligibility';
+import { clampStartTime, ensureValidEndTime, isValidTimeRange } from '../utils/timeRange';
+import { locationService } from '../services/locationService';
 import { useModalAnimation } from '../hooks/useModalAnimation';
+import { classifyEisenhower } from '../utils/eisenhowerClassifier';
+import { formatApiErrorMessage } from '../utils/apiErrorHandler';
+import { authService } from '../services/authService';
+import GoogleAccountLinkModal from './GoogleAccountLinkModal';
 import './TaskModal.css';
 
 interface TaskModalProps {
@@ -19,6 +27,8 @@ interface TaskModalProps {
   onClose: () => void;
   onSave: (taskData: any) => Promise<any> | void;
   onDelete?: (id: number) => void;
+  onOpenShare?: (taskId: number, title?: string) => void;
+  onLeaveSharedTask?: (taskId: number) => Promise<void> | void;
   categories: Category[];
   initialData?: any;
 }
@@ -28,6 +38,8 @@ export default function TaskModal({
   onClose,
   onSave,
   onDelete,
+  onOpenShare,
+  onLeaveSharedTask,
   categories,
   initialData,
 }: TaskModalProps) {
@@ -36,6 +48,7 @@ export default function TaskModal({
   const [offHoursWarning, setOffHoursWarning] = useState<WorkHoursValidationResult | null>(null);
   const [title, setTitle] = useState('');
   const [categoryType, setCategoryType] = useState('WORK');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
   const getTodayStr = () => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -47,16 +60,47 @@ export default function TaskModal({
   const hasInvalidTimeRange = startTime !== '' && endTime !== '' && endTime <= startTime;
   const [priority, setPriority] = useState<Priority>('MEDIUM');
   const [eisenhowerQuadrant, setEisenhowerQuadrant] = useState<EisenhowerQuadrant>('SCHEDULE');
+  const [isQuadrantManual, setIsQuadrantManual] = useState(false);
   const [status, setStatus] = useState<TaskStatus>('TODO');
   const [isRecurring, setIsRecurring] = useState(false);
   const [recurrenceRule, setRecurrenceRule] = useState<RecurrenceRule>('DAILY');
   const [note, setNote] = useState('');
   const [isLocked, setIsLocked] = useState(false);
+  const [locationName, setLocationName] = useState('');
+  const [latitude, setLatitude] = useState<number | undefined>(undefined);
+  const [longitude, setLongitude] = useState<number | undefined>(undefined);
+  const [mapUrl, setMapUrl] = useState<string | undefined>(undefined);
+  const [nearbyAnchorRect, setNearbyAnchorRect] = useState<DOMRect | null>(null);
 
   // Subtasks state
   const [subtasks, setSubtasks] = useState<Subtask[]>([]);
   const [newSubtaskTitle, setNewSubtaskTitle] = useState('');
   const [isGeneratingSubtasks, setIsGeneratingSubtasks] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isGoogleLinkModalOpen, setIsGoogleLinkModalOpen] = useState(false);
+
+  // Real-time 2-axis Eisenhower suggestion
+  const eisenhowerAuto = useMemo(
+    () =>
+      classifyEisenhower({
+        title,
+        note,
+        categoryType,
+        priority,
+        date,
+        startTime,
+        isRecurring,
+      }),
+    [title, note, categoryType, priority, date, startTime, isRecurring]
+  );
+
+  // Auto-sync Eisenhower quadrant unless user manually overrode it or editing an existing saved quadrant
+  useEffect(() => {
+    if (!isQuadrantManual) {
+      setEisenhowerQuadrant(eisenhowerAuto.quadrant);
+    }
+  }, [eisenhowerAuto.quadrant, isQuadrantManual]);
 
   // Load subtasks when opening an existing task
   useEffect(() => {
@@ -72,55 +116,98 @@ export default function TaskModal({
 
   useEffect(() => {
     if (initialData) {
-      setTitle(initialData.title || '');
-      setNote(initialData.note || initialData.description || '');
-      setCategoryType(initialData.categoryType || 'WORK');
+      const initTitle = initialData.title || '';
+      const initNote = initialData.note || initialData.description || '';
+      const initCat = initialData.categoryType || 'WORK';
+      const initPrio = (initialData.priority as Priority) || 'MEDIUM';
+      const initRecurring = Boolean(initialData.isRecurring);
+      let initDate = getTodayStr();
+      let initStart = '09:00';
+      let initEnd = '10:00';
+
       if (initialData.startTime) {
         const d = new Date(initialData.startTime);
-        const y = d.getFullYear();
-        const m = String(d.getMonth() + 1).padStart(2, '0');
-        const day = String(d.getDate()).padStart(2, '0');
-        setDate(`${y}-${m}-${day}`);
-        setStartTime(
-          `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
-        );
+        if (!isNaN(d.getTime())) {
+          initDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          initStart = `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
+        }
       }
       if (initialData.endTime) {
         const d = new Date(initialData.endTime);
-        setEndTime(
-          `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
-        );
+        if (!isNaN(d.getTime())) {
+          initEnd = `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
+        }
       }
-      if (initialData.priority) setPriority(initialData.priority);
+
+      setTitle(initTitle);
+      setNote(initNote);
+      setCategoryType(initCat);
+      const matchedCat =
+        (initialData.categoryId
+          ? categories.find((c) => Number(c.id) === Number(initialData.categoryId))
+          : undefined) ||
+        (initialData.subtext
+          ? categories.find((c) => c.name?.trim().toLowerCase() === String(initialData.subtext).trim().toLowerCase())
+          : undefined) ||
+        categories.find((c) => c.type === initCat) ||
+        null;
+      setSelectedCategoryId(matchedCat ? matchedCat.id : null);
+      setDate(initDate);
+      setStartTime(initStart);
+      setEndTime(initEnd);
+      setPriority(initPrio);
+
       if (initialData.eisenhowerQuadrant) {
         setEisenhowerQuadrant(initialData.eisenhowerQuadrant);
-      } else if (initialData.priority) {
-        setEisenhowerQuadrant(
-          initialData.priority === 'URGENT' ? 'DO_FIRST' :
-          initialData.priority === 'HIGH' ? 'SCHEDULE' :
-          initialData.priority === 'LOW' ? 'DELEGATE' : 'SCHEDULE'
-        );
+        setIsQuadrantManual(true);
+      } else {
+        const classified = classifyEisenhower({
+          title: initTitle,
+          note: initNote,
+          categoryType: initCat,
+          priority: initPrio,
+          date: initDate,
+          startTime: initStart,
+          isRecurring: initRecurring,
+        });
+        setEisenhowerQuadrant(classified.quadrant);
+        setIsQuadrantManual(false);
       }
-      if (initialData.status) setStatus(initialData.status);
-      if (initialData.isRecurring !== undefined) setIsRecurring(initialData.isRecurring);
-      if (initialData.recurrenceRule) setRecurrenceRule(initialData.recurrenceRule);
+
+      setStatus(initialData.status || 'TODO');
+      setIsRecurring(initRecurring);
+      setRecurrenceRule(initialData.recurrenceRule || 'DAILY');
       setIsLocked(Boolean(initialData.isLocked));
+      setLocationName(initialData.locationName || '');
+      setLatitude(initialData.latitude);
+      setLongitude(initialData.longitude);
+      setMapUrl(initialData.mapUrl);
     } else {
       setTitle('');
       setNote('');
       setCategoryType('WORK');
+      const defaultCat = categories.find((c) => c.type === 'WORK') || categories[0] || null;
+      setSelectedCategoryId(defaultCat ? defaultCat.id : null);
       setDate(getTodayStr());
       setStartTime('09:00');
       setEndTime('10:00');
       setPriority('MEDIUM');
       setEisenhowerQuadrant('SCHEDULE');
+      setIsQuadrantManual(false);
       setStatus('TODO');
       setIsRecurring(false);
       setRecurrenceRule('DAILY');
       setIsLocked(false);
+      setLocationName('');
+      setLatitude(undefined);
+      setLongitude(undefined);
+      setMapUrl(undefined);
     }
+    setNearbyAnchorRect(null);
     setIsConfirmingDelete(false);
     setOffHoursWarning(null);
+    setIsSaving(false);
+    setSaveError(null);
   }, [initialData, isOpen]);
 
   useEffect(() => {
@@ -134,11 +221,38 @@ export default function TaskModal({
 
   if (!shouldRender || typeof document === 'undefined') return null;
 
+  const validateTaskFields = (): string | null => {
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) return 'Vui lòng nhập tên công việc / sự kiện.';
+    if (trimmedTitle.length > 255) return 'Tên công việc không được vượt quá 255 ký tự.';
+    if (note.trim().length > 5000) return 'Ghi chú không được vượt quá 5.000 ký tự.';
+    if (locationName.trim().length > 255) return 'Tên địa điểm không được vượt quá 255 ký tự.';
+    return null;
+  };
+
   const doSaveTask = async () => {
+    if (isSaving) return;
+    const fieldError = validateTaskFields();
+    if (fieldError) {
+      setOffHoursWarning(null);
+      setSaveError(fieldError);
+      return;
+    }
+
+    if (isLocked && authService.needsPasswordSetupForPrivacyLock()) {
+      setOffHoursWarning(null);
+      setIsGoogleLinkModalOpen(true);
+      return;
+    }
+
     const fullStartTime = `${date}T${startTime}:00+07:00`;
     const fullEndTime = `${date}T${endTime}:00+07:00`;
-
-    const selectedCat = categories.find((c) => c.type === categoryType) || (categories.length > 0 ? categories[0] : null);
+    const selectedCat =
+      (selectedCategoryId !== null
+        ? categories.find((c) => Number(c.id) === Number(selectedCategoryId))
+        : undefined) ||
+      categories.find((c) => c.type === categoryType) ||
+      (categories.length > 0 ? categories[0] : null);
 
     const taskPayload = {
       ...(initialData?.id ? { id: initialData.id } : initialData?.taskId ? { id: initialData.taskId } : {}),
@@ -155,19 +269,25 @@ export default function TaskModal({
       isRecurring,
       recurrenceRule: isRecurring ? recurrenceRule : undefined,
       isLocked,
+      locationName: locationName.trim(),
+      latitude: locationName.trim() ? latitude : undefined,
+      longitude: locationName.trim() ? longitude : undefined,
+      mapUrl: locationName.trim() ? mapUrl : undefined,
+      enableNearbySuggestion: !locationName.trim() && evaluateLocationEligibility(title, note, '').eligible,
     };
 
+    setIsSaving(true);
+    setSaveError(null);
     try {
       const savedResult = await onSave(taskPayload);
       const targetTaskId = initialData?.id || initialData?.taskId || savedResult?.id || (savedResult as any)?.data?.id;
 
-      // If user added draft subtasks before saving the task, persist them now
       if (targetTaskId) {
         const draftSubtasks = subtasks.filter((s) => s.id < 0);
         for (const st of draftSubtasks) {
           try {
             await subtaskService.createSubtask(targetTaskId, {
-              title: st.title,
+              title: st.title.slice(0, 255),
               durationMinutes: st.durationMinutes || 15,
             });
           } catch (subErr) {
@@ -179,18 +299,24 @@ export default function TaskModal({
       setOffHoursWarning(null);
       onClose();
     } catch (err) {
-      console.error('Lỗi khi lưu công việc:', err);
+      setOffHoursWarning(null);
+      setSaveError(formatApiErrorMessage(err, 'Không thể lưu công việc. Vui lòng thử lại.'));
+    } finally {
+      setIsSaving(false);
     }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
-    if (hasInvalidTimeRange) return;
+    if (isSaving || !title.trim() || hasInvalidTimeRange) return;
+    const fieldError = validateTaskFields();
+    if (fieldError) {
+      setSaveError(fieldError);
+      return;
+    }
 
     const fullStartTime = `${date}T${startTime}:00+07:00`;
     const fullEndTime = `${date}T${endTime}:00+07:00`;
-
     const validation = checkWorkHoursConstraint(fullStartTime, fullEndTime, categoryType);
     if (validation.isOutsideWorkHours) {
       setOffHoursWarning(validation);
@@ -200,31 +326,36 @@ export default function TaskModal({
     doSaveTask();
   };
 
-  // Subtask actions
+  const isReadOnlyViewer = Boolean(initialData?.isShared && initialData?.sharePermission !== 'EDITOR');
+
   const handleToggleSubtask = async (st: Subtask) => {
+    if (isReadOnlyViewer) return;
     if (st.id < 0) {
-      setSubtasks((prev) =>
-        prev.map((s) => (s.id === st.id ? { ...s, isCompleted: !s.isCompleted } : s))
-      );
+      setSubtasks((prev) => prev.map((s) => (s.id === st.id ? { ...s, isCompleted: !s.isCompleted } : s)));
       return;
     }
     try {
       const updated = await subtaskService.toggleSubtask(st.id);
       setSubtasks((prev) => prev.map((s) => (s.id === st.id ? updated : s)));
     } catch (err) {
-      console.error('Lỗi khi đổi trạng thái subtask:', err);
+      setSaveError(formatApiErrorMessage(err, 'Không thể cập nhật trạng thái bước con.'));
     }
   };
 
   const handleAddSubtask = async () => {
-    if (!newSubtaskTitle.trim()) return;
+    if (isReadOnlyViewer) return;
+    const trimmedSub = newSubtaskTitle.trim();
+    if (!trimmedSub) return;
+    if (trimmedSub.length > 255) {
+      setSaveError('Tiêu đề bước thực hiện không được vượt quá 255 ký tự.');
+      return;
+    }
     const taskId = initialData?.id || initialData?.taskId;
     if (!taskId) {
-      // Add local draft subtask to be saved together with task
       const draftSubtask: Subtask = {
         id: -Date.now() - Math.floor(Math.random() * 1000),
         taskId: 0,
-        title: newSubtaskTitle.trim(),
+        title: trimmedSub,
         isCompleted: false,
         durationMinutes: 15,
         orderIndex: subtasks.length,
@@ -236,17 +367,18 @@ export default function TaskModal({
     }
     try {
       const created = await subtaskService.createSubtask(taskId, {
-        title: newSubtaskTitle.trim(),
+        title: trimmedSub,
         durationMinutes: 15,
       });
       setSubtasks((prev) => [...prev, created]);
       setNewSubtaskTitle('');
     } catch (err) {
-      console.error('Lỗi khi thêm subtask:', err);
+      setSaveError(formatApiErrorMessage(err, 'Không thể thêm bước con.'));
     }
   };
 
   const handleDeleteSubtask = async (subtaskId: number) => {
+    if (isReadOnlyViewer) return;
     if (subtaskId < 0) {
       setSubtasks((prev) => prev.filter((s) => s.id !== subtaskId));
       return;
@@ -255,32 +387,31 @@ export default function TaskModal({
       await subtaskService.deleteSubtask(subtaskId);
       setSubtasks((prev) => prev.filter((s) => s.id !== subtaskId));
     } catch (err) {
-      console.error('Lỗi khi xóa subtask:', err);
+      setSaveError(formatApiErrorMessage(err, 'Không thể xóa bước con.'));
     }
   };
 
   const handleAiBreakdown = async () => {
+    if (isReadOnlyViewer) return;
     const taskId = initialData?.id || initialData?.taskId;
     if (!title.trim()) {
-      alert('Vui lòng nhập tiêu đề công việc trước để Gemini AI có thể phân tích và phân rã các bước thực hiện!');
+      setSaveError('Vui lòng nhập tiêu đề công việc trước để AI phân rã các bước thực hiện.');
       return;
     }
 
     setIsGeneratingSubtasks(true);
+    setSaveError(null);
     try {
       const generated = await subtaskService.breakdownWithAi(taskId, {
-        title: title.trim(),
-        description: note.trim(),
+        title: title.trim().slice(0, 255),
+        description: note.trim().slice(0, 5000),
         durationMinutes: 60,
       });
       if (generated && generated.length > 0) {
-        setSubtasks((prev) => {
-          if (taskId) return generated;
-          return [...prev, ...generated];
-        });
+        setSubtasks((prev) => (taskId ? generated : [...prev, ...generated]));
       }
     } catch (err) {
-      console.error('Lỗi khi Gemini AI phân rã công việc:', err);
+      setSaveError(formatApiErrorMessage(err, 'AI phân rã đang bận, vui lòng thử lại sau.'));
     } finally {
       setIsGeneratingSubtasks(false);
     }
@@ -296,297 +427,451 @@ export default function TaskModal({
     >
       <div
         className={`task-modal-shell ${isClosing ? 'is-closing' : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={initialData?.id ? 'Chỉnh sửa công việc' : 'Thêm công việc mới'}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Modal Header */}
+        {/* Header */}
         <div className="task-modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <h2 style={{ fontSize: '1.02rem', fontWeight: 700, color: 'var(--text)', margin: 0 }}>
-              {initialData?.id ? 'Chỉnh sửa công việc' : 'Thêm công việc mới'}
-            </h2>
+          <div className="task-modal-header-left">
+            <h2>{initialData?.id ? 'Chỉnh sửa công việc' : 'Thêm công việc mới'}</h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            style={{
-              padding: 5,
-              borderRadius: 6,
-              border: 'none',
-              background: 'transparent',
-              color: 'var(--text-muted)',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <X size={18} />
-          </button>
+          <div className="task-modal-header-actions">
+            {initialData?.id && onOpenShare && (
+              <button
+                type="button"
+                className="tm-header-share-btn"
+                onClick={() => onOpenShare(initialData.id, title || initialData.title)}
+                title="Chia sẻ & mời người tham gia lịch trình này"
+              >
+                <Share2 size={14} />
+                <span>Chia sẻ</span>
+                {(initialData?.participantCount || 0) > 1 && (
+                  <span className="tm-share-count-badge">{initialData.participantCount}</span>
+                )}
+              </button>
+            )}
+            <button type="button" className="task-modal-close-btn" onClick={onClose} title="Đóng" aria-label="Đóng">
+              <X size={17} />
+            </button>
+          </div>
         </div>
 
-        {/* Modal Body */}
+        {/* Body */}
         <div className="task-modal-body">
           {isConfirmingDelete ? (
-            <div style={{ padding: '24px 20px', textAlign: 'center' }}>
-              <div style={{ width: 44, height: 44, borderRadius: '50%', background: '#FEE2E2', color: '#DC2626', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 12px' }}>
-                <Trash2 size={22} />
+            <div className="tm-dialog-state">
+              <div style={{ width: 42, height: 42, borderRadius: '50%', background: 'color-mix(in srgb, #EF4444 14%, var(--surface))', color: '#DC2626', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 12px' }}>
+                <Trash2 size={20} />
               </div>
-              <h3 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text)', marginBottom: 6 }}>
+              <h3 style={{ fontSize: '0.98rem', fontWeight: 700, color: 'var(--text)', marginBottom: 6 }}>
                 Xác nhận xóa công việc?
               </h3>
-              <p style={{ fontSize: '0.84rem', color: 'var(--text-3)', marginBottom: 20 }}>
-                Bạn có chắc chắn muốn xóa công việc "{title}" khỏi cơ sở dữ liệu không?
+              <p style={{ fontSize: '0.83rem', color: 'var(--text-3)', marginBottom: 18 }}>
+                Bạn có chắc chắn muốn xóa công việc "{title}" khỏi lịch không?
               </p>
-              <div style={{ display: 'flex', justifyContent: 'center', gap: 12 }}>
-                <button
-                  type="button"
-                  onClick={() => setIsConfirmingDelete(false)}
-                  style={{ padding: '8px 16px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer' }}
-                >
+              <div style={{ display: 'flex', justifyContent: 'center', gap: 10 }}>
+                <button type="button" className="tm-btn-cancel" onClick={() => setIsConfirmingDelete(false)}>
                   Hủy
                 </button>
                 <button
                   type="button"
+                  className="tm-btn-submit"
+                  style={{ background: '#DC2626', color: '#fff' }}
                   onClick={() => {
                     if (initialData?.id && onDelete) onDelete(initialData.id);
                     onClose();
                   }}
-                  style={{ padding: '8px 18px', borderRadius: 8, border: 'none', background: '#DC2626', color: '#fff', fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer' }}
                 >
                   Xác nhận xóa
                 </button>
               </div>
             </div>
           ) : offHoursWarning ? (
-            <div style={{ padding: '24px 20px', textAlign: 'center' }}>
-              <div style={{ width: 44, height: 44, borderRadius: '50%', background: '#FEF3C7', color: '#D97706', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 12px' }}>
-                <AlertTriangle size={22} />
+            <div className="tm-dialog-state">
+              <div style={{ width: 42, height: 42, borderRadius: '50%', background: 'color-mix(in srgb, #F59E0B 15%, var(--surface))', color: '#D97706', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 12px' }}>
+                <AlertTriangle size={20} />
               </div>
-              <h3 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text)', marginBottom: 6 }}>
+              <h3 style={{ fontSize: '0.98rem', fontWeight: 700, color: 'var(--text)', marginBottom: 6 }}>
                 Cảnh báo khung giờ làm việc
               </h3>
-              <p style={{ fontSize: '0.84rem', color: 'var(--text-3)', marginBottom: 20 }}>
-                {offHoursWarning.reason} Bạn có muốn tiếp tục lưu công việc vào khung giờ này không?
+              <p style={{ fontSize: '0.83rem', color: 'var(--text-3)', marginBottom: 18 }}>
+                {offHoursWarning.reason} Bạn có muốn tiếp tục lưu vào khung giờ này không?
               </p>
-              <div style={{ display: 'flex', justifyContent: 'center', gap: 12 }}>
-                <button
-                  type="button"
-                  onClick={() => setOffHoursWarning(null)}
-                  style={{ padding: '8px 16px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer' }}
-                >
+              <div style={{ display: 'flex', justifyContent: 'center', gap: 10 }}>
+                <button type="button" className="tm-btn-cancel" onClick={() => setOffHoursWarning(null)}>
                   Chỉnh lại giờ
                 </button>
                 <button
                   type="button"
+                  className="tm-btn-submit"
+                  style={{ background: '#D97706', color: '#fff' }}
                   onClick={doSaveTask}
-                  style={{ padding: '8px 18px', borderRadius: 8, border: 'none', background: '#EA580C', color: '#17252A', fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer' }}
                 >
-                  Đồng ý tạo ngoài giờ
+                  Đồng ý lưu ngoài giờ
                 </button>
               </div>
             </div>
           ) : (
-            <form onSubmit={handleSubmit} className="task-modal-form">
-              {/* Title */}
-              <div>
-                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: 4, letterSpacing: '0.3px' }}>
-                  TÊN CÔNG VIỆC / SỰ KIỆN *
-                </label>
+            <form
+              onSubmit={(e) => {
+                if (initialData?.isShared && initialData?.sharePermission !== 'EDITOR') {
+                  e.preventDefault();
+                  return;
+                }
+                handleSubmit(e);
+              }}
+              className="task-modal-form"
+            >
+              {initialData?.isShared && (
+                <div className={`tm-shared-banner ${initialData?.sharePermission === 'EDITOR' ? 'is-editor' : 'is-viewer'}`}>
+                  <Users size={14} />
+                  <span>
+                    Được chia sẻ bởi <strong>{initialData.sharedByName || initialData.sharedByEmail || 'Người dùng'}</strong>
+                    {' · '}
+                    {initialData?.sharePermission === 'EDITOR' ? 'Quyền chỉnh sửa' : 'Chỉ xem (không thể sửa đổi)'}
+                  </span>
+                </div>
+              )}
+              <div className={initialData?.isShared && initialData?.sharePermission !== 'EDITOR' ? 'tm-readonly-wrapper' : undefined} style={{ display: 'contents' }}>
+              {saveError && (
+                <div
+                  role="alert"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '9px 12px',
+                    borderRadius: 10,
+                    fontSize: '0.8rem',
+                    fontWeight: 600,
+                    background: 'color-mix(in srgb, #EF4444 12%, var(--surface))',
+                    border: '1px solid color-mix(in srgb, #EF4444 35%, var(--border))',
+                    color: 'var(--danger-text)',
+                  }}
+                >
+                  <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+                  <span style={{ flex: 1 }}>{saveError}</span>
+                </div>
+              )}
+              {/* 1. Tên công việc * */}
+              <div className="tm-field-group">
+                <div className="tm-label-row">
+                  <label className="tm-label" htmlFor="tm-title">Tên công việc *</label>
+                </div>
                 <input
+                  id="tm-title"
                   type="text"
                   required
-                  placeholder="VD: Làm báo cáo đồ án, Thiết kế giao diện..."
+                  maxLength={255}
+                  className="tm-title-input"
+                  placeholder="VD: Họp sprint, Đi siêu thị, Ôn thi..."
                   value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '8px 12px',
-                    border: '1px solid var(--border)',
-                    borderRadius: 8,
-                    fontSize: '0.88rem',
-                    fontWeight: 600,
-                    outline: 'none',
-                    background: 'var(--surface)',
-                    color: 'var(--text)',
+                  onChange={(e) => {
+                    setTitle(e.target.value);
+                    if (saveError) setSaveError(null);
                   }}
                 />
               </div>
 
-              {/* Category - 4 columns in 1 single row */}
-              <div>
-                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: 4, letterSpacing: '0.3px' }}>
-                  NHÓM CÔNG VIỆC
-                </label>
-              <div className="task-modal-categories">
-                  {categories.map((cat) => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => setCategoryType(cat.type)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: 6,
-                        padding: '6px 6px',
-                        borderRadius: 8,
-                        border: '1px solid',
-                        borderColor: categoryType === cat.type ? cat.colorCode : 'var(--border)',
-                        background: categoryType === cat.type ? `${cat.colorCode}18` : 'var(--surface)',
-                        color: categoryType === cat.type ? cat.colorCode : 'var(--text)',
-                        fontSize: '0.8rem',
-                        fontWeight: categoryType === cat.type ? 700 : 500,
-                        cursor: 'pointer',
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        transition: 'all 0.15s ease',
-                      }}
-                    >
-                      <span style={{ width: 8, height: 8, borderRadius: '50%', background: cat.colorCode, flexShrink: 0 }} />
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{cat.name}</span>
-                    </button>
-                  ))}
+              {/* 2. Ghi chú / Mô tả (đặt ngay dưới tên công việc như Android) */}
+              <div className="tm-field-group">
+                <div className="tm-label-row">
+                  <label className="tm-label" htmlFor="tm-note">Ghi chú / Mô tả</label>
                 </div>
+                <textarea
+                  id="tm-note"
+                  rows={2}
+                  maxLength={5000}
+                  className="tm-note-textarea"
+                  placeholder="Chi tiết công việc, tài liệu cần chuẩn bị..."
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                />
               </div>
 
-              {/* Date & Time */}
+              {/* 3. Hàng Ngày | Từ | Đến (tỷ lệ 5 : 3 : 3 đồng bộ Android) */}
               <div className="task-modal-date-row">
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: 4, letterSpacing: '0.3px' }}>
-                    NGÀY
-                  </label>
+                <div className="tm-field-group">
+                  <div className="tm-label-row">
+                    <label className="tm-label" htmlFor="task-date">Ngày</label>
+                  </div>
                   <DateInput value={date} onChange={setDate} id="task-date" required />
                 </div>
 
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: 4, letterSpacing: '0.3px' }}>
-                    BẮT ĐẦU
-                  </label>
+                <div className="tm-field-group">
+                  <div className="tm-label-row">
+                    <span className="tm-label">Từ</span>
+                  </div>
                   <Time24Input
                     value={startTime}
-                    onChange={(val) => setStartTime(val)}
+                    maxTime="23:55"
+                    onChange={(val) => {
+                      const safeStart = clampStartTime(val);
+                      setStartTime(safeStart);
+                      setEndTime((curEnd) => ensureValidEndTime(safeStart, curEnd, 60));
+                    }}
                   />
-                  {hasInvalidTimeRange && (
-                    <p role="alert" style={{ margin: '4px 0 0', color: 'var(--danger, #dc2626)', fontSize: '0.7rem', fontWeight: 600, lineHeight: 1.25 }}>
-                      Giờ bắt đầu phải trước giờ kết thúc.
-                    </p>
-                  )}
+                  {hasInvalidTimeRange && <p role="alert" className="tm-error-msg">Phải trước giờ kết thúc</p>}
                 </div>
 
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: 4, letterSpacing: '0.3px' }}>
-                    KẾT THÚC
-                  </label>
+                <div className="tm-field-group">
+                  <div className="tm-label-row">
+                    <span className="tm-label">Đến</span>
+                  </div>
                   <Time24Input
                     value={endTime}
+                    minTime={startTime}
                     align="right"
-                    onChange={(val) => setEndTime(val)}
+                    onChange={(val) => {
+                      if (isValidTimeRange(startTime, val)) setEndTime(val);
+                    }}
                   />
-                  {hasInvalidTimeRange && (
-                    <p role="alert" style={{ margin: '4px 0 0', color: 'var(--danger, #dc2626)', fontSize: '0.7rem', fontWeight: 600, lineHeight: 1.25 }}>
-                      Giờ kết thúc phải sau giờ bắt đầu.
-                    </p>
-                  )}
+                  {hasInvalidTimeRange && <p role="alert" className="tm-error-msg">Phải sau giờ bắt đầu</p>}
                 </div>
               </div>
 
-              {/* Priority, Eisenhower Quadrant & Status */}
-              <div className="task-modal-select-row">
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: 4, letterSpacing: '0.3px' }}>
-                    MA TRẬN EISENHOWER
-                  </label>
+              {/* 4. Phân loại (horizontal compact chips đồng bộ Android) */}
+              <div className="tm-field-group">
+                <div className="tm-label-row">
+                  <span className="tm-label">Phân loại</span>
+                </div>
+                <div className="task-modal-categories">
+                  {categories.map((cat) => {
+                    const active = selectedCategoryId !== null
+                      ? Number(selectedCategoryId) === Number(cat.id)
+                      : categoryType === cat.type;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        className={`tm-cat-btn${active ? ' is-active' : ''}`}
+                        onClick={() => {
+                          setSelectedCategoryId(cat.id);
+                          setCategoryType(cat.type);
+                        }}
+                        style={
+                          active
+                            ? {
+                                borderColor: cat.colorCode,
+                                background: `color-mix(in srgb, ${cat.colorCode} 18%, transparent)`,
+                                color: 'var(--text)',
+                              }
+                            : undefined
+                        }
+                      >
+                        <span className="tm-cat-dot" style={{ background: cat.colorCode }} />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{cat.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 5. Độ ưu tiên | Trạng thái (2 cột gọn như Android) */}
+              <div className="task-modal-classify-row">
+                <div className="tm-field-group">
+                  <div className="tm-label-row">
+                    <span className="tm-label">Độ ưu tiên</span>
+                  </div>
                   <HoverSelect
-                    value={eisenhowerQuadrant}
-                    onChange={(e) => setEisenhowerQuadrant(e.target.value as EisenhowerQuadrant)}
-                    style={{
-                      width: '100%',
-                      padding: '6px 8px',
-                      border: '1px solid var(--border)',
-                      borderRadius: 8,
-                      fontSize: '0.82rem',
-                      background: 'var(--surface)',
-                      color: 'var(--text)',
-                      fontWeight: 600,
-                    }}
+                    className="form-select"
+                    value={priority}
+                    onChange={(e) => setPriority(e.target.value as Priority)}
                   >
-                    <option value="DO_FIRST">🔴 Q1: Khẩn cấp & Quan trọng (Làm ngay)</option>
-                    <option value="SCHEDULE">🔵 Q2: Quan trọng, không gấp (Lên lịch)</option>
-                    <option value="DELEGATE">🟡 Q3: Gấp, không quan trọng (Ủy quyền)</option>
-                    <option value="DONT_DO">⚪ Q4: Không gấp, không quan trọng (Loại bỏ)</option>
+                    <option value="LOW">Thấp</option>
+                    <option value="MEDIUM">Trung bình</option>
+                    <option value="HIGH">Cao</option>
+                    <option value="URGENT">Khẩn cấp</option>
                   </HoverSelect>
                 </div>
 
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: 4, letterSpacing: '0.3px' }}>
-                    TRẠNG THÁI
-                  </label>
+                <div className="tm-field-group">
+                  <div className="tm-label-row">
+                    <span className="tm-label">Trạng thái</span>
+                  </div>
                   <HoverSelect
+                    className="form-select"
                     value={status}
                     onChange={(e) => setStatus(e.target.value as TaskStatus)}
-                    style={{
-                      width: '100%',
-                      padding: '6px 8px',
-                      border: '1px solid var(--border)',
-                      borderRadius: 8,
-                      fontSize: '0.82rem',
-                      background: 'var(--surface)',
-                      color: 'var(--text)',
-                      fontWeight: 600,
-                    }}
                   >
                     <option value="TODO">Cần làm</option>
                     <option value="IN_PROGRESS">Đang làm</option>
-                    <option value="OVERDUE">Đã qua</option>
-                    <option value="COMPLETED">Đã đánh dấu hoàn thành</option>
+                    <option value="OVERDUE">Quá hạn</option>
+                    <option value="COMPLETED">Hoàn thành</option>
                   </HoverSelect>
                 </div>
               </div>
 
-              {/* 2 Cột Tính năng: Công việc lặp lại & Khóa riêng tư đặt cạnh nhau siêu gọn */}
-              <div className="task-modal-feature-row">
-                {/* Feature: Recurring Habits */}
-                <div className={`task-modal-option-card ${isRecurring ? 'is-selected' : ''}`}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text)' }}>
-                      <input
-                        type="checkbox"
-                        checked={isRecurring}
-                        onChange={(e) => setIsRecurring(e.target.checked)}
-                        style={{ width: 15, height: 15, accentColor: 'var(--primary)' }}
-                      />
-                      <span>Thói quen lặp lại</span>
-                    </label>
-                    {isRecurring && (
-                      <span style={{ fontSize: '0.7rem', color: '#EA580C', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 2 }}>
-                        <Flame size={12} fill="#EA580C" /> Streak
+              {/* 6. Ma trận Eisenhower | Địa điểm (2 cột đồng bộ Android) */}
+              <div className="tm-details-row">
+                <div className="tm-field-group">
+                  <div className="tm-label-row">
+                    <span className="tm-label">Ma trận Eisenhower</span>
+                    {!isQuadrantManual ? (
+                      <span className="tm-auto-pill" title={`Tự phân loại: ${eisenhowerAuto.reason}`}>
+                        Tự động
                       </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="tm-auto-pill is-clickable"
+                        onClick={() => {
+                          setIsQuadrantManual(false);
+                          setEisenhowerQuadrant(eisenhowerAuto.quadrant);
+                        }}
+                        title={`Áp dụng gợi ý tự động (${eisenhowerAuto.reason})`}
+                      >
+                        <RotateCcw size={10} />
+                        <span>Tự động</span>
+                      </button>
                     )}
+                  </div>
+                  <HoverSelect
+                    className="form-select"
+                    value={eisenhowerQuadrant}
+                    onChange={(e) => {
+                      setIsQuadrantManual(true);
+                      setEisenhowerQuadrant(e.target.value as EisenhowerQuadrant);
+                    }}
+                  >
+                    <option value="DO_FIRST">Q1: Khẩn cấp & Quan trọng</option>
+                    <option value="SCHEDULE">Q2: Lên lịch (Quan trọng)</option>
+                    <option value="DELEGATE">Q3: Ủy quyền / Xử lý nhanh</option>
+                    <option value="DONT_DO">Q4: Có thể loại bỏ</option>
+                  </HoverSelect>
+                </div>
+
+                <div className="tm-field-group">
+                  <div className="tm-label-row">
+                    <span className="tm-label">Địa điểm</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                      {locationName.trim() && (
+                        <button
+                          type="button"
+                          className="tm-mini-action"
+                          onClick={() => {
+                            const url =
+                              mapUrl ||
+                              `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(locationName.trim())}`;
+                            window.open(url, '_blank', 'noopener,noreferrer');
+                          }}
+                          title="Mở trên Google Maps"
+                        >
+                          Maps <ExternalLink size={10} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="tm-mini-action is-nearby"
+                        onClick={(e) => {
+                          if (!title.trim()) {
+                            setSaveError('Hãy nhập tên công việc trước để tìm địa điểm gần bạn nhất!');
+                            return;
+                          }
+                          setSaveError(null);
+                          setNearbyAnchorRect(e.currentTarget.getBoundingClientRect());
+                        }}
+                        title="Tìm địa điểm gần vị trí hiện tại"
+                      >
+                        <MapPin size={10} /> Gợi ý gần đây
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ position: 'relative' }}>
+                    <input
+                      type="text"
+                      maxLength={255}
+                      placeholder="Nhập địa điểm..."
+                      value={locationName}
+                      onChange={(e) => {
+                        setLocationName(e.target.value);
+                        setLatitude(undefined);
+                        setLongitude(undefined);
+                        setMapUrl(undefined);
+                      }}
+                      style={{ paddingRight: locationName ? 26 : 12 }}
+                    />
+                    {locationName && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLocationName('');
+                          setLatitude(undefined);
+                          setLongitude(undefined);
+                          setMapUrl(undefined);
+                        }}
+                        title="Xóa địa điểm"
+                        style={{
+                          position: 'absolute',
+                          right: 8,
+                          top: '50%',
+                          transform: 'translateY(-50%)',
+                          color: 'var(--text-muted)',
+                          display: 'flex',
+                          padding: 2,
+                        }}
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* 7. Smooth Switch Rows (Lặp lại & Khóa riêng tư — đồng bộ SmoothSwitchTile Android) */}
+              <div className="tm-switch-list">
+                <div className="tm-switch-block">
+                  <div
+                    className="tm-switch-row"
+                    onClick={() => !isReadOnlyViewer && setIsRecurring(!isRecurring)}
+                  >
+                    <div className="tm-switch-left">
+                      <Repeat
+                        size={17}
+                        style={{ color: isRecurring ? 'var(--primary)' : 'var(--text-muted)', flexShrink: 0 }}
+                      />
+                      <div className="tm-switch-text">
+                        <span className="tm-switch-title">Lặp lại / Thói quen định kỳ</span>
+                        {(isRecurring || (initialData?.streakCount || 0) >= 2) && (
+                          <span className="tm-switch-sub is-streak">
+                            <Flame size={11} fill="currentColor" />
+                            {(initialData?.streakCount || 0) > 0
+                              ? `Chuỗi Streak: ${initialData!.streakCount} ngày`
+                              : 'Tự tạo lịch lặp & theo dõi chuỗi ngày'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={isRecurring}
+                      aria-label="Lặp lại / Thói quen định kỳ"
+                      className={`tm-toggle-pill${isRecurring ? ' is-on' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIsRecurring(!isRecurring);
+                      }}
+                    >
+                      <span className="tm-toggle-thumb" />
+                    </button>
                   </div>
 
                   {isRecurring && (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 4, marginTop: 6 }}>
-                      {[
-                        { id: 'DAILY', label: 'Hằng ngày' },
-                        { id: 'WEEKDAYS', label: 'Thứ 2 – T6' },
-                        { id: 'WEEKLY', label: 'Hằng tuần' },
-                        { id: 'MONTHLY', label: 'Hằng tháng' },
-                      ].map((r) => (
+                    <div className="tm-freq-grid">
+                      {([
+                        { id: 'DAILY' as const, label: 'Hằng ngày' },
+                        { id: 'WEEKDAYS' as const, label: 'T2 – T6' },
+                        { id: 'WEEKLY' as const, label: 'Hàng tuần' },
+                        { id: 'MONTHLY' as const, label: 'Hàng tháng' },
+                      ]).map((r) => (
                         <button
                           key={r.id}
                           type="button"
-                          onClick={() => setRecurrenceRule(r.id as RecurrenceRule)}
-                          style={{
-                            padding: '4px 6px',
-                            borderRadius: 6,
-                            fontSize: '0.72rem',
-                            fontWeight: recurrenceRule === r.id ? 700 : 500,
-                            border: recurrenceRule === r.id ? '1px solid var(--primary)' : '1px solid var(--border)',
-                            background: recurrenceRule === r.id ? 'var(--primary-bg)' : 'var(--surface)',
-                            color: recurrenceRule === r.id ? 'var(--primary)' : 'var(--text)',
-                            cursor: 'pointer',
-                          }}
+                          className={`tm-freq-btn${recurrenceRule === r.id ? ' is-active' : ''}`}
+                          onClick={() => setRecurrenceRule(r.id)}
                         >
                           {r.label}
                         </button>
@@ -595,267 +880,247 @@ export default function TaskModal({
                   )}
                 </div>
 
-                {/* Feature: Privacy Lock */}
-                <div className={`task-modal-option-card ${isLocked ? 'is-locked' : ''}`}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text)' }}>
-                      <input
-                        type="checkbox"
-                        checked={isLocked}
-                        onChange={(e) => setIsLocked(e.target.checked)}
-                        style={{ width: 15, height: 15, accentColor: '#EF4444' }}
+                <div className="tm-switch-block">
+                  <div
+                    className="tm-switch-row"
+                    onClick={() => {
+                      if (isReadOnlyViewer) return;
+                      const next = !isLocked;
+                      if (next && authService.needsPasswordSetupForPrivacyLock()) {
+                        setIsGoogleLinkModalOpen(true);
+                        return;
+                      }
+                      setIsLocked(next);
+                    }}
+                  >
+                    <div className="tm-switch-left">
+                      <EyeLockIcon
+                        locked={isLocked}
+                        size={17}
+                        color={isLocked ? 'var(--warning-text)' : 'var(--text-muted)'}
                       />
-                      <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <EyeLockIcon locked={isLocked} size={13} color={isLocked ? '#EF4444' : 'var(--text-muted)'} />
-                        <span>Khóa riêng tư</span>
-                      </span>
-                    </label>
-                    {isLocked && (
-                      <span style={{ fontSize: '0.7rem', color: '#EF4444', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 2 }}>
-                        <EyeOff size={11} /> Cần mã
-                      </span>
-                    )}
-                  </div>
-                  <div style={{ margin: '4px 0 0 21px', fontSize: '0.7rem', color: isLocked ? '#EF4444' : 'var(--text-muted)', lineHeight: 1.25 }}>
-                    {isLocked ? 'Khóa bảo mật: Cần mật khẩu để mở' : 'Hiện card xám bảo mật trên lịch'}
+                      <div className="tm-switch-text">
+                        <span className="tm-switch-title">Khóa công việc riêng tư</span>
+                        {isLocked && (
+                          <span className="tm-switch-sub is-warn">
+                            Ẩn tiêu đề, yêu cầu mật khẩu để mở
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={isLocked}
+                      aria-label="Khóa công việc riêng tư"
+                      className={`tm-toggle-pill is-warn-tone${isLocked ? ' is-on' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const next = !isLocked;
+                        if (next && authService.needsPasswordSetupForPrivacyLock()) {
+                          setIsGoogleLinkModalOpen(true);
+                          return;
+                        }
+                        setIsLocked(next);
+                      }}
+                    >
+                      <span className="tm-toggle-thumb" />
+                    </button>
                   </div>
                 </div>
               </div>
 
-              {/* Feature 3: Checklist / Subtasks & AI Task Breakdown */}
-              <div className="task-modal-checklist">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: subtasks.length > 0 ? 6 : 4 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <CheckSquare size={14} color="var(--primary)" />
-                    <span style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--text)' }}>
-                      CHECKLIST VIỆC CON {subtasks.length > 0 ? `(${completedSubtasksCount}/${subtasks.length})` : ''}
-                    </span>
-                  </div>
+              <div className="tm-section-divider" />
 
-                  {/* AI Breakdown Button */}
-                  <button
-                    type="button"
-                    onClick={handleAiBreakdown}
-                    disabled={isGeneratingSubtasks}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      padding: '4px 9px',
-                      borderRadius: 6,
-                      background: 'var(--primary)',
-                      color: 'var(--on-primary)',
-                      fontSize: '0.72rem',
-                      fontWeight: 700,
-                      border: 'none',
-                      cursor: isGeneratingSubtasks ? 'not-allowed' : 'pointer',
-                      boxShadow: 'none',
-                    }}
-                  >
-                    {isGeneratingSubtasks ? (
-                      <>
-                        <Loader2 size={12} className="spin-animate" />
-                        <span>Đang phân rã...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles size={12} />
-                        <span>AI Phân rã (Gemini)</span>
-                      </>
-                    )}
-                  </button>
+              {/* 8. Việc nhỏ (Subtasks) + AI Chia nhỏ (đồng bộ thiết kế thoáng của Android) */}
+              <div className="task-modal-checklist">
+                <div className="tm-checklist-head">
+                  <span className="tm-subtask-heading">
+                    {subtasks.length > 0
+                      ? `Việc nhỏ (${completedSubtasksCount}/${subtasks.length})`
+                      : 'Việc nhỏ (Subtasks)'}
+                  </span>
+                  {!isReadOnlyViewer && (
+                    <button
+                      type="button"
+                      className="tm-ai-breakdown-btn"
+                      onClick={handleAiBreakdown}
+                      disabled={isGeneratingSubtasks}
+                    >
+                      {isGeneratingSubtasks ? (
+                        <>
+                          <Loader2 size={13} className="spin-animate" />
+                          <span>Đang chia nhỏ...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles size={13} />
+                          <span>AI Chia nhỏ</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
 
-                {/* Progress bar if subtasks exist */}
                 {subtasks.length > 0 && (
-                  <div style={{ marginBottom: 6 }}>
-                    <div style={{ height: 4, borderRadius: 8, background: 'var(--border-light)', overflow: 'hidden' }}>
-                      <div style={{ height: '100%', width: `${subtasksProgress}%`, background: '#10B981', transition: 'width 0.3s ease' }} />
-                    </div>
+                  <div style={{ height: 3.5, borderRadius: 999, background: 'var(--border-light)', overflow: 'hidden', marginBottom: 8 }}>
+                    <div style={{ height: '100%', width: `${subtasksProgress}%`, background: 'var(--primary)', transition: 'width 0.3s ease' }} />
                   </div>
                 )}
 
-                {/* Subtasks list */}
                 {subtasks.length > 0 && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 110, overflowY: 'auto', marginBottom: 6 }}>
+                  <div className="tm-subtask-list">
                     {subtasks.map((st) => (
-                      <div
-                        key={st.id}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          padding: '4px 8px',
-                          borderRadius: 6,
-                          background: 'var(--border-light)',
-                          fontSize: '0.78rem',
-                        }}
-                      >
+                      <div key={st.id} className="tm-subtask-item">
                         <div
                           onClick={() => handleToggleSubtask(st)}
-                          style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, cursor: 'pointer' }}
+                          style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0, cursor: isReadOnlyViewer ? 'default' : 'pointer' }}
                         >
                           {st.isCompleted ? (
-                            <CheckCircle2 size={14} fill="#10B981" color="#fff" />
+                            <CheckCircle2 size={15} color="#10B981" style={{ flexShrink: 0 }} />
                           ) : (
-                            <Circle size={14} color="var(--text-muted)" />
+                            <Circle size={15} color="var(--text-muted)" style={{ flexShrink: 0 }} />
                           )}
                           <span
                             style={{
                               color: st.isCompleted ? 'var(--text-muted)' : 'var(--text)',
                               textDecoration: st.isCompleted ? 'line-through' : 'none',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
                             }}
                           >
                             {st.title} {st.durationMinutes ? `(${st.durationMinutes}p)` : ''}
                           </span>
                         </div>
-
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSubtask(st.id)}
-                          style={{ color: 'var(--text-muted)', cursor: 'pointer', padding: 2, border: 'none', background: 'transparent' }}
-                        >
-                          <X size={13} />
-                        </button>
+                        {!isReadOnlyViewer && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSubtask(st.id)}
+                            style={{ color: 'var(--text-muted)', padding: 2, display: 'flex' }}
+                            aria-label="Xóa việc con"
+                          >
+                            <X size={13} />
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>
                 )}
 
-                {/* Add new subtask input */}
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <input
-                    type="text"
-                    placeholder="Thêm việc con mới..."
-                    value={newSubtaskTitle}
-                    onChange={(e) => setNewSubtaskTitle(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddSubtask();
-                      }
-                    }}
-                    style={{
-                      flex: 1,
-                      padding: '5px 8px',
-                      borderRadius: 6,
-                      border: '1px solid var(--border)',
-                      fontSize: '0.78rem',
-                      outline: 'none',
-                      background: 'var(--surface)',
-                      color: 'var(--text)',
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddSubtask}
-                    style={{
-                      padding: '5px 10px',
-                      borderRadius: 6,
-                      background: 'var(--primary-bg)',
-                      color: 'var(--primary)',
-                      fontSize: '0.76rem',
-                      fontWeight: 700,
-                      border: 'none',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    + Thêm
-                  </button>
-                </div>
+                {!isReadOnlyViewer && (
+                  <div className="tm-add-subtask-row">
+                    <input
+                      type="text"
+                      maxLength={255}
+                      placeholder="Thêm bước thực hiện mới..."
+                      value={newSubtaskTitle}
+                      onChange={(e) => setNewSubtaskTitle(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddSubtask();
+                        }
+                      }}
+                    />
+                    <button type="button" className="tm-add-subtask-btn" onClick={handleAddSubtask}>
+                      <Plus size={15} />
+                      <span>Thêm</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {/* Note */}
-              <div className="task-modal-note">
-                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: 3, letterSpacing: '0.3px' }}>
-                  GHI CHÚ / CHÚ THÍCH
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder="Thêm ghi chú, địa điểm, chi tiết công việc..."
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '6px 10px',
-                    border: '1px solid var(--border)',
-                    borderRadius: 8,
-                    fontSize: '0.82rem',
-                    outline: 'none',
-                    resize: 'none',
-                    fontFamily: 'inherit',
-                    background: 'var(--surface)',
-                    color: 'var(--text)',
-                  }}
-                />
+              {/* Sticky Footer Actions */}
               </div>
-
-              {/* Actions */}
               <div className="task-modal-actions">
-                {initialData?.id && onDelete ? (
-                  <button
-                    type="button"
-                    onClick={() => setIsConfirmingDelete(true)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      padding: '8px 12px',
-                      borderRadius: 8,
-                      border: '1px solid #FECACA',
-                      background: '#FEF2F2',
-                      fontSize: '0.82rem',
-                      fontWeight: 600,
-                      color: '#DC2626',
-                      cursor: 'pointer',
-                    }}
-                  >
+                {initialData?.id && !initialData?.isShared && onDelete ? (
+                  <button type="button" className="tm-btn-delete" onClick={() => setIsConfirmingDelete(true)} disabled={isSaving}>
                     <Trash2 size={14} />
                     <span>Xóa việc</span>
                   </button>
-                ) : <div />}
-
-                <div style={{ display: 'flex', gap: 8 }}>
+                ) : initialData?.id && initialData?.isShared && onLeaveSharedTask ? (
                   <button
                     type="button"
-                    onClick={onClose}
-                    style={{
-                      padding: '8px 14px',
-                      borderRadius: 8,
-                      border: '1px solid var(--border)',
-                      fontSize: '0.82rem',
-                      fontWeight: 500,
-                      color: 'var(--text-3)',
-                      background: 'transparent',
-                      cursor: 'pointer',
+                    className="tm-btn-delete"
+                    disabled={isSaving}
+                    onClick={async () => {
+                      await onLeaveSharedTask(initialData.id);
+                      onClose();
                     }}
                   >
-                    Hủy bỏ
+                    <LogOut size={14} />
+                    <span>Rời lịch trình</span>
                   </button>
-                  <button
-                    type="submit"
-                    disabled={hasInvalidTimeRange}
-                    style={{
-                      padding: '8px 20px',
-                      borderRadius: 8,
-                      background: 'var(--primary)',
-                      color: '#FFFFFF',
-                      fontSize: '0.84rem',
-                      fontWeight: 700,
-                      boxShadow: '0 3px 10px rgba(108,92,231,0.28)',
-                      border: 'none',
-                      cursor: hasInvalidTimeRange ? 'not-allowed' : 'pointer',
-                      opacity: hasInvalidTimeRange ? 0.55 : 1,
-                    }}
-                  >
-                    {initialData?.id ? 'Cập nhật' : 'Thêm công việc'}
+                ) : (
+                  <div />
+                )}
+
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" className="tm-btn-cancel" onClick={onClose} disabled={isSaving}>
+                    {initialData?.isShared && initialData?.sharePermission !== 'EDITOR' ? 'Đóng' : 'Hủy bỏ'}
                   </button>
+                  {(!initialData?.isShared || initialData?.sharePermission === 'EDITOR') && (
+                    <button type="submit" className="tm-btn-submit" disabled={hasInvalidTimeRange || isSaving}>
+                      {isSaving ? 'Đang lưu...' : initialData?.id ? 'Lưu thay đổi' : 'Thêm công việc'}
+                    </button>
+                  )}
                 </div>
               </div>
             </form>
           )}
         </div>
       </div>
+
+      <NearbyPlacesPopover
+        isOpen={Boolean(nearbyAnchorRect)}
+        anchorRect={nearbyAnchorRect}
+        title={title}
+        note={note}
+        locationName=""
+        forceSearch={true}
+        onClose={() => setNearbyAnchorRect(null)}
+        onAddToNote={async (place: NearbyPlaceItem, activityKey?: string) => {
+          const placeEntry = `📍 ${place.name}${place.address ? ` (${place.address})` : ''}`;
+          setNote((prev) => {
+            const trimmed = prev.trim();
+            if (!trimmed) return placeEntry;
+            return trimmed.includes(place.name) ? trimmed : `${trimmed}\n${placeEntry}`;
+          });
+          setLocationName(place.address ? `${place.name} - ${place.address}` : place.name);
+          setLatitude(place.latitude);
+          setLongitude(place.longitude);
+          setMapUrl(place.googleMapsUrl);
+          try {
+            await locationService.recordPlaceVisit({
+              taskTitle: title,
+              taskNote: note,
+              activityKey,
+              placeName: place.name,
+              address: place.address,
+              placeId: place.placeId,
+              cid: place.cid,
+              latitude: place.latitude,
+              longitude: place.longitude,
+              rating: place.rating,
+              ratingCount: place.ratingCount,
+              mapUrl: place.googleMapsUrl,
+            });
+          } catch {
+            // ignore background tracking errors
+          }
+          setNearbyAnchorRect(null);
+        }}
+      />
+
+      <GoogleAccountLinkModal
+        isOpen={isGoogleLinkModalOpen}
+        onClose={() => setIsGoogleLinkModalOpen(false)}
+        onSuccess={() => {
+          setIsGoogleLinkModalOpen(false);
+          setIsLocked(true);
+        }}
+      />
     </div>,
     document.body
   );

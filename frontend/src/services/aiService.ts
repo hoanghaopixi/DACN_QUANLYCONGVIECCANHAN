@@ -52,7 +52,71 @@ export interface ScheduleImportPreview {
   modelUsed: string;
 }
 
+export interface AiNoteSummaryActionItem {
+  title: string;
+  priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
+  categoryType: 'WORK' | 'STUDY' | 'HEALTH' | 'ENTERTAINMENT';
+  estimatedDurationMinutes: number;
+}
+
+export interface AiNoteSummaryResponse {
+  summary: string;
+  keyPoints: string[];
+  actionItems: AiNoteSummaryActionItem[];
+  noteCount: number;
+  skippedLockedCount: number;
+  modelUsed: string;
+}
+
+export interface TeamAiProposedIssue {
+  title: string;
+  description?: string | null;
+  issueType: 'TASK' | 'STORY' | 'BUG' | 'MEETING';
+  priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
+  storyPoints?: number | null;
+  suggestedAssigneeId?: number | null;
+  suggestedAssigneeName?: string | null;
+  assigneeReason?: string | null;
+  dueDate?: string | null;
+  subtasks?: string[];
+}
+
+export interface TeamAiMemberWorkload {
+  userId: number;
+  fullName: string;
+  role: string;
+  activeTasks: number;
+  doneTasks: number;
+  activeStoryPoints: number;
+  loadStatus: 'LIGHT' | 'BALANCED' | 'OVERLOADED';
+}
+
+export interface TeamAiAssistResponse {
+  intent: 'CREATE_ISSUES' | 'WORKLOAD_ANALYSIS' | 'DELEGATION_PLAN' | 'TEAM_ADVICE' | string;
+  aiMessage: string;
+  proposedIssues: TeamAiProposedIssue[];
+  workloads: TeamAiMemberWorkload[];
+  riskAlerts: string[];
+  modelUsed: string;
+}
+
 export const aiService = {
+  /**
+   * Tổng hợp & tóm tắt ghi chú cá nhân bằng AI
+   */
+  async summarizeNotes(params?: {
+    noteId?: number;
+    workspaceId?: number;
+    prompt?: string;
+  }): Promise<AiNoteSummaryResponse> {
+    const response = await api.post<AiNoteSummaryResponse>('/ai/summarize-notes', {
+      noteId: params?.noteId ?? null,
+      workspaceId: params?.workspaceId ?? null,
+      prompt: params?.prompt?.trim() || null,
+    });
+    return response.data;
+  },
+
   /**
    * Bóc tách câu lệnh giọng nói / văn bản thành công việc có cấu trúc
    */
@@ -84,6 +148,21 @@ export const aiService = {
     title: string; startTime: string; endTime: string; note?: string;
   }>): Promise<{ imported: number; skipped: number; movedExisting: number }> {
     const response = await api.post('/ai/import-schedule/apply', { workspaceId, decisions });
+    return response.data;
+  },
+
+  /** Trợ lý AI chuyên biệt cho Không gian Đội nhóm */
+  async teamAssist(workspaceId: number, prompt: string, autoAssign = true): Promise<TeamAiAssistResponse> {
+    const response = await api.post<TeamAiAssistResponse>(`/ai/team/${workspaceId}/assist`, {
+      prompt,
+      autoAssign,
+    });
+    return response.data;
+  },
+
+  /** Phân tích nhanh tiến độ, rủi ro & tải thành viên của Đội nhóm */
+  async teamInsights(workspaceId: number): Promise<TeamAiAssistResponse> {
+    const response = await api.get<TeamAiAssistResponse>(`/ai/team/${workspaceId}/insights`);
     return response.data;
   },
 

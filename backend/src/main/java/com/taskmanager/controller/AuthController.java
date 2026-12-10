@@ -2,7 +2,9 @@ package com.taskmanager.controller;
 
 import com.taskmanager.dto.AuthDto;
 import com.taskmanager.service.AuthService;
+import com.taskmanager.service.UserSessionService;
 import com.taskmanager.util.UserResolver;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -14,11 +16,14 @@ import org.springframework.web.bind.annotation.*;
 public class AuthController {
 
     private final AuthService authService;
+    private final UserSessionService userSessionService;
     private final UserResolver userResolver;
 
     @PostMapping("/login")
-    public ResponseEntity<AuthDto.AuthResponse> login(@RequestBody @Valid AuthDto.LoginRequest request) {
-        return ResponseEntity.ok(authService.login(request));
+    public ResponseEntity<AuthDto.AuthResponse> login(
+            @RequestBody @Valid AuthDto.LoginRequest request,
+            HttpServletRequest servletRequest) {
+        return ResponseEntity.ok(authService.login(request, servletRequest));
     }
 
     @PostMapping("/register/send-otp")
@@ -27,13 +32,17 @@ public class AuthController {
     }
 
     @PostMapping("/register")
-    public ResponseEntity<AuthDto.AuthResponse> register(@RequestBody @Valid AuthDto.RegisterRequest request) {
-        return ResponseEntity.ok(authService.register(request));
+    public ResponseEntity<AuthDto.AuthResponse> register(
+            @RequestBody @Valid AuthDto.RegisterRequest request,
+            HttpServletRequest servletRequest) {
+        return ResponseEntity.ok(authService.register(request, servletRequest));
     }
 
     @PostMapping("/google")
-    public ResponseEntity<AuthDto.AuthResponse> loginWithGoogle(@RequestBody @Valid AuthDto.GoogleLoginRequest request) {
-        return ResponseEntity.ok(authService.loginWithGoogle(request));
+    public ResponseEntity<AuthDto.AuthResponse> loginWithGoogle(
+            @RequestBody @Valid AuthDto.GoogleLoginRequest request,
+            HttpServletRequest servletRequest) {
+        return ResponseEntity.ok(authService.loginWithGoogle(request, servletRequest));
     }
 
     @PostMapping("/forgot-password")
@@ -65,7 +74,8 @@ public class AuthController {
             @RequestBody @Valid AuthDto.SetPasswordRequest request,
             jakarta.servlet.http.HttpServletRequest servletRequest) {
         Long userId = userResolver.resolveUserId(servletRequest);
-        return ResponseEntity.ok(authService.setInitialPassword(userId, request));
+        String currentSid = (String) servletRequest.getAttribute("smarttask.sessionId");
+        return ResponseEntity.ok(authService.setInitialPassword(userId, request, currentSid));
     }
 
     @PostMapping("/verify-password")
@@ -83,14 +93,32 @@ public class AuthController {
             @RequestBody AuthDto.UpdateProfileRequest request,
             jakarta.servlet.http.HttpServletRequest servletRequest) {
         Long userId = userResolver.resolveUserId(servletRequest);
-        return ResponseEntity.ok(authService.updateProfile(userId, request));
+        String currentSid = (String) servletRequest.getAttribute("smarttask.sessionId");
+        return ResponseEntity.ok(authService.updateProfile(userId, request, currentSid));
     }
 
     @GetMapping("/me")
     public ResponseEntity<AuthDto.AuthResponse> getProfile(
             jakarta.servlet.http.HttpServletRequest servletRequest) {
         Long userId = userResolver.resolveUserId(servletRequest);
-        return ResponseEntity.ok(authService.getProfile(userId));
+        String currentSid = (String) servletRequest.getAttribute("smarttask.sessionId");
+        return ResponseEntity.ok(authService.getProfile(userId, currentSid));
+    }
+
+    @PostMapping("/email-verification/send-otp")
+    public ResponseEntity<?> sendEmailVerificationOtp(
+            jakarta.servlet.http.HttpServletRequest servletRequest) {
+        Long userId = userResolver.resolveUserId(servletRequest);
+        return ResponseEntity.ok(authService.sendEmailVerificationOtp(userId));
+    }
+
+    @PostMapping("/email-verification/verify")
+    public ResponseEntity<AuthDto.AuthResponse> verifyAccountEmail(
+            @RequestBody @Valid AuthDto.VerifyEmailOtpRequest request,
+            jakarta.servlet.http.HttpServletRequest servletRequest) {
+        Long userId = userResolver.resolveUserId(servletRequest);
+        String currentSid = (String) servletRequest.getAttribute("smarttask.sessionId");
+        return ResponseEntity.ok(authService.verifyAccountEmail(userId, request.getOtp(), currentSid));
     }
 
     @PostMapping(value = {"/upload-avatar", "/avatar"}, consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -99,5 +127,35 @@ public class AuthController {
             jakarta.servlet.http.HttpServletRequest servletRequest) {
         Long userId = userResolver.resolveUserId(servletRequest);
         return ResponseEntity.ok(authService.uploadAvatar(userId, file));
+    }
+
+    @GetMapping("/sessions")
+    public ResponseEntity<java.util.List<AuthDto.UserSessionResponse>> getActiveSessions(HttpServletRequest servletRequest) {
+        Long userId = userResolver.resolveUserId(servletRequest);
+        String currentSid = (String) servletRequest.getAttribute("smarttask.sessionId");
+        return ResponseEntity.ok(userSessionService.listActiveSessions(userId, currentSid, servletRequest));
+    }
+
+    @DeleteMapping("/sessions/others")
+    public ResponseEntity<?> revokeOtherSessions(HttpServletRequest servletRequest) {
+        Long userId = userResolver.resolveUserId(servletRequest);
+        String currentSid = (String) servletRequest.getAttribute("smarttask.sessionId");
+        return ResponseEntity.ok(userSessionService.revokeAllOtherSessions(userId, currentSid));
+    }
+
+    @DeleteMapping("/sessions/{sessionId}")
+    public ResponseEntity<?> revokeSession(
+            @PathVariable Long sessionId,
+            HttpServletRequest servletRequest) {
+        Long userId = userResolver.resolveUserId(servletRequest);
+        String currentSid = (String) servletRequest.getAttribute("smarttask.sessionId");
+        return ResponseEntity.ok(userSessionService.revokeSession(userId, sessionId, currentSid));
+    }
+
+    @PostMapping("/logout")
+    public ResponseEntity<?> logout(HttpServletRequest servletRequest) {
+        String currentSid = (String) servletRequest.getAttribute("smarttask.sessionId");
+        userSessionService.revokeCurrentSession(currentSid);
+        return ResponseEntity.ok(java.util.Map.of("success", true, "message", "Đăng xuất thành công"));
     }
 }

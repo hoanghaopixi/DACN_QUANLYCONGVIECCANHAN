@@ -127,6 +127,7 @@ export default function CurrentTaskWidget({ timeBlocks, onSelectTask }: CurrentT
         <button
           type="button"
           className="compact-current-pill"
+          data-priority={currentTask.priority || 'MEDIUM'}
           style={{
             backgroundColor: currentTheme.bgLight,
             borderColor: currentTheme.borderLight,
@@ -184,6 +185,7 @@ export default function CurrentTaskWidget({ timeBlocks, onSelectTask }: CurrentT
                   key={task.id}
                   type="button"
                   className="compact-task-chip"
+                  data-priority={task.priority || 'MEDIUM'}
                   style={{
                     backgroundColor: taskTheme.bgLight,
                     borderColor: taskTheme.borderLight,

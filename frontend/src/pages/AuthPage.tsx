@@ -1,16 +1,20 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Lock, Mail, User, Eye, EyeOff,
-  Sparkles, CheckCircle2, ArrowRight, Sun, Moon,
-  RefreshCw, ArrowLeft
+  CheckCircle2, ArrowRight, Sun, Moon,
+  RefreshCw, ArrowLeft, Check, UserPlus, X, Loader2, Clock, ChevronRight
 } from 'lucide-react';
-import { authService, AuthResponse } from '../services/authService';
+import { authService, AuthResponse, LoginHistoryAccount } from '../services/authService';
 import { validateLoginForm, validateRegisterForm, formatAuthErrorMessage } from '../utils/authValidation';
 import ForgotPasswordModal from '../components/ForgotPasswordModal';
+import BrandLogo from '../components/BrandLogo';
 import { openGoogleLoginPopup } from '../services/googleAuth';
+import { useModalAnimation } from '../hooks/useModalAnimation';
+import './AuthPage.css';
 
-const GoogleIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 24 24">
+const GoogleIcon = ({ size = 17 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
     <path
       fill="#4285F4"
       d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.8-2.4 3.65v3.03h3.88c2.27-2.09 3.665-5.17 3.665-9.12z"
@@ -30,6 +34,30 @@ const GoogleIcon = () => (
   </svg>
 );
 
+const AVATAR_TONES = [
+  { bg: 'var(--cat-health-bg)', fg: 'var(--cat-health-text)' },
+  { bg: 'var(--cat-study-bg)', fg: 'var(--cat-study-text)' },
+  { bg: 'var(--cat-work-bg)', fg: 'var(--cat-work-text)' },
+  { bg: 'var(--cat-ent-bg)', fg: 'var(--cat-ent-text)' },
+];
+
+function getInitials(name?: string, email?: string): string {
+  const source = (name && name.trim()) || (email ? email.split('@')[0] : 'ST');
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
+function getToneForEmail(email: string) {
+  let hash = 0;
+  for (let i = 0; i < email.length; i++) {
+    hash = (hash * 31 + email.charCodeAt(i)) | 0;
+  }
+  return AVATAR_TONES[Math.abs(hash) % AVATAR_TONES.length];
+}
+
 interface AuthPageProps {
   onLoginSuccess: (user: AuthResponse) => void;
   theme: 'light' | 'dark';
@@ -42,6 +70,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [rememberLogin, setRememberLogin] = useState<boolean>(() => authService.getRememberPreference());
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [errorField, setErrorField] = useState<'email' | 'password' | 'fullName' | 'confirmPassword' | 'otp' | null>(null);
@@ -49,11 +78,77 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
   const [isLoading, setIsLoading] = useState(false);
   const [isForgotPasswordOpen, setIsForgotPasswordOpen] = useState(false);
 
+  // Recent Login History (Clean List inside Login Tab)
+  const [historyAccounts, setHistoryAccounts] = useState<LoginHistoryAccount[]>(() => authService.getLoginHistory());
+  const [useManualLoginForm, setUseManualLoginForm] = useState<boolean>(() => authService.getLoginHistory().length === 0);
+  const [busyAccountEmail, setBusyAccountEmail] = useState<string | null>(null);
+  const [quickAccount, setQuickAccount] = useState<LoginHistoryAccount | null>(null);
+  const [cachedQuickAccount, setCachedQuickAccount] = useState<LoginHistoryAccount | null>(null);
+  const { shouldRender: shouldRenderQuickModal, isClosing: isClosingQuickModal } = useModalAnimation(
+    Boolean(quickAccount),
+    180
+  );
+  useEffect(() => {
+    if (quickAccount) {
+      setCachedQuickAccount(quickAccount);
+    }
+  }, [quickAccount]);
+  const displayQuickAccount = quickAccount ?? cachedQuickAccount;
+  const [quickPassword, setQuickPassword] = useState('');
+  const [quickShowPassword, setQuickShowPassword] = useState(false);
+  const [quickRemember, setQuickRemember] = useState(true);
+  const [quickError, setQuickError] = useState<string | null>(null);
+  const [quickNotice, setQuickNotice] = useState<string | null>(null);
+  const [quickLoading, setQuickLoading] = useState(false);
+
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const loginPickerSlideRef = useRef<HTMLDivElement>(null);
+  const loginManualSlideRef = useRef<HTMLDivElement>(null);
+  const registerSlideRef = useRef<HTMLDivElement>(null);
+  const [sliderHeight, setSliderHeight] = useState<number | undefined>(undefined);
+  const [sliderReady, setSliderReady] = useState(false);
+
   // OTP Verification for Registration
   const [isRegisterOtpStep, setIsRegisterOtpStep] = useState(false);
   const [registerOtp, setRegisterOtp] = useState('');
   const [resendCountdown, setResendCountdown] = useState(0);
   const [isSendingRegisterOtp, setIsSendingRegisterOtp] = useState(false);
+
+  const isShowingManualLogin = useManualLoginForm || historyAccounts.length === 0;
+
+  // Smooth height morphing when switching Login <-> Register, Picker <-> Manual Form, OTP step, or alerts
+  useLayoutEffect(() => {
+    const activeEl =
+      mode === 'register'
+        ? registerSlideRef.current
+        : isShowingManualLogin
+          ? loginManualSlideRef.current
+          : loginPickerSlideRef.current;
+    if (!activeEl) return;
+
+    const measure = () => {
+      const nextHeight = Math.ceil(activeEl.scrollHeight);
+      if (nextHeight > 0) {
+        setSliderHeight(nextHeight);
+      }
+    };
+
+    measure();
+    const frame = window.requestAnimationFrame(() => {
+      measure();
+      setSliderReady(true);
+    });
+
+    const observer = new ResizeObserver(() => {
+      measure();
+    });
+    observer.observe(activeEl);
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [mode, isShowingManualLogin, isRegisterOtpStep, errorMessage, successMessage, historyAccounts.length]);
 
   useEffect(() => {
     if (resendCountdown <= 0) return;
@@ -63,15 +158,29 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
     return () => clearInterval(interval);
   }, [resendCountdown]);
 
-  const handleGoogleLogin = async () => {
+  useEffect(() => {
+    if (!quickAccount) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !quickLoading) {
+        setQuickAccount(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [quickAccount, quickLoading]);
+
+  const handleGoogleLogin = async (rememberFlag = rememberLogin, loginHint?: string) => {
     setIsLoading(true);
     setErrorMessage(null);
+    setQuickError(null);
     try {
-      const response = await openGoogleLoginPopup();
-      setSuccessMessage(`Đăng nhập Google thành công! Chào mừng ${response.fullName}`);
+      const response = await openGoogleLoginPopup(rememberFlag, loginHint);
+      setHistoryAccounts(authService.getLoginHistory());
+      setQuickAccount(null);
+      setSuccessMessage(`Đăng nhập Google thành công. Chào mừng ${response.fullName}!`);
       setTimeout(() => {
         onLoginSuccess(response);
-      }, 500);
+      }, 380);
     } catch (err: any) {
       const msg = formatAuthErrorMessage(err);
       if (
@@ -80,13 +189,127 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
         msg.includes('closed') ||
         msg.includes('user_closed_popup')
       ) {
-        // Người dùng chủ động tắt popup, reset trạng thái mà không báo lỗi đỏ
+        // Người dùng chủ động đóng popup
+      } else if (quickAccount) {
+        setQuickError(msg);
       } else {
         setErrorMessage(msg);
       }
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleSelectHistoryAccount = async (account: LoginHistoryAccount) => {
+    if (busyAccountEmail || isLoading) return;
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    const isGoogleAccount = account.authProvider === 'GOOGLE';
+
+    // Chỉ tài khoản đã tick "Lưu thông tin đăng nhập" mới được đăng nhập thẳng
+    if (account.remembered && account.savedToken) {
+      setBusyAccountEmail(account.email);
+      const restored = await authService.quickLoginFromHistory(account);
+      setBusyAccountEmail(null);
+      setHistoryAccounts(authService.getLoginHistory());
+
+      if (restored) {
+        setSuccessMessage(`Chào mừng trở lại, ${restored.fullName}!`);
+        setTimeout(() => {
+          onLoginSuccess(restored);
+        }, 320);
+        return;
+      }
+
+      // Phiên đã lưu trước đó bị hết hạn
+      if (isGoogleAccount) {
+        await handleGoogleLogin(true, account.email);
+        return;
+      }
+
+      setQuickAccount({ ...account, remembered: false, savedToken: undefined });
+      setQuickPassword('');
+      setQuickShowPassword(false);
+      setQuickRemember(true);
+      setQuickError(null);
+      setQuickNotice('Phiên đăng nhập đã hết hạn. Vui lòng nhập lại mật khẩu.');
+      return;
+    }
+
+    // Tài khoản chưa tick "Lưu thông tin đăng nhập":
+    // - Nếu là tài khoản Google -> mở cửa sổ đăng nhập Google bình thường
+    if (isGoogleAccount) {
+      setBusyAccountEmail(account.email);
+      try {
+        await handleGoogleLogin(false, account.email);
+      } finally {
+        setBusyAccountEmail(null);
+      }
+      return;
+    }
+
+    // - Tài khoản thường -> mở hộp thoại nhập mật khẩu cho tài khoản đó
+    setQuickAccount(account);
+    setQuickPassword('');
+    setQuickShowPassword(false);
+    setQuickRemember(false);
+    setQuickError(null);
+    setQuickNotice(null);
+  };
+
+  const handleRemoveHistoryAccount = (e: React.MouseEvent, targetEmail: string) => {
+    e.stopPropagation();
+    const updated = authService.removeLoginHistory(targetEmail);
+    setHistoryAccounts(updated);
+    if (updated.length === 0) {
+      setUseManualLoginForm(true);
+    }
+    if (quickAccount?.email.toLowerCase() === targetEmail.toLowerCase()) {
+      setQuickAccount(null);
+    }
+  };
+
+  const handleQuickLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickAccount || quickLoading) return;
+    setQuickError(null);
+
+    const validation = validateLoginForm(quickAccount.email, quickPassword);
+    if (!validation.isValid) {
+      setQuickError(validation.message || 'Vui lòng nhập mật khẩu hợp lệ.');
+      return;
+    }
+
+    setQuickLoading(true);
+    try {
+      const response = await authService.login(
+        { email: quickAccount.email.trim(), password: quickPassword },
+        quickRemember
+      );
+      setHistoryAccounts(authService.getLoginHistory());
+      setQuickAccount(null);
+      setSuccessMessage(`Đăng nhập thành công. Chào mừng ${response.fullName}!`);
+      setTimeout(() => {
+        onLoginSuccess(response);
+      }, 360);
+    } catch (err: any) {
+      setQuickError(formatAuthErrorMessage(err));
+    } finally {
+      setQuickLoading(false);
+    }
+  };
+
+  const handleAddAnotherAccount = () => {
+    setErrorMessage(null);
+    setErrorField(null);
+    setSuccessMessage(null);
+    setUseManualLoginForm(true);
+    setEmail('');
+    setPassword('');
+    window.setTimeout(() => {
+      emailInputRef.current?.focus();
+    }, 220);
   };
 
   const switchMode = (newMode: 'login' | 'register') => {
@@ -109,10 +332,9 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
         email: email.trim(),
       });
       setResendCountdown(60);
-      setSuccessMessage('✓ Đã gửi lại mã OTP mới đến ' + email.trim() + '. Vui lòng kiểm tra hộp thư!');
+      setSuccessMessage(`Đã gửi lại mã OTP mới đến ${email.trim()}. Vui lòng kiểm tra hộp thư.`);
     } catch (err: any) {
-      const msg = formatAuthErrorMessage(err);
-      setErrorMessage(msg);
+      setErrorMessage(formatAuthErrorMessage(err));
     } finally {
       setIsSendingRegisterOtp(false);
     }
@@ -124,7 +346,6 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
     setErrorField(null);
     setSuccessMessage(null);
 
-    // Kiểm tra định dạng & regex trước khi gửi yêu cầu lên máy chủ
     if (mode === 'login') {
       const validation = validateLoginForm(email, password);
       if (!validation.isValid) {
@@ -135,19 +356,18 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
 
       setIsLoading(true);
       try {
-        const response = await authService.login({
-          email: email.trim(),
-          password: password,
-        });
-
-        setSuccessMessage(`Đăng nhập thành công! Chào mừng ${response.fullName}`);
+        const response = await authService.login(
+          { email: email.trim(), password },
+          rememberLogin
+        );
+        setHistoryAccounts(authService.getLoginHistory());
+        setSuccessMessage(`Đăng nhập thành công. Chào mừng ${response.fullName}!`);
         setTimeout(() => {
           onLoginSuccess(response);
-        }, 500);
+        }, 380);
       } catch (err: any) {
         const msg = formatAuthErrorMessage(err);
         setErrorMessage(msg);
-
         if (err.response?.status === 401) {
           setErrorField('password');
         } else if (err.response?.status === 404 || err.response?.status === 409) {
@@ -157,7 +377,6 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
         setIsLoading(false);
       }
     } else {
-      // Register mode
       if (!isRegisterOtpStep) {
         const validation = validateRegisterForm(fullName, email, password, confirmPassword);
         if (!validation.isValid) {
@@ -174,10 +393,9 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
           });
           setIsRegisterOtpStep(true);
           setResendCountdown(60);
-          setSuccessMessage(res.message || `Mã xác thực OTP đã được gửi đến ${email.trim()}. Vui lòng kiểm tra email!`);
+          setSuccessMessage(res.message || `Mã xác thực OTP đã được gửi đến ${email.trim()}.`);
         } catch (err: any) {
-          const msg = formatAuthErrorMessage(err);
-          setErrorMessage(msg);
+          setErrorMessage(formatAuthErrorMessage(err));
           if (err.response?.status === 409) {
             setErrorField('email');
           }
@@ -185,30 +403,31 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
           setIsSendingRegisterOtp(false);
         }
       } else {
-        // Step 2: Validate and submit OTP to complete registration
         const trimmedOtp = registerOtp.trim();
         if (!trimmedOtp || trimmedOtp.length < 6) {
-          setErrorMessage('Vui lòng nhập đủ 6 chữ số mã OTP xác thực');
+          setErrorMessage('Vui lòng nhập đủ 6 chữ số mã OTP xác thực.');
           setErrorField('otp');
           return;
         }
 
         setIsLoading(true);
         try {
-          const response = await authService.register({
-            fullName: fullName.trim(),
-            email: email.trim(),
-            password: password,
-            otp: trimmedOtp,
-          });
-
-          setSuccessMessage('✓ Đăng ký tài khoản và xác thực thành công! Đang chuyển hướng...');
+          const response = await authService.register(
+            {
+              fullName: fullName.trim(),
+              email: email.trim(),
+              password,
+              otp: trimmedOtp,
+            },
+            rememberLogin
+          );
+          setHistoryAccounts(authService.getLoginHistory());
+          setSuccessMessage('Đăng ký tài khoản và xác thực thành công. Đang mở không gian làm việc...');
           setTimeout(() => {
             onLoginSuccess(response);
-          }, 600);
+          }, 480);
         } catch (err: any) {
-          const msg = formatAuthErrorMessage(err);
-          setErrorMessage(msg);
+          setErrorMessage(formatAuthErrorMessage(err));
           setErrorField('otp');
         } finally {
           setIsLoading(false);
@@ -217,753 +436,811 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
     }
   };
 
-  return (
-    <div
-      style={{
-        minHeight: '100vh',
-        width: '100vw',
-        background: 'var(--bg)',
-        color: 'var(--text)',
-        display: 'flex',
-        flexDirection: 'column',
-        position: 'relative',
-        overflowY: 'auto',
-      }}
-    >
-      {/* ── Top Header Navigation ── */}
-      <header
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '16px 32px',
-          borderBottom: '1px solid var(--border-light)',
-          background: 'var(--surface)',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 10,
-              background: '#6C5CE7',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              boxShadow: '0 4px 12px rgba(108, 92, 231, 0.3)',
-            }}
-          >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-              <path d="M7 10V14M10 7V17M14 5V19M17 10V14" stroke="white" strokeWidth="2.2" strokeLinecap="round" />
-            </svg>
-          </div>
-          <div>
-            <span style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--primary)', letterSpacing: '-0.02em' }}>
-              SmartTask AI
-            </span>
-          </div>
-        </div>
+  const hasHistory = historyAccounts.length > 0;
 
-        {/* Theme Toggle */}
+  return (
+    <div className="auth-shell">
+      {/* ── Minimalist Top Bar ── */}
+      <header className="auth-topbar">
         <button
+          type="button"
+          className="auth-theme-btn"
           onClick={onToggleTheme}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '7px 12px',
-            borderRadius: 8,
-            border: '1px solid var(--border)',
-            background: 'var(--surface)',
-            color: 'var(--text-2)',
-            fontSize: '0.82rem',
-            fontWeight: 500,
-            cursor: 'pointer',
-          }}
           title="Chuyển chế độ Sáng / Tối"
         >
-          {theme === 'dark' ? <Sun size={15} color="#F59E0B" /> : <Moon size={15} color="#6C5CE7" />}
+          {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
           <span>{theme === 'dark' ? 'Giao diện Sáng' : 'Giao diện Tối'}</span>
         </button>
       </header>
 
-      {/* ── Main Content Body ── */}
-      <main
-        style={{
-          flex: 1,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '40px 20px',
-        }}
-      >
-        <div
-          style={{
-            width: '100%',
-            maxWidth: 1000,
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))',
-            gap: 40,
-            alignItems: 'center',
-          }}
-        >
-          {/* ── Left Column: Brand, Slogan, Features ── */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-            {/* App Logo */}
-            <div
-              style={{
-                width: 64,
-                height: 64,
-                borderRadius: 18,
-                background: 'linear-gradient(135deg, #6C5CE7 0%, #A29BFE 100%)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                boxShadow: '0 8px 24px rgba(108, 92, 231, 0.35)',
-              }}
-            >
-              <svg width="36" height="36" viewBox="0 0 24 24" fill="none">
-                <path d="M7 10V14M10 7V17M14 5V19M17 10V14" stroke="white" strokeWidth="2.5" strokeLinecap="round" />
-              </svg>
-            </div>
-
-            <div>
-              <div
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '4px 10px',
-                  borderRadius: 20,
-                  background: 'var(--primary-bg)',
-                  color: 'var(--primary)',
-                  fontSize: '0.78rem',
-                  fontWeight: 700,
-                  marginBottom: 10,
-                }}
-              >
-                <Sparkles size={13} />
-                <span>NỀN TẢNG QUẢN LÝ CÔNG VIỆC THÔNG MINH</span>
+      {/* ── Main Two-Column Stage ── */}
+      <main className="auth-main">
+        <div className="auth-stage">
+          {/* ── Left Column: Editorial Intro & Calm Schedule Preview ── */}
+          <section className="auth-left" aria-label="Giới thiệu SmartTask">
+            <div className="auth-headline-block">
+              <div className="auth-hero-logo-center">
+                <BrandLogo variant="stacked" height={128} />
               </div>
-              <h1
-                style={{
-                  fontSize: '2.2rem',
-                  fontWeight: 800,
-                  color: 'var(--text)',
-                  lineHeight: 1.25,
-                  margin: 0,
-                  letterSpacing: '-0.02em',
-                }}
-              >
-                SmartTask AI
+              <h1 className="auth-title">
+                Sắp xếp ngày mới nhẹ nhàng hơn.
               </h1>
-              <h2
-                style={{
-                  fontSize: '1.25rem',
-                  fontWeight: 600,
-                  color: 'var(--primary)',
-                  margin: '8px 0 0',
-                  lineHeight: 1.4,
-                }}
-              >
-                Quản lý và Tự động Lập lịch Công việc Cá nhân
-              </h2>
+              <p className="auth-subtitle">
+                Quản lý công việc thông minh, sắp xếp lịch trình linh hoạt và tối ưu hiệu suất công việc mỗi ngày cùng SmartTask!
+              </p>
             </div>
 
-            <p style={{ fontSize: '0.95rem', color: 'var(--text-3)', lineHeight: 1.6, margin: 0 }}>
-              Trợ lý AI tự động phân tích thời gian biểu, tìm kiếm khung giờ trống tối ưu và đồng bộ độc lập cho từng không gian làm việc của bạn.
-            </p>
-
-            {/* Feature Bullets */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 4 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: '0.88rem', color: 'var(--text-2)' }}>
-                <CheckCircle2 size={18} color="#10B981" />
-                <span>Không gian làm việc & nhóm danh mục độc lập cho từng tài khoản</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: '0.88rem', color: 'var(--text-2)' }}>
-                <CheckCircle2 size={18} color="#10B981" />
-                <span>Kéo thả dời giờ thông minh và cảnh báo xung đột lịch trình</span>
-              </div>
+            <div className="auth-showcase-visual" aria-hidden="true">
+              <img
+                src="/brand/auth-schedule-showcase.png"
+                alt="Minh họa lịch trình thông minh SmartTask"
+                className="auth-showcase-img"
+                draggable={false}
+              />
             </div>
-          </div>
+          </section>
 
-          {/* ── Right Column: Login / Register Form Box ── */}
-          <div
-            style={{
-              background: 'var(--surface)',
-              borderRadius: 20,
-              padding: '32px 28px',
-              border: '1px solid var(--border)',
-              boxShadow: 'var(--shadow-lg), 0 20px 30px rgba(0,0,0,0.06)',
-            }}
-          >
-            {/* Mode Switcher Tabs */}
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '1fr 1fr',
-                gap: 4,
-                padding: 4,
-                background: 'var(--border-light)',
-                borderRadius: 12,
-                marginBottom: 24,
-              }}
-            >
+          {/* ── Right Column: Crisp Auth Card ── */}
+          <section className="auth-card" aria-label="Biểu mẫu xác thực">
+            <div className="auth-tabs" role="tablist">
+              <div
+                className={`auth-tabs-indicator${mode === 'register' ? ' is-register' : ''}`}
+                aria-hidden="true"
+              />
               <button
                 type="button"
+                role="tab"
+                aria-selected={mode === 'login'}
+                className={`auth-tab${mode === 'login' ? ' active' : ''}`}
                 onClick={() => switchMode('login')}
-                style={{
-                  padding: '9px 12px',
-                  borderRadius: 8,
-                  fontSize: '0.88rem',
-                  fontWeight: mode === 'login' ? 700 : 500,
-                  background: mode === 'login' ? 'var(--surface)' : 'transparent',
-                  color: mode === 'login' ? 'var(--primary)' : 'var(--text-muted)',
-                  border: 'none',
-                  cursor: 'pointer',
-                  boxShadow: mode === 'login' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                  transition: 'all 0.15s ease',
-                }}
               >
                 Đăng nhập
               </button>
-
               <button
                 type="button"
+                role="tab"
+                aria-selected={mode === 'register'}
+                className={`auth-tab${mode === 'register' ? ' active' : ''}`}
                 onClick={() => switchMode('register')}
-                style={{
-                  padding: '9px 12px',
-                  borderRadius: 8,
-                  fontSize: '0.88rem',
-                  fontWeight: mode === 'register' ? 700 : 500,
-                  background: mode === 'register' ? 'var(--surface)' : 'transparent',
-                  color: mode === 'register' ? 'var(--primary)' : 'var(--text-muted)',
-                  border: 'none',
-                  cursor: 'pointer',
-                  boxShadow: mode === 'register' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                  transition: 'all 0.15s ease',
-                }}
               >
                 Đăng ký tài khoản
               </button>
             </div>
 
-            {/* Error & Success Messages */}
             {errorMessage && (
-              <div
-                style={{
-                  background: 'rgba(239, 68, 68, 0.1)',
-                  border: '1px solid rgba(239, 68, 68, 0.35)',
-                  color: '#DC2626',
-                  borderRadius: 10,
-                  padding: '11px 14px',
-                  fontSize: '0.84rem',
-                  marginBottom: 16,
-                  fontWeight: 600,
-                  lineHeight: 1.45,
-                }}
-              >
+              <div className="auth-alert error" role="alert">
                 {errorMessage}
               </div>
             )}
 
             {successMessage && (
-              <div
-                style={{
-                  background: '#D1FAE5',
-                  border: '1px solid #A7F3D0',
-                  color: '#065F46',
-                  borderRadius: 10,
-                  padding: '10px 14px',
-                  fontSize: '0.82rem',
-                  marginBottom: 16,
-                  fontWeight: 600,
-                  lineHeight: 1.45,
-                }}
-              >
+              <div className="auth-alert success" role="status">
                 {successMessage}
               </div>
             )}
 
-            {/* The Form */}
-            {mode === 'register' && isRegisterOtpStep ? (
-              <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                {/* Email Confirmation Notice */}
+            {/* Smooth Height-Morphing + Horizontal Slide Container */}
+            <div
+              className={`auth-slider-viewport${sliderReady ? ' is-ready' : ''}`}
+              style={sliderHeight !== undefined ? { height: sliderHeight } : undefined}
+            >
+              <div className={`auth-slider-track${mode === 'register' ? ' is-register' : ''}`}>
+                {/* ── Slide 1: Recent Logins List <-> Manual Login Form ── */}
                 <div
-                  style={{
-                    padding: '12px 14px',
-                    borderRadius: 10,
-                    background: 'var(--primary-bg)',
-                    border: '1px solid color-mix(in srgb, var(--primary) 25%, transparent)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                  }}
+                  className={`auth-slide${mode === 'login' ? ' is-active' : ''}`}
+                  aria-hidden={mode !== 'login'}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, overflow: 'hidden' }}>
-                    <Mail size={16} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-                    <div style={{ fontSize: '0.82rem', color: 'var(--text-2)', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }}>
-                      Mã xác thực gửi tới: <strong style={{ color: 'var(--text)' }}>{email}</strong>
+                  <div className="auth-login-subviewport">
+                    <div className={`auth-login-subtrack${isShowingManualLogin ? ' is-manual' : ''}`}>
+                      {/* Sub-slide 1A: Account Picker List */}
+                      <div
+                        ref={loginPickerSlideRef}
+                        className={`auth-login-subslide${!isShowingManualLogin ? ' is-active' : ''}`}
+                        aria-hidden={mode !== 'login' || isShowingManualLogin}
+                      >
+                        <fieldset
+                          className="auth-slide-fieldset"
+                          disabled={mode !== 'login' || isShowingManualLogin}
+                        >
+                          <div className="auth-history-section">
+                            <div className="auth-history-header">
+                              <span className="auth-history-label">
+                                <Clock size={14} />
+                                <span>Chọn tài khoản để tiếp tục</span>
+                              </span>
+                            </div>
+
+                            <div className="auth-account-list">
+                              <div className="auth-account-list-scroll">
+                                {historyAccounts.map((acc) => {
+                                  const tone = getToneForEmail(acc.email);
+                                  const isBusy = busyAccountEmail === acc.email;
+                                  const isGoogle = acc.authProvider === 'GOOGLE';
+
+                                  return (
+                                    <div
+                                      key={acc.email}
+                                      role="button"
+                                      tabIndex={mode === 'login' && !isShowingManualLogin ? 0 : -1}
+                                      className={`auth-account-row${isBusy ? ' is-busy' : ''}${quickAccount?.email === acc.email ? ' is-selected' : ''
+                                        }`}
+                                      onClick={() => handleSelectHistoryAccount(acc)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                          e.preventDefault();
+                                          handleSelectHistoryAccount(acc);
+                                        }
+                                      }}
+                                      title={`Đăng nhập tài khoản ${acc.fullName} (${acc.email})`}
+                                    >
+                                      <div
+                                        className="auth-account-row-avatar"
+                                        style={!acc.avatarUrl ? { background: tone.bg, color: tone.fg } : undefined}
+                                      >
+                                        {acc.avatarUrl ? (
+                                          <img src={acc.avatarUrl} alt={acc.fullName} />
+                                        ) : (
+                                          getInitials(acc.fullName, acc.email)
+                                        )}
+                                        {isGoogle && (
+                                          <span className="auth-account-provider-dot" title="Tài khoản Google">
+                                            <GoogleIcon size={10} />
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      <div className="auth-account-row-info">
+                                        <span className="auth-account-name">{acc.fullName}</span>
+                                        <span className="auth-account-email">{acc.email}</span>
+                                      </div>
+
+                                      <div className="auth-account-row-actions">
+                                        <button
+                                          type="button"
+                                          className="auth-account-remove"
+                                          onClick={(e) => handleRemoveHistoryAccount(e, acc.email)}
+                                          title="Gỡ tài khoản khỏi danh sách gần đây"
+                                          aria-label={`Xóa ${acc.fullName} khỏi lịch sử đăng nhập`}
+                                        >
+                                          <X size={13} />
+                                        </button>
+                                        <span className="auth-account-chevron" aria-hidden="true">
+                                          {isBusy ? (
+                                            <Loader2 size={15} className="auth-spin" />
+                                          ) : (
+                                            <ChevronRight size={15} />
+                                          )}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              <button
+                                type="button"
+                                className="auth-account-other-btn"
+                                onClick={handleAddAnotherAccount}
+                              >
+                                <span className="auth-account-other-icon" aria-hidden="true">
+                                  <UserPlus size={15} />
+                                </span>
+                                <span>Đăng nhập bằng tài khoản khác</span>
+                              </button>
+                            </div>
+
+                            <div className="auth-divider">
+                              <span>hoặc</span>
+                            </div>
+
+                            <button
+                              type="button"
+                              className="auth-google-btn"
+                              onClick={() => handleGoogleLogin(rememberLogin)}
+                              disabled={isLoading}
+                            >
+                              <GoogleIcon />
+                              <span>Tiếp tục với Google</span>
+                            </button>
+                          </div>
+                        </fieldset>
+                      </div>
+
+                      {/* Sub-slide 1B: Manual Email & Password Login Form */}
+                      <div
+                        ref={loginManualSlideRef}
+                        className={`auth-login-subslide${isShowingManualLogin ? ' is-active' : ''}`}
+                        aria-hidden={mode !== 'login' || !isShowingManualLogin}
+                      >
+                        <fieldset
+                          className="auth-slide-fieldset"
+                          disabled={mode !== 'login' || !isShowingManualLogin}
+                        >
+                          <form onSubmit={handleSubmit} className="auth-form">
+                            {hasHistory && (
+                              <button
+                                type="button"
+                                className="auth-back-to-history-btn"
+                                onClick={() => {
+                                  setErrorMessage(null);
+                                  setErrorField(null);
+                                  setUseManualLoginForm(false);
+                                }}
+                              >
+                                <ArrowLeft size={14} />
+                                <span>Tài khoản đăng nhập gần đây</span>
+                              </button>
+                            )}
+
+                            <div className="auth-field">
+                              <label className="auth-label" htmlFor="auth-email-login">
+                                Email tài khoản
+                              </label>
+                              <div className="auth-input-wrap">
+                                <span className="auth-input-icon">
+                                  <Mail size={15} />
+                                </span>
+                                <input
+                                  ref={emailInputRef}
+                                  id="auth-email-login"
+                                  type="email"
+                                  required
+                                  autoComplete="username"
+                                  placeholder="name@example.com"
+                                  value={email}
+                                  onChange={(e) => {
+                                    setEmail(e.target.value);
+                                    if (errorMessage) setErrorMessage(null);
+                                    if (errorField === 'email') setErrorField(null);
+                                  }}
+                                  className={`auth-input${errorField === 'email' && mode === 'login' ? ' has-error' : ''}`}
+                                />
+                              </div>
+                            </div>
+
+                            <div className="auth-field">
+                              <div className="auth-field-header">
+                                <label className="auth-label" htmlFor="auth-password-login">
+                                  Mật khẩu
+                                </label>
+                                <button
+                                  type="button"
+                                  className="auth-link-btn"
+                                  onClick={() => setIsForgotPasswordOpen(true)}
+                                >
+                                  Quên mật khẩu?
+                                </button>
+                              </div>
+                              <div className="auth-input-wrap">
+                                <span className="auth-input-icon">
+                                  <Lock size={15} />
+                                </span>
+                                <input
+                                  id="auth-password-login"
+                                  type={showPassword ? 'text' : 'password'}
+                                  required
+                                  autoComplete="current-password"
+                                  placeholder="Nhập mật khẩu"
+                                  value={password}
+                                  onChange={(e) => {
+                                    setPassword(e.target.value);
+                                    if (errorMessage) setErrorMessage(null);
+                                    if (errorField === 'password') setErrorField(null);
+                                  }}
+                                  className={`auth-input has-trailing${errorField === 'password' && mode === 'login' ? ' has-error' : ''}`}
+                                />
+                                <button
+                                  type="button"
+                                  className="auth-eye-btn"
+                                  onClick={() => setShowPassword((prev) => !prev)}
+                                  aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                                >
+                                  {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="auth-options-row">
+                              <label className="auth-checkbox-label">
+                                <input
+                                  type="checkbox"
+                                  className="auth-checkbox-input"
+                                  checked={rememberLogin}
+                                  onChange={(e) => setRememberLogin(e.target.checked)}
+                                />
+                                <span className="auth-checkbox-box" aria-hidden="true">
+                                  {rememberLogin && <Check size={12} strokeWidth={3} />}
+                                </span>
+                                <span>Lưu thông tin đăng nhập</span>
+                              </label>
+                            </div>
+
+                            <button
+                              type="submit"
+                              className="auth-submit-btn"
+                              disabled={isLoading}
+                            >
+                              {isLoading ? (
+                                <>
+                                  <Loader2 size={16} className="auth-spin" />
+                                  <span>Đang xử lý...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <span>Đăng nhập</span>
+                                  <ArrowRight size={15} />
+                                </>
+                              )}
+                            </button>
+
+                            <div className="auth-divider">
+                              <span>hoặc</span>
+                            </div>
+
+                            <button
+                              type="button"
+                              className="auth-google-btn"
+                              onClick={() => handleGoogleLogin(rememberLogin)}
+                              disabled={isLoading}
+                            >
+                              <GoogleIcon />
+                              <span>Tiếp tục với Google</span>
+                            </button>
+                          </form>
+                        </fieldset>
+                      </div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsRegisterOtpStep(false);
-                      setRegisterOtp('');
-                      setErrorMessage(null);
-                    }}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      color: 'var(--primary)',
-                      fontSize: '0.78rem',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      flexShrink: 0,
-                      textDecoration: 'underline',
-                    }}
-                  >
-                    Đổi email
-                  </button>
                 </div>
 
-                {/* OTP Input Field */}
-                <div>
-                  <label
-                    style={{
-                      display: 'block',
-                      fontSize: '0.84rem',
-                      fontWeight: 600,
-                      color: 'var(--text)',
-                      marginBottom: 8,
-                      textAlign: 'center',
-                    }}
-                  >
-                    Nhập mã xác thực OTP (6 chữ số) *
-                  </label>
-                  <div style={{ position: 'relative', maxWidth: 280, margin: '0 auto' }}>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      maxLength={6}
-                      autoFocus
-                      required
-                      placeholder="••••••"
-                      value={registerOtp}
-                      onChange={(e) => {
-                        const val = e.target.value.replace(/\D/g, '').slice(0, 6);
-                        setRegisterOtp(val);
-                        if (errorMessage) setErrorMessage(null);
-                        if (errorField === 'otp') setErrorField(null);
-                      }}
-                      style={{
-                        width: '100%',
-                        padding: '12px 16px',
-                        borderRadius: 12,
-                        border: errorField === 'otp' ? '2px solid #EF4444' : '1.5px solid var(--border)',
-                        boxShadow: errorField === 'otp' ? '0 0 0 3px rgba(239, 68, 68, 0.15)' : 'none',
-                        background: 'var(--surface)',
-                        color: 'var(--text)',
-                        fontSize: '1.6rem',
-                        fontWeight: 800,
-                        letterSpacing: '12px',
-                        textAlign: 'center',
-                        outline: 'none',
-                        transition: 'all 0.2s ease',
-                      }}
-                    />
-                  </div>
-                  <p style={{ fontSize: '0.76rem', color: 'var(--text-3)', textAlign: 'center', margin: '8px 0 0' }}>
-                    Mã xác thực có hiệu lực trong vòng <strong>5 phút</strong>.
-                  </p>
-                </div>
-
-                {/* Resend OTP Row */}
-                <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 6, fontSize: '0.82rem' }}>
-                  <span style={{ color: 'var(--text-muted)' }}>Chưa nhận được mã?</span>
-                  {resendCountdown > 0 ? (
-                    <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>
-                      Gửi lại sau ({resendCountdown}s)
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleResendRegisterOtp}
-                      disabled={isSendingRegisterOtp}
-                      style={{
-                        background: 'none',
-                        border: 'none',
-                        color: 'var(--primary)',
-                        fontWeight: 700,
-                        cursor: isSendingRegisterOtp ? 'not-allowed' : 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        padding: 0,
-                      }}
-                    >
-                      <RefreshCw size={13} className={isSendingRegisterOtp ? 'spin' : ''} />
-                      <span>{isSendingRegisterOtp ? 'Đang gửi...' : 'Gửi lại mã'}</span>
-                    </button>
-                  )}
-                </div>
-
-                {/* Submit & Back Buttons */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
-                  <button
-                    type="submit"
-                    disabled={isLoading || registerOtp.length < 6}
-                    style={{
-                      padding: '12px 20px',
-                      borderRadius: 10,
-                      border: 'none',
-                      background: 'var(--primary)',
-                      color: '#FFFFFF',
-                      fontSize: '0.92rem',
-                      fontWeight: 700,
-                      cursor: (isLoading || registerOtp.length < 6) ? 'not-allowed' : 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 8,
-                      boxShadow: '0 4px 14px rgba(108, 92, 231, 0.4)',
-                      transition: 'all 0.2s ease',
-                      opacity: (isLoading || registerOtp.length < 6) ? 0.65 : 1,
-                    }}
-                  >
-                    <span>{isLoading ? 'Đang xác thực...' : 'Xác nhận & Hoàn tất đăng ký'}</span>
-                    {!isLoading && <CheckCircle2 size={16} />}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsRegisterOtpStep(false);
-                      setRegisterOtp('');
-                      setErrorMessage(null);
-                    }}
-                    style={{
-                      padding: '10px 16px',
-                      borderRadius: 10,
-                      border: '1px solid var(--border)',
-                      background: 'transparent',
-                      color: 'var(--text-2)',
-                      fontSize: '0.84rem',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 6,
-                    }}
-                  >
-                    <ArrowLeft size={15} />
-                    <span>Quay lại chỉnh sửa thông tin</span>
-                  </button>
-                </div>
-              </form>
-            ) : (
-            <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              {/* Full Name (Only on Register) */}
-              {mode === 'register' && (
-                <div>
-                  <label
-                    style={{
-                      display: 'block',
-                      fontSize: '0.82rem',
-                      fontWeight: 600,
-                      color: 'var(--text)',
-                      marginBottom: 6,
-                    }}
-                  >
-                    Họ và tên *
-                  </label>
-                  <div style={{ position: 'relative' }}>
-                    <User
-                      size={16}
-                      style={{ position: 'absolute', left: 12, top: 12, color: 'var(--text-muted)' }}
-                    />
-                    <input
-                      type="text"
-                      required
-                      placeholder="VD: Nguyễn Văn A"
-                      value={fullName}
-                      onChange={(e) => {
-                        setFullName(e.target.value);
-                        if (errorMessage) setErrorMessage(null);
-                        if (errorField === 'fullName') setErrorField(null);
-                      }}
-                      style={{
-                        width: '100%',
-                        padding: '10px 12px 10px 38px',
-                        borderRadius: 10,
-                        border: errorField === 'fullName' ? '1.5px solid #EF4444' : '1px solid var(--border)',
-                        boxShadow: errorField === 'fullName' ? '0 0 0 3px rgba(239, 68, 68, 0.15)' : 'none',
-                        background: 'var(--surface)',
-                        color: 'var(--text)',
-                        fontSize: '0.88rem',
-                        outline: 'none',
-                        transition: 'all 0.2s ease',
-                      }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Email / Username Box */}
-              <div>
-                <label
-                  style={{
-                    display: 'block',
-                    fontSize: '0.82rem',
-                    fontWeight: 600,
-                    color: 'var(--text)',
-                    marginBottom: 6,
-                  }}
+                {/* ── Slide 2: Register Form (Step 1 + Step 2 OTP) ── */}
+                <div
+                  ref={registerSlideRef}
+                  className={`auth-slide${mode === 'register' ? ' is-active' : ''}`}
+                  aria-hidden={mode !== 'register'}
                 >
-                  {mode === 'login' ? 'Email tài khoản *' : 'Địa chỉ Email *'}
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <Mail
-                    size={16}
-                    style={{ position: 'absolute', left: 12, top: 12, color: 'var(--text-muted)' }}
-                  />
-                  <input
-                    type="email"
-                    required
-                    placeholder="Nhập tài khoản..."
-                    value={email}
-                    onChange={(e) => {
-                      setEmail(e.target.value);
-                      if (errorMessage) setErrorMessage(null);
-                      if (errorField === 'email') setErrorField(null);
-                    }}
-                    style={{
-                      width: '100%',
-                      padding: '10px 12px 10px 38px',
-                      borderRadius: 10,
-                      border: errorField === 'email' ? '1.5px solid #EF4444' : '1px solid var(--border)',
-                      boxShadow: errorField === 'email' ? '0 0 0 3px rgba(239, 68, 68, 0.15)' : 'none',
-                      background: 'var(--surface)',
-                      color: 'var(--text)',
-                      fontSize: '0.88rem',
-                      outline: 'none',
-                      transition: 'all 0.2s ease',
-                    }}
-                  />
+                  <fieldset className="auth-slide-fieldset" disabled={mode !== 'register'}>
+                    {isRegisterOtpStep ? (
+                      <form onSubmit={handleSubmit} className="auth-form auth-otp-step-enter">
+                        <div className="auth-otp-notice">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, overflow: 'hidden' }}>
+                            <Mail size={15} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+                            <div
+                              style={{
+                                fontSize: '0.8rem',
+                                color: 'var(--text-2)',
+                                textOverflow: 'ellipsis',
+                                overflow: 'hidden',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              Mã gửi tới: <strong style={{ color: 'var(--text)' }}>{email}</strong>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="auth-link-btn"
+                            onClick={() => {
+                              setIsRegisterOtpStep(false);
+                              setRegisterOtp('');
+                              setErrorMessage(null);
+                            }}
+                            style={{ flexShrink: 0 }}
+                          >
+                            Đổi email
+                          </button>
+                        </div>
+
+                        <div className="auth-field" style={{ alignItems: 'center' }}>
+                          <label className="auth-label" htmlFor="auth-register-otp">
+                            Nhập mã xác thực OTP (6 chữ số)
+                          </label>
+                          <input
+                            id="auth-register-otp"
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            maxLength={6}
+                            autoFocus
+                            required
+                            placeholder="••••••"
+                            value={registerOtp}
+                            onChange={(e) => {
+                              const val = e.target.value.replace(/\D/g, '').slice(0, 6);
+                              setRegisterOtp(val);
+                              if (errorMessage) setErrorMessage(null);
+                              if (errorField === 'otp') setErrorField(null);
+                            }}
+                            className={`auth-otp-input${errorField === 'otp' ? ' has-error' : ''}`}
+                          />
+                          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                            Mã xác thực có hiệu lực trong vòng <strong>5 phút</strong>.
+                          </span>
+                        </div>
+
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'center',
+                            alignItems: 'center',
+                            gap: 6,
+                            fontSize: '0.8rem',
+                          }}
+                        >
+                          <span style={{ color: 'var(--text-muted)' }}>Chưa nhận được mã?</span>
+                          {resendCountdown > 0 ? (
+                            <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>
+                              Gửi lại sau ({resendCountdown}s)
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="auth-link-btn"
+                              onClick={handleResendRegisterOtp}
+                              disabled={isSendingRegisterOtp}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                            >
+                              <RefreshCw size={12} className={isSendingRegisterOtp ? 'auth-spin' : ''} />
+                              <span>{isSendingRegisterOtp ? 'Đang gửi...' : 'Gửi lại mã'}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+                          <button
+                            type="submit"
+                            className="auth-submit-btn"
+                            disabled={isLoading || registerOtp.length < 6}
+                          >
+                            <span>{isLoading ? 'Đang xác thực...' : 'Xác nhận & Hoàn tất đăng ký'}</span>
+                            {!isLoading && <CheckCircle2 size={16} />}
+                          </button>
+
+                          <button
+                            type="button"
+                            className="auth-secondary-btn"
+                            onClick={() => {
+                              setIsRegisterOtpStep(false);
+                              setRegisterOtp('');
+                              setErrorMessage(null);
+                            }}
+                          >
+                            <ArrowLeft size={14} />
+                            <span>Quay lại chỉnh sửa thông tin</span>
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <form onSubmit={handleSubmit} className="auth-form">
+                        <div className="auth-field">
+                          <label className="auth-label" htmlFor="auth-fullname">
+                            Họ và tên
+                          </label>
+                          <div className="auth-input-wrap">
+                            <span className="auth-input-icon">
+                              <User size={15} />
+                            </span>
+                            <input
+                              id="auth-fullname"
+                              type="text"
+                              required
+                              autoComplete="name"
+                              placeholder="VD: Nguyễn Minh Anh"
+                              value={fullName}
+                              onChange={(e) => {
+                                setFullName(e.target.value);
+                                if (errorMessage) setErrorMessage(null);
+                                if (errorField === 'fullName') setErrorField(null);
+                              }}
+                              className={`auth-input${errorField === 'fullName' ? ' has-error' : ''}`}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="auth-field">
+                          <label className="auth-label" htmlFor="auth-email-register">
+                            Địa chỉ Email
+                          </label>
+                          <div className="auth-input-wrap">
+                            <span className="auth-input-icon">
+                              <Mail size={15} />
+                            </span>
+                            <input
+                              id="auth-email-register"
+                              type="email"
+                              required
+                              autoComplete="email"
+                              placeholder="name@example.com"
+                              value={email}
+                              onChange={(e) => {
+                                setEmail(e.target.value);
+                                if (errorMessage) setErrorMessage(null);
+                                if (errorField === 'email') setErrorField(null);
+                              }}
+                              className={`auth-input${errorField === 'email' && mode === 'register' ? ' has-error' : ''}`}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="auth-field">
+                          <label className="auth-label" htmlFor="auth-password-register">
+                            Mật khẩu
+                          </label>
+                          <div className="auth-input-wrap">
+                            <span className="auth-input-icon">
+                              <Lock size={15} />
+                            </span>
+                            <input
+                              id="auth-password-register"
+                              type={showPassword ? 'text' : 'password'}
+                              required
+                              autoComplete="new-password"
+                              placeholder="Tối thiểu 8 ký tự"
+                              value={password}
+                              onChange={(e) => {
+                                setPassword(e.target.value);
+                                if (errorMessage) setErrorMessage(null);
+                                if (errorField === 'password') setErrorField(null);
+                              }}
+                              className={`auth-input has-trailing${errorField === 'password' && mode === 'register' ? ' has-error' : ''}`}
+                            />
+                            <button
+                              type="button"
+                              className="auth-eye-btn"
+                              onClick={() => setShowPassword((prev) => !prev)}
+                              aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                            >
+                              {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="auth-field">
+                          <label className="auth-label" htmlFor="auth-confirm-password">
+                            Xác nhận mật khẩu
+                          </label>
+                          <div className="auth-input-wrap">
+                            <span className="auth-input-icon">
+                              <Lock size={15} />
+                            </span>
+                            <input
+                              id="auth-confirm-password"
+                              type={showPassword ? 'text' : 'password'}
+                              required
+                              autoComplete="new-password"
+                              placeholder="Nhập lại mật khẩu"
+                              value={confirmPassword}
+                              onChange={(e) => {
+                                setConfirmPassword(e.target.value);
+                                if (errorMessage) setErrorMessage(null);
+                                if (errorField === 'confirmPassword') setErrorField(null);
+                              }}
+                              className={`auth-input${errorField === 'confirmPassword' ? ' has-error' : ''}`}
+                            />
+                          </div>
+                        </div>
+
+                        <button
+                          type="submit"
+                          className="auth-submit-btn"
+                          disabled={isLoading || isSendingRegisterOtp}
+                        >
+                          {isLoading || isSendingRegisterOtp ? (
+                            <>
+                              <Loader2 size={16} className="auth-spin" />
+                              <span>Đang gửi mã OTP...</span>
+                            </>
+                          ) : (
+                            <>
+                              <span>Tiếp tục xác thực OTP</span>
+                              <ArrowRight size={15} />
+                            </>
+                          )}
+                        </button>
+
+                        <div className="auth-divider">
+                          <span>hoặc</span>
+                        </div>
+
+                        <button
+                          type="button"
+                          className="auth-google-btn"
+                          onClick={() => handleGoogleLogin(rememberLogin)}
+                          disabled={isLoading}
+                        >
+                          <GoogleIcon />
+                          <span>Đăng ký nhanh với Google</span>
+                        </button>
+                      </form>
+                    )}
+                  </fieldset>
                 </div>
               </div>
+            </div>
 
-              {/* Password Box */}
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                  <label style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text)' }}>
-                    Mật khẩu *
-                  </label>
-                  {mode === 'login' && (
-                    <span
-                      onClick={() => setIsForgotPasswordOpen(true)}
-                      style={{ fontSize: '0.75rem', color: 'var(--primary)', cursor: 'pointer', fontWeight: 600 }}
-                    >
-                      Quên mật khẩu?
-                    </span>
-                  )}
-                </div>
-                <div style={{ position: 'relative' }}>
-                  <Lock
-                    size={16}
-                    style={{ position: 'absolute', left: 12, top: 12, color: 'var(--text-muted)' }}
-                  />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    placeholder={mode === 'login' ? 'Nhập mật khẩu...' : 'Tạo mật khẩu...'}
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      if (errorMessage) setErrorMessage(null);
-                      if (errorField === 'password') setErrorField(null);
-                    }}
-                    style={{
-                      width: '100%',
-                      padding: '10px 38px 10px 38px',
-                      borderRadius: 10,
-                      border: errorField === 'password' ? '1.5px solid #EF4444' : '1px solid var(--border)',
-                      boxShadow: errorField === 'password' ? '0 0 0 3px rgba(239, 68, 68, 0.15)' : 'none',
-                      background: 'var(--surface)',
-                      color: 'var(--text)',
-                      fontSize: '0.88rem',
-                      outline: 'none',
-                      transition: 'all 0.2s ease',
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    style={{
-                      position: 'absolute',
-                      right: 10,
-                      top: 10,
-                      background: 'none',
-                      border: 'none',
-                      color: 'var(--text-muted)',
-                      cursor: 'pointer',
-                      padding: 2,
-                    }}
-                  >
-                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
-                </div>
-              </div>
-
-              {/* Confirm Password (Only on Register) */}
-              {mode === 'register' && (
-                <div>
-                  <label
-                    style={{
-                      display: 'block',
-                      fontSize: '0.82rem',
-                      fontWeight: 600,
-                      color: 'var(--text)',
-                      marginBottom: 6,
-                    }}
-                  >
-                    Xác nhận lại mật khẩu *
-                  </label>
-                  <div style={{ position: 'relative' }}>
-                    <Lock
-                      size={16}
-                      style={{ position: 'absolute', left: 12, top: 12, color: 'var(--text-muted)' }}
-                    />
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      placeholder="Nhập lại mật khẩu để xác nhận..."
-                      value={confirmPassword}
-                      onChange={(e) => {
-                        setConfirmPassword(e.target.value);
-                        if (errorMessage) setErrorMessage(null);
-                        if (errorField === 'confirmPassword') setErrorField(null);
-                      }}
-                      style={{
-                        width: '100%',
-                        padding: '10px 12px 10px 38px',
-                        borderRadius: 10,
-                        border: errorField === 'confirmPassword' ? '1.5px solid #EF4444' : '1px solid var(--border)',
-                        boxShadow: errorField === 'confirmPassword' ? '0 0 0 3px rgba(239, 68, 68, 0.15)' : 'none',
-                        background: 'var(--surface)',
-                        color: 'var(--text)',
-                        fontSize: '0.88rem',
-                        outline: 'none',
-                        transition: 'all 0.2s ease',
-                      }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Submit Button */}
-              <button
-                type="submit"
-                disabled={isLoading || isSendingRegisterOtp}
-                style={{
-                  marginTop: 6,
-                  padding: '12px 20px',
-                  borderRadius: 10,
-                  border: 'none',
-                  background: 'var(--primary)',
-                  color: '#FFFFFF',
-                  fontSize: '0.92rem',
-                  fontWeight: 700,
-                  cursor: (isLoading || isSendingRegisterOtp) ? 'not-allowed' : 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 8,
-                  boxShadow: '0 4px 14px rgba(108, 92, 231, 0.4)',
-                  transition: 'all 0.2s ease',
-                  opacity: (isLoading || isSendingRegisterOtp) ? 0.75 : 1,
-                }}
-              >
-                <span>
-                  {isLoading || isSendingRegisterOtp
-                    ? 'Đang xử lý...'
-                    : mode === 'login'
-                    ? 'Đăng nhập vào SmartTask'
-                    : 'Tiếp tục xác thực OTP'}
-                </span>
-                {!isLoading && !isSendingRegisterOtp && <ArrowRight size={16} />}
-              </button>
-
-              {/* Divider */}
-              <div style={{ display: 'flex', alignItems: 'center', margin: '4px 0', gap: 12 }}>
-                <div style={{ flex: 1, height: 1, background: 'var(--border-light)' }} />
-                <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                  hoặc
-                </span>
-                <div style={{ flex: 1, height: 1, background: 'var(--border-light)' }} />
-              </div>
-
-              {/* Google Sign-In Button */}
-              <button
-                type="button"
-                onClick={handleGoogleLogin}
-                disabled={isLoading}
-                style={{
-                  padding: '11px 16px',
-                  borderRadius: 10,
-                  border: '1px solid var(--border)',
-                  background: 'var(--surface)',
-                  color: 'var(--text)',
-                  fontSize: '0.88rem',
-                  fontWeight: 600,
-                  cursor: isLoading ? 'not-allowed' : 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 10,
-                  boxShadow: 'var(--shadow-sm, 0 1px 2px rgba(0,0,0,0.05))',
-                  transition: 'all 0.2s ease',
-                  opacity: isLoading ? 0.75 : 1,
-                }}
-              >
-                <GoogleIcon />
-                <span>Đăng nhập với Google</span>
-              </button>
-            </form>
-          )}
-
-            {/* Bottom Toggle Note */}
-            <div style={{ textAlign: 'center', marginTop: 20, fontSize: '0.82rem', color: 'var(--text-3)' }}>
+            <div className="auth-switch-note">
               {mode === 'login' ? (
                 <>
-                  Chưa có tài khoản SmartTask?{' '}
-                  <span
+                  Chưa có tài khoản?{' '}
+                  <button
+                    type="button"
+                    className="auth-link-btn"
                     onClick={() => switchMode('register')}
-                    style={{ color: 'var(--primary)', fontWeight: 700, cursor: 'pointer' }}
+                    style={{ fontSize: '0.82rem' }}
                   >
-                    Đăng ký miễn phí
-                  </span>
+                    Tạo tài khoản mới
+                  </button>
                 </>
               ) : (
                 <>
-                  Đã có tài khoản SmartTask?{' '}
-                  <span
+                  Đã có tài khoản?{' '}
+                  <button
+                    type="button"
+                    className="auth-link-btn"
                     onClick={() => switchMode('login')}
-                    style={{ color: 'var(--primary)', fontWeight: 700, cursor: 'pointer' }}
+                    style={{ fontSize: '0.82rem' }}
                   >
                     Đăng nhập ngay
-                  </span>
+                  </button>
                 </>
               )}
             </div>
-          </div>
+          </section>
         </div>
       </main>
+
+      {/* ── Quick Login Modal (when clicking an unsaved / expired recent account) ── */}
+      {shouldRenderQuickModal &&
+        displayQuickAccount &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={`auth-quick-backdrop${isClosingQuickModal ? ' is-closing' : ''}`}
+            onClick={() => {
+              if (!quickLoading) setQuickAccount(null);
+            }}
+          >
+            <div
+              className={`auth-quick-modal${isClosingQuickModal ? ' is-closing' : ''}`}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="quick-login-title"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                className="auth-quick-close"
+                onClick={() => {
+                  if (!quickLoading) setQuickAccount(null);
+                }}
+                aria-label="Đóng"
+              >
+                <X size={16} />
+              </button>
+
+              <div className="auth-quick-profile">
+                {(() => {
+                  const tone = getToneForEmail(displayQuickAccount.email);
+                  return (
+                    <div
+                      className="auth-quick-avatar"
+                      style={!displayQuickAccount.avatarUrl ? { background: tone.bg, color: tone.fg } : undefined}
+                    >
+                      {displayQuickAccount.avatarUrl ? (
+                        <img src={displayQuickAccount.avatarUrl} alt={displayQuickAccount.fullName} />
+                      ) : (
+                        getInitials(displayQuickAccount.fullName, displayQuickAccount.email)
+                      )}
+                    </div>
+                  );
+                })()}
+                <h2 id="quick-login-title" className="auth-quick-name">
+                  {displayQuickAccount.fullName}
+                </h2>
+                <p className="auth-quick-email">{displayQuickAccount.email}</p>
+              </div>
+
+              {quickNotice && (
+                <div className="auth-alert" style={{ background: 'var(--primary-surface)', border: '1px solid var(--border)', color: 'var(--text-2)', marginBottom: 0 }}>
+                  {quickNotice}
+                </div>
+              )}
+
+              {quickError && (
+                <div className="auth-alert error" role="alert" style={{ marginBottom: 0 }}>
+                  {quickError}
+                </div>
+              )}
+
+              <form onSubmit={handleQuickLoginSubmit} className="auth-form">
+                <div className="auth-field">
+                  <div className="auth-field-header">
+                    <label className="auth-label" htmlFor="quick-login-password">
+                      Mật khẩu
+                    </label>
+                    <button
+                      type="button"
+                      className="auth-link-btn"
+                      onClick={() => {
+                        setQuickAccount(null);
+                        setIsForgotPasswordOpen(true);
+                      }}
+                    >
+                      Quên mật khẩu?
+                    </button>
+                  </div>
+                  <div className="auth-input-wrap">
+                    <span className="auth-input-icon">
+                      <Lock size={15} />
+                    </span>
+                    <input
+                      id="quick-login-password"
+                      type={quickShowPassword ? 'text' : 'password'}
+                      autoFocus
+                      required
+                      autoComplete="current-password"
+                      placeholder="Nhập mật khẩu để tiếp tục"
+                      value={quickPassword}
+                      onChange={(e) => {
+                        setQuickPassword(e.target.value);
+                        if (quickError) setQuickError(null);
+                      }}
+                      className={`auth-input has-trailing${quickError ? ' has-error' : ''}`}
+                    />
+                    <button
+                      type="button"
+                      className="auth-eye-btn"
+                      onClick={() => setQuickShowPassword((prev) => !prev)}
+                      aria-label={quickShowPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    >
+                      {quickShowPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
+                </div>
+
+                <label className="auth-checkbox-label">
+                  <input
+                    type="checkbox"
+                    className="auth-checkbox-input"
+                    checked={quickRemember}
+                    onChange={(e) => setQuickRemember(e.target.checked)}
+                  />
+                  <span className="auth-checkbox-box" aria-hidden="true">
+                    {quickRemember && <Check size={12} strokeWidth={3} />}
+                  </span>
+                  <span>Lưu thông tin đăng nhập cho lần sau</span>
+                </label>
+
+                <button type="submit" className="auth-submit-btn" disabled={quickLoading}>
+                  {quickLoading ? (
+                    <>
+                      <Loader2 size={16} className="auth-spin" />
+                      <span>Đang đăng nhập...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Đăng nhập</span>
+                      <ArrowRight size={15} />
+                    </>
+                  )}
+                </button>
+
+                {displayQuickAccount.authProvider === 'GOOGLE' && (
+                  <button
+                    type="button"
+                    className="auth-google-btn"
+                    onClick={() => handleGoogleLogin(quickRemember)}
+                    disabled={isLoading || quickLoading}
+                  >
+                    <GoogleIcon />
+                    <span>Tiếp tục với Google</span>
+                  </button>
+                )}
+              </form>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Forgot Password OTP Modal */}
       <ForgotPasswordModal
@@ -975,17 +1252,9 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
         }}
       />
 
-      {/* ── Footer ── */}
-      <footer
-        style={{
-          textAlign: 'center',
-          padding: '16px 20px',
-          fontSize: '0.75rem',
-          color: 'var(--text-muted)',
-          borderTop: '1px solid var(--border-light)',
-        }}
-      >
-        © 2026 SmartTask AI · Đồ án Chuyên ngành Quản lý Công việc Cá nhân
+      {/* ── Minimal Footer ── */}
+      <footer className="auth-footer">
+        © 2026 SmartTask · Quản lý &amp; Tự động Lập lịch Công việc Cá nhân
       </footer>
     </div>
   );

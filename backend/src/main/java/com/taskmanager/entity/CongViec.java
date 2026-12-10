@@ -83,6 +83,45 @@ public class CongViec {
     @Builder.Default
     private Boolean isLocked = false;
 
+    @Column(name = "\"DiaDiem\"", length = 255)
+    private String locationName;
+
+    @Column(name = "\"ViDo\"")
+    private Double latitude;
+
+    @Column(name = "\"KinhDo\"")
+    private Double longitude;
+
+    @Column(name = "\"LinkBanDo\"", length = 500)
+    private String mapUrl;
+
+    @Column(name = "\"GoiYDiaDiem\"")
+    @Builder.Default
+    private Boolean enableNearbySuggestion = false;
+
+    @Column(name = "\"NguoiDuocGiaoId\"")
+    private Long assigneeId;
+
+    @Column(name = "\"MaCongViec\"", length = 24)
+    private String issueKey;
+
+    @Column(name = "\"LoaiCongViec\"", length = 20)
+    @Builder.Default
+    private String issueType = "TASK"; // TASK, STORY, BUG, MEETING
+
+    @Column(name = "\"TrangThaiNhom\"", length = 24)
+    private String boardStatus; // Trạng thái Kanban nhóm: BACKLOG, Cần làm (to-do), IN_PROGRESS, IN_REVIEW, DONE
+
+    @Column(name = "\"DiemUocLuong\"")
+    private Integer storyPoints;
+
+    @Column(name = "\"MaChiaSe\"", length = 32, unique = true)
+    private String shareCode;
+
+    @Column(name = "\"QuyenChiaSeLink\"", length = 20)
+    @Builder.Default
+    private String shareLinkPermission = "VIEWER";
+
     @Column(name = "\"HoanThanhLuc\"")
     private OffsetDateTime completedAt;
 

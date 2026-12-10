@@ -98,6 +98,10 @@ Lưu trữ các tham số quan trọng để Động cơ Lập lịch Tự độ
 | `TuDongDoiLich` | `BOOLEAN` | NOT NULL | `TRUE` | Cho phép AI tự động dời lịch khi trễ việc. |
 | `MuiGio` | `VARCHAR(50)` | NOT NULL | `'Asia/Ho_Chi_Minh'` | Múi giờ người dùng (GMT+7). |
 | `GiaoDien` | `VARCHAR(20)` | NOT NULL | `'LIGHT'` | Giao diện: `'LIGHT'`, `'DARK'`, `'SYSTEM'`. |
+| `ChoPhepViTri` | `BOOLEAN` | NOT NULL | `FALSE` | Cờ xác nhận người dùng đã cấp quyền định vị GPS trên website. |
+| `ViDoHienTai` | `DOUBLE PRECISION` | NULL | NULL | Vĩ độ vị trí hiện tại gần nhất đã đồng bộ để tính khoảng cách địa điểm. |
+| `KinhDoHienTai` | `DOUBLE PRECISION` | NULL | NULL | Kinh độ vị trí hiện tại gần nhất đã đồng bộ. |
+| `TenKhuVuc` | `VARCHAR(255)` | NULL | NULL | Tên khu vực/phường/quận hiện tại của người dùng. |
 | `NgayTao` / `NgayCapNhat` | `TIMESTAMPTZ` | NOT NULL | `CURRENT_TIMESTAMP` | Thời điểm tạo và cập nhật. |
 
 ---
@@ -175,6 +179,11 @@ Bảng trung tâm quản lý mọi đầu việc, liên kết ma trận Eisenhow
 | `LapLai` | `BOOLEAN` | NOT NULL | `FALSE` | Đánh dấu công việc lặp lại định kỳ (hiển thị biểu tượng `↻`). |
 | `QuyTacLapLai` | `VARCHAR(100)`| NULL | NULL | Chu kỳ lặp lại: `'DAILY'`, `'WEEKLY'`, `'MONTHLY'`. |
 | `CongViecChaId` | `BIGINT` | NULL, FK | NULL | Cho công việc quan hệ phân cấp cha - con. |
+| `DiaDiem` | `VARCHAR(255)` | NULL | NULL | Tên hoặc địa chỉ địa điểm cụ thể của công việc/lịch hẹn. |
+| `ViDo` | `DOUBLE PRECISION` | NULL | NULL | Vĩ độ (latitude) của địa điểm đã chọn. |
+| `KinhDo` | `DOUBLE PRECISION` | NULL | NULL | Kinh độ (longitude) của địa điểm đã chọn. |
+| `LinkBanDo` | `VARCHAR(500)` | NULL | NULL | Đường dẫn Google Maps dẫn trực tiếp tới thông tin địa điểm. |
+| `GoiYDiaDiem` | `BOOLEAN` | NOT NULL | `FALSE` | Cờ đánh dấu lịch trình hỗ trợ gợi ý địa điểm gần đây. |
 | `HoanThanhLuc` | `TIMESTAMPTZ` | NULL | NULL | Thời điểm hoàn thành công việc. |
 | `NgayTao` / `NgayCapNhat` | `TIMESTAMPTZ` | NOT NULL | `CURRENT_TIMESTAMP` | Thời điểm tạo và chỉnh sửa. |
 
@@ -211,6 +220,11 @@ Mỗi ô màu sự kiện trên lịch tương ứng với một bản ghi trong
 | `TrangThai` | `VARCHAR(20)` | NOT NULL | `'SCHEDULED'` | Trạng thái: `'SCHEDULED'`, `'IN_PROGRESS'`, `'COMPLETED'`, `'CANCELLED'`. |
 | `MaMau` | `VARCHAR(20)` | NULL | NULL | Mã màu ô sự kiện trên lịch. |
 | `GhiChu` | `TEXT` | NULL | NULL | Ghi chú thêm cho phiên làm việc này. |
+| `DiaDiem` | `VARCHAR(255)` | NULL | NULL | Tên hoặc địa chỉ địa điểm gắn với khối lịch. |
+| `ViDo` | `DOUBLE PRECISION` | NULL | NULL | Vĩ độ của địa điểm gắn với khối lịch. |
+| `KinhDo` | `DOUBLE PRECISION` | NULL | NULL | Kinh độ của địa điểm gắn với khối lịch. |
+| `LinkBanDo` | `VARCHAR(500)` | NULL | NULL | Đường dẫn Google Maps trực tiếp của địa điểm. |
+| `GoiYDiaDiem` | `BOOLEAN` | NOT NULL | `FALSE` | Cờ đánh dấu khối lịch có gợi ý địa điểm gần đây. |
 | `NgayTao` / `NgayCapNhat` | `TIMESTAMPTZ` | NOT NULL | `CURRENT_TIMESTAMP` | Thời điểm tạo và cập nhật khối lịch. |
 
 ---
@@ -336,6 +350,28 @@ Lưu trữ khung giờ cố định (KhungGio) theo từng tiết học, ca họ
 
 ---
 
+### 2.17. Bảng `lichsudiadiem` (Lịch sử & Tần suất Địa điểm người dùng hay đến)
+Lưu vết các địa điểm người dùng đã chọn và thêm vào ghi chú của lịch trình theo từng nhóm hoạt động (`LoaiHoatDong`). Dựa vào cột `SoLanChon` và `LanCuoiChon`, hệ thống sẽ ưu tiên gợi ý lại những địa điểm quen thuộc cho các lịch trình tương tự về sau.
+
+| Tên trường (Column) | Kiểu dữ liệu | Ràng buộc | Giá trị mặc định | Giải thích ý nghĩa & Nghiệp vụ |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `BIGSERIAL` | PRIMARY KEY | Tự tăng | Khóa chính bản ghi lịch sử địa điểm. |
+| `NguoiDungId` | `BIGINT` | NOT NULL, FK | | Khóa ngoại tới `nguoidung("id")` (`ON DELETE CASCADE`). |
+| `LoaiHoatDong` | `VARCHAR(80)` | NOT NULL | | Nhóm hoạt động chuẩn hóa (VD: `bida`, `quán cà phê`, `quán ăn`, `nhà thuốc`). |
+| `TenDiaDiem` | `VARCHAR(255)` | NOT NULL | | Tên địa điểm trên Google Maps. |
+| `DiaChi` | `VARCHAR(500)` | NULL | NULL | Địa chỉ cụ thể của địa điểm. |
+| `PlaceId` | `VARCHAR(150)` | NULL | NULL | Mã định danh Google Maps Place ID để khớp chính xác địa điểm. |
+| `Cid` | `VARCHAR(80)` | NULL | NULL | Mã Google Maps CID dự phòng. |
+| `ViDo` / `KinhDo` | `DOUBLE PRECISION` | NULL | NULL | Tọa độ GPS thực tế của địa điểm. |
+| `DanhGiaSao` | `DOUBLE PRECISION` | NULL | NULL | Điểm đánh giá sao trung bình từ Google Maps. |
+| `SoLuotDanhGia` | `INT` | NULL | NULL | Tổng số lượt đánh giá của địa điểm. |
+| `LinkBanDo` | `VARCHAR(500)` | NULL | NULL | Đường dẫn mở trực tiếp thông tin địa điểm trên Google Maps. |
+| `SoLanChon` | `INT` | NOT NULL | `1` | Tần suất số lần người dùng đã chọn / thêm vào ghi chú. |
+| `LanCuoiChon` | `TIMESTAMPTZ` | NOT NULL | `CURRENT_TIMESTAMP` | Thời điểm gần nhất người dùng chọn địa điểm này. |
+| `NgayTao` / `NgayCapNhat` | `TIMESTAMPTZ` | NOT NULL | `CURRENT_TIMESTAMP` | Dấu vết thời gian tạo và cập nhật. |
+
+---
+
 ## 3. BẢNG QUY ĐỔI ÁNH XẠ GIỮA GIAO DIỆN VÀ TRƯỜNG DỮ LIỆU CSDL
 
 | Thành phần trên Giao diện Web / App | Hiển thị cụ thể | Nguồn bảng dữ liệu | Trường dữ liệu tương ứng |
@@ -368,3 +404,85 @@ Lưu trữ khung giờ cố định (KhungGio) theo từng tiết học, ca họ
 
 ---
 *Tài liệu được biên soạn phục vụ đồ án chuyên ngành và đối soát chuẩn xác với kịch bản [`database/init_db_quanlycongviec.sql`](file:///d:/DACN_QUANLYCONGVIECCANHAN/database/init_db_quanlycongviec.sql).*
+
+
+---
+
+## BỔ SUNG KHÔNG GIAN NHÓM & LỊCH TRÌNH NHÓM (KIỂU JIRA)
+
+### Cập nhật bảng `khonggianlamviec`
+| Tên cột | Kiểu dữ liệu | Ghi chú |
+| :--- | :--- | :--- |
+| `LoaiKhongGian` | `VARCHAR(20) NOT NULL DEFAULT 'PERSONAL'` | Phân loại không gian: `PERSONAL` (Cá nhân) hoặc `TEAM` (Nhóm) |
+| `MaDuAn` | `VARCHAR(16)` | Mã dự án nhóm kiểu Jira (VD: `SMT`, `WEB`) dùng sinh mã công việc |
+| `MoTa` | `TEXT` | Mô tả ngắn mục tiêu dự án nhóm |
+
+### Bảng mới `thanhviennhom`
+| Tên cột | Kiểu dữ liệu | Ràng buộc / Ghi chú |
+| :--- | :--- | :--- |
+| `id` | `BIGSERIAL` | Khóa chính |
+| `KhongGianId` | `BIGINT NOT NULL` | FK → `khonggianlamviec(id)` ON DELETE CASCADE |
+| `NguoiDungId` | `BIGINT NOT NULL` | FK → `nguoidung(id)` ON DELETE CASCADE |
+| `VaiTro` | `VARCHAR(20) NOT NULL DEFAULT 'MEMBER'` | Vai trò trong nhóm: `OWNER`, `ADMIN`, `MEMBER` |
+| `NgayThamGia` | `TIMESTAMPTZ` | Thời điểm tham gia nhóm |
+| **Unique** | `("KhongGianId", "NguoiDungId")` | Mỗi tài khoản chỉ xuất hiện 1 lần trong mỗi nhóm |
+
+### Cập nhật bảng `congviec`
+| Tên cột | Kiểu dữ liệu | Ghi chú |
+| :--- | :--- | :--- |
+| `NguoiDuocGiaoId` | `BIGINT` | FK → `nguoidung(id)` ON DELETE SET NULL (Người phụ trách / Assignee) |
+| `MaCongViec` | `VARCHAR(24)` | Mã issue tự tăng theo dự án nhóm (VD: `SMT-1`, `SMT-2`) |
+| `LoaiCongViec` | `VARCHAR(20) DEFAULT 'TASK'` | Loại đầu việc: `TASK`, `STORY`, `BUG`, `MEETING` |
+| `TrangThaiNhom` | `VARCHAR(24)` | Cột trên bảng Kanban: `BACKLOG`, `TODO`, `IN_PROGRESS`, `IN_REVIEW`, `DONE` |
+| `DiemUocLuong` | `INT` | Story Points ước lượng khối lượng công việc |
+
+---
+
+## BỔ SUNG CÀI ĐẶT EMAIL TỔNG HỢP & XÁC MINH EMAIL
+
+### Cập nhật bảng `caidatnguoidung`
+| Tên cột | Kiểu dữ liệu | Giá trị mặc định | Ghi chú |
+| :--- | :--- | :--- | :--- |
+| `GioGuiEmailTomTat` | `TIME` | `'07:30:00'` | Giờ trong ngày người dùng chọn để nhận email tổng hợp lịch trình tự động theo `MuiGio` cá nhân |
+| `NgayGuiEmailTomTatGanNhat` | `DATE` | `NULL` | Ngày gần nhất hệ thống đã gửi email tổng hợp (chống gửi trùng lặp trong ngày) |
+
+### Bảng mới `phiendangnhap` (Quản lý Thiết bị & Phiên đăng nhập)
+| Tên cột | Kiểu dữ liệu | Ràng buộc / Ghi chú |
+| :--- | :--- | :--- |
+| `id` | `BIGSERIAL` | Khóa chính |
+| `NguoiDungId` | `BIGINT NOT NULL` | FK → `nguoidung(id)` ON DELETE CASCADE |
+| `MaPhien` | `VARCHAR(64) NOT NULL UNIQUE` | Mã định danh phiên (UUID) gắn trong JWT claim `sid` |
+| `TenThietBi` | `VARCHAR(120)` | Tên hiển thị thiết bị (VD: `Microsoft Edge · Windows`) |
+| `LoaiThietBi` | `VARCHAR(20) NOT NULL DEFAULT 'DESKTOP'` | Loại thiết bị: `DESKTOP`, `MOBILE`, `TABLET` |
+| `TrinhDuyet` | `VARCHAR(60)` | Trình duyệt / ứng dụng khách |
+| `HeDieuHanh` | `VARCHAR(60)` | Hệ điều hành (`Windows`, `macOS`, `Android`, `iOS`, `Linux`) |
+| `DiaChiIp` | `VARCHAR(64)` | Địa chỉ IP đăng nhập |
+| `KhuVuc` | `VARCHAR(120)` | Khu vực / múi giờ hoạt động |
+| `ThuHoi` | `BOOLEAN NOT NULL DEFAULT FALSE` | Đánh dấu phiên đã bị thu hồi (bị chặn ngay bởi `JwtAuthenticationFilter`) |
+| `LanHoatDongCuoi` | `TIMESTAMPTZ` | Thời điểm tương tác gần nhất |
+| `NgayTao` | `TIMESTAMPTZ` | Thời điểm đăng nhập ban đầu |
+
+---
+
+## BỔ SUNG CHỨC NĂNG GHI CHÚ (RICH-TEXT NOTES)
+
+### Bảng mới `ghichu` (Quản lý Ghi chú cá nhân đa định dạng)
+Lưu trữ các ghi chú văn bản có định dạng (font chữ, cỡ chữ, in đậm, in nghiêng, gạch chân, danh sách đánh số / gạch đầu dòng, màu nhãn, ghim và khóa riêng tư) đồng bộ đa nền tảng Web và Android.
+
+| Tên trường | Kiểu dữ liệu | Ràng buộc / Mặc định | Ghi chú |
+| :--- | :--- | :--- | :--- |
+| `id` | `BIGSERIAL` | PRIMARY KEY | Khóa chính ghi chú |
+| `NguoiDungId` | `BIGINT` | NOT NULL, FK → `nguoidung("id")` ON DELETE CASCADE | Chủ sở hữu ghi chú |
+| `KhongGianId` | `BIGINT` | NULL, FK → `khonggianlamviec("id")` ON DELETE SET NULL | Không gian làm việc cá nhân liên kết |
+| `TieuDe` | `VARCHAR(200)` | NOT NULL DEFAULT `'Ghi chú mới'` | Tiêu đề ghi chú |
+| `NoiDungHtml` | `TEXT` | NOT NULL DEFAULT `''` | Nội dung HTML rich-text đã được lọc an toàn |
+| `NoiDungThuan` | `TEXT` | NOT NULL DEFAULT `''` | Văn bản thuần trích xuất phục vụ tìm kiếm & xem trước |
+| `FontChu` | `VARCHAR(80)` | NOT NULL DEFAULT `'Inter'` | Tên font chữ mặc định của ghi chú |
+| `CoChu` | `INT` | NOT NULL DEFAULT `15` | Cỡ chữ mặc định (`10`–`48` px) |
+| `MauNhan` | `VARCHAR(20)` | NULL | Mã màu nhãn HEX (`#RRGGBB`) nếu có |
+| `Ghim` | `BOOLEAN` | NOT NULL DEFAULT `FALSE` | Ghim ghi chú lên đầu danh sách |
+| `KhoaRiengTu` | `BOOLEAN` | NOT NULL DEFAULT `FALSE` | Bật bảo vệ bằng mật khẩu riêng tư |
+| `ThuTu` | `INT` | NOT NULL DEFAULT `0` | Thứ tự sắp xếp tùy chỉnh |
+| `DaXoa` | `BOOLEAN` | NOT NULL DEFAULT `FALSE` | Đánh dấu xóa mềm |
+| `NgayTao` | `TIMESTAMPTZ` | NOT NULL DEFAULT `CURRENT_TIMESTAMP` | Thời điểm tạo ghi chú |
+| `NgayCapNhat` | `TIMESTAMPTZ` | NOT NULL DEFAULT `CURRENT_TIMESTAMP` | Thời điểm chỉnh sửa gần nhất |

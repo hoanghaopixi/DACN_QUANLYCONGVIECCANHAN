@@ -59,5 +59,6 @@ public class ProductivityReportDto {
         private String categoryColor;
         private String status;
         private String dueTimeStr;
+        private Boolean isLocked;
     }
 }

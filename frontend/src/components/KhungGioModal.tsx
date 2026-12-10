@@ -1,8 +1,14 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Plus, Trash2, RotateCcw, Clock, Check, Loader2, Sparkles } from 'lucide-react';
 import { aiService, KhungGioItemDto } from '../services/aiService';
 import { categoryService } from '../services/categoryService';
 import { Category } from '../types';
+import { addMinutesClamped, clampStartTime, ensureValidEndTime, isValidTimeRange } from '../utils/timeRange';
+import { useModalAnimation } from '../hooks/useModalAnimation';
+import Time24Input from './Time24Input';
+import HoverSelect from './HoverSelect';
+import ConfirmModal from './ConfirmModal';
 
 interface KhungGioModalProps {
   isOpen: boolean;
@@ -11,11 +17,13 @@ interface KhungGioModalProps {
 }
 
 export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, onShowToast }) => {
+  const { shouldRender, isClosing } = useModalAnimation(isOpen, 200);
   const [slots, setSlots] = useState<KhungGioItemDto[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
 
   const normalizeCategoryName = (val?: string) => {
     if (!val) return 'Học tập';
@@ -54,10 +62,39 @@ export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, o
   };
 
   const handleSave = async () => {
+    if (isSaving) return;
+    if (slots.length === 0) {
+      setError('Cần có ít nhất 1 khung giờ trước khi lưu cấu hình.');
+      return;
+    }
+    if (slots.length > 30) {
+      setError('Số lượng khung giờ cố định không được vượt quá 30.');
+      return;
+    }
+    for (const s of slots) {
+      if (!s.slotName || !s.slotName.trim() || s.slotName.trim().length > 100) {
+        setError('Tên khung giờ phải từ 1 đến 100 ký tự.');
+        return;
+      }
+      if ((s.note || '').trim().length > 500) {
+        setError('Ghi chú khung giờ không được vượt quá 500 ký tự.');
+        return;
+      }
+      if (!isValidTimeRange(s.startTime, s.endTime)) {
+        setError(`Khung giờ "${s.slotName || 'Chưa đặt tên'}" có giờ kết thúc phải lớn hơn giờ bắt đầu.`);
+        return;
+      }
+    }
     setIsSaving(true);
     setError(null);
     try {
-      const updated = await aiService.updateTimeSlots(slots);
+      const normalizedPayload = slots.map((s, i) => ({
+        ...s,
+        slotName: s.slotName.trim(),
+        note: (s.note || '').trim(),
+        orderIndex: i + 1,
+      }));
+      const updated = await aiService.updateTimeSlots(normalizedPayload);
       const normalized = updated.map((s) => ({
         ...s,
         slotType: normalizeCategoryName(s.slotType),
@@ -73,7 +110,6 @@ export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, o
   };
 
   const handleReset = async () => {
-    if (!window.confirm('Bạn có chắc muốn khôi phục về danh sách khung giờ mặc định?')) return;
     setIsSaving(true);
     setError(null);
     try {
@@ -83,6 +119,7 @@ export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, o
         slotType: normalizeCategoryName(s.slotType),
       }));
       setSlots(normalized);
+      setIsResetConfirmOpen(false);
       onShowToast?.('Đã khôi phục khung giờ về mặc định.');
     } catch (err: any) {
       setError(err?.response?.data?.message || 'Không thể khôi phục mặc định.');
@@ -92,21 +129,40 @@ export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, o
   };
 
   const updateSlot = (index: number, field: keyof KhungGioItemDto, value: any) => {
+    setError(null);
     setSlots((prev) => {
       const clone = [...prev];
-      clone[index] = { ...clone[index], [field]: value };
+      const current = clone[index];
+      if (!current) return prev;
+      if (field === 'startTime') {
+        const safeStart = clampStartTime(String(value));
+        const safeEnd = ensureValidEndTime(safeStart, current.endTime, 50);
+        clone[index] = { ...current, startTime: safeStart, endTime: safeEnd };
+      } else if (field === 'endTime') {
+        if (!isValidTimeRange(current.startTime, String(value))) {
+          setError('Giờ kết thúc phải lớn hơn giờ bắt đầu.');
+          return prev;
+        }
+        clone[index] = { ...current, endTime: String(value) };
+      } else {
+        clone[index] = { ...current, [field]: value };
+      }
       return clone;
     });
   };
 
   const addSlot = () => {
+    if (slots.length >= 30) {
+      setError('Tối đa 30 khung giờ cố định.');
+      return;
+    }
     const nextOrder = slots.length + 1;
     let fallbackStart = '07:30';
     let fallbackEnd = '08:20';
     if (slots.length > 0) {
       const last = slots[slots.length - 1];
-      fallbackStart = last.endTime || '12:00';
-      fallbackEnd = last.endTime || '12:50';
+      fallbackStart = clampStartTime(last.endTime || '12:00');
+      fallbackEnd = addMinutesClamped(fallbackStart, 50);
     }
     const defaultCat = categories[0]?.name || 'Học tập';
     setSlots((prev) => [
@@ -127,9 +183,9 @@ export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, o
     setSlots((prev) => prev.filter((_, i) => i !== index));
   };
 
-  if (!isOpen) return null;
+  if (!shouldRender || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
       style={{
         position: 'fixed',
@@ -141,37 +197,44 @@ export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, o
         justifyContent: 'center',
         zIndex: 99999,
         padding: 16,
+        animation: isClosing
+          ? 'modalBackdropFadeOut 0.18s ease-in forwards'
+          : 'modalBackdropFadeIn 0.2s ease-out both',
+        pointerEvents: isClosing ? 'none' : 'auto',
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className="ai-modal-content"
+        className="ai-modal-content kg-modal-shell"
         style={{
-          background: 'var(--bg-card, #FFFFFF)',
-          color: 'var(--text-1, #0F172A)',
+          background: 'var(--surface)',
+          color: 'var(--text)',
           borderRadius: 16,
-          boxShadow: '0 20px 40px rgba(0, 0, 0, 0.25)',
+          boxShadow: 'var(--shadow-lg)',
           width: '100%',
-          maxWidth: 800,
+          maxWidth: 880,
           maxHeight: '90vh',
           display: 'flex',
           flexDirection: 'column',
-          border: '1px solid var(--border-color, #E2E8F0)',
+          border: '1px solid var(--border)',
           overflow: 'hidden',
-          animation: 'fadeInScale 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
+          animation: isClosing
+            ? 'modalSlideDown 0.18s cubic-bezier(0.4, 0, 1, 1) forwards'
+            : 'modalSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both',
         }}
+        onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div
           style={{
             padding: '16px 20px',
-            borderBottom: '1px solid var(--border-color, #E2E8F0)',
+            borderBottom: '1px solid var(--border-light)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            background: 'var(--bg-secondary, #F8FAFC)',
+            background: 'var(--bg)',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -180,21 +243,22 @@ export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, o
                 width: 36,
                 height: 36,
                 borderRadius: 10,
-                background: 'linear-gradient(135deg, #6C5CE7, #805AD5)',
+                background: 'var(--primary)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                color: '#fff',
+                color: 'var(--on-primary)',
+                flexShrink: 0,
               }}
             >
               <Clock size={18} />
             </div>
             <div>
-              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700 }}>
+              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: 'var(--text)' }}>
                 Cấu hình khung giờ cố định (KhungGio)
               </h3>
-              <p style={{ margin: '2px 0 0', fontSize: '0.75rem', color: 'var(--text-3, #64748B)' }}>
-                Đồng bộ CSDL đa thiết bị. Cột ghi chú giúp AI tự động nhận diện lịch phù hợp
+              <p style={{ margin: '2px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                Đồng bộ tự động trên mọi thiết bị. Cột ghi chú giúp AI nhận diện lịch phù hợp
               </p>
             </div>
           </div>
@@ -206,12 +270,15 @@ export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, o
               background: 'none',
               border: 'none',
               cursor: 'pointer',
-              color: 'var(--text-3, #64748B)',
-              padding: 4,
-              borderRadius: 6,
+              color: 'var(--text-muted)',
+              padding: 6,
+              borderRadius: 8,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
             }}
           >
-            <X size={20} />
+            <X size={19} />
           </button>
         </div>
 
@@ -223,10 +290,11 @@ export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, o
               style={{
                 padding: '8px 12px',
                 borderRadius: 8,
-                background: 'rgba(239, 68, 68, 0.1)',
-                border: '1px solid rgba(239, 68, 68, 0.25)',
+                background: 'color-mix(in srgb, #EF4444 12%, var(--surface))',
+                border: '1px solid color-mix(in srgb, #EF4444 35%, var(--border))',
                 color: '#EF4444',
                 fontSize: '0.8rem',
+                fontWeight: 600,
               }}
             >
               {error}
@@ -237,126 +305,72 @@ export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, o
             style={{
               padding: '10px 14px',
               borderRadius: 10,
-              background: 'rgba(108, 92, 231, 0.08)',
-              border: '1px solid rgba(108, 92, 231, 0.2)',
+              background: 'var(--primary-bg)',
+              border: '1px solid color-mix(in srgb, var(--primary) 26%, var(--border))',
               fontSize: '0.76rem',
-              color: 'var(--text-2, #334155)',
+              color: 'var(--text-2)',
               lineHeight: 1.5,
               display: 'flex',
               gap: 8,
               alignItems: 'flex-start',
             }}
           >
-            <Sparkles size={16} style={{ color: '#6C5CE7', flexShrink: 0, marginTop: 2 }} />
+            <Sparkles size={16} style={{ color: 'var(--primary)', flexShrink: 0, marginTop: 2 }} />
             <div>
               <b>Cách AI nhận diện:</b> Bạn thiết lập giờ bắt đầu, kết thúc và cột <b>Ghi chú</b> (Ví dụ: <i>7h30 | 8h20 | Đi học - tiết 2</i>). Khi bạn tải lên ảnh hoặc tệp TKB có các từ khóa như <i>"Tiết 2"</i> hoặc <i>"Tiết 1-3"</i>, AI sẽ căn cứ vào đây để tự điền khung giờ chuẩn xác!
             </div>
           </div>
 
           {isLoading ? (
-            <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-3, #64748B)' }}>
+            <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)' }}>
               <Loader2 size={24} className="animate-spin" style={{ margin: '0 auto 8px' }} />
               <div>Đang tải cấu hình khung giờ...</div>
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6 }}>
               {/* Header labels */}
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '4px 10px',
-                  fontSize: '0.72rem',
-                  fontWeight: 700,
-                  color: 'var(--text-3, #94A3B8)',
-                  textTransform: 'uppercase',
-                }}
-              >
-                <div style={{ flex: 1.1, minWidth: 85 }}>Tên khung giờ</div>
-                <div style={{ width: 156 }}>Thời gian</div>
-                <div style={{ width: 110 }}>Nhóm của tôi</div>
-                <div style={{ flex: 1.8 }}>Ghi chú cho AI (Vd: Đi học - tiết 2)</div>
-                <div style={{ width: 26 }}></div>
+              <div className="kg-grid-head">
+                <div>Tên khung giờ</div>
+                <div>Thời gian (24h)</div>
+                <div>Nhóm của tôi</div>
+                <div>Ghi chú cho AI (Vd: Đi học - tiết 2)</div>
+                <div aria-hidden="true" />
               </div>
 
               {slots.map((s, idx) => (
-                <div
-                  key={idx}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    padding: '8px 10px',
-                    borderRadius: 10,
-                    background: 'var(--bg-secondary, #F8FAFC)',
-                    border: '1px solid var(--border-color, #E2E8F0)',
-                  }}
-                >
+                <div key={idx} className="kg-slot-row">
                   <input
                     type="text"
+                    maxLength={100}
                     value={s.slotName}
                     onChange={(e) => updateSlot(idx, 'slotName', e.target.value)}
                     placeholder="Tên khung giờ"
-                    style={{
-                      flex: 1.1,
-                      minWidth: 85,
-                      padding: '5px 8px',
-                      borderRadius: 6,
-                      border: '1px solid var(--border-color, #CBD5E1)',
-                      background: 'var(--bg-card, #FFFFFF)',
-                      color: 'var(--text-1, #0F172A)',
-                      fontSize: '0.8rem',
-                      fontWeight: 600,
-                    }}
+                    className="kg-input"
+                    style={{ fontWeight: 600 }}
                   />
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, width: 156 }}>
-                    <input
-                      type="time"
+                  <div className="kg-time-pair">
+                    <Time24Input
                       value={s.startTime}
-                      onChange={(e) => updateSlot(idx, 'startTime', e.target.value)}
-                      style={{
-                        padding: '5px 4px',
-                        borderRadius: 6,
-                        border: '1px solid var(--border-color, #CBD5E1)',
-                        background: 'var(--bg-card, #FFFFFF)',
-                        color: 'var(--text-1, #0F172A)',
-                        fontSize: '0.78rem',
-                        width: 70,
-                      }}
+                      maxTime="23:55"
+                      onChange={(val) => updateSlot(idx, 'startTime', val)}
+                      style={{ height: 34, fontSize: '0.8rem', background: 'var(--surface)' }}
                     />
-                    <span style={{ fontSize: '0.72rem', color: 'var(--text-3, #94A3B8)' }}>-</span>
-                    <input
-                      type="time"
+                    <span className="kg-time-sep">–</span>
+                    <Time24Input
                       value={s.endTime}
-                      onChange={(e) => updateSlot(idx, 'endTime', e.target.value)}
-                      style={{
-                        padding: '5px 4px',
-                        borderRadius: 6,
-                        border: '1px solid var(--border-color, #CBD5E1)',
-                        background: 'var(--bg-card, #FFFFFF)',
-                        color: 'var(--text-1, #0F172A)',
-                        fontSize: '0.78rem',
-                        width: 70,
-                      }}
+                      minTime={s.startTime}
+                      align="right"
+                      onChange={(val) => updateSlot(idx, 'endTime', val)}
+                      style={{ height: 34, fontSize: '0.8rem', background: 'var(--surface)' }}
                     />
                   </div>
 
-                  <select
+                  <HoverSelect
                     value={s.slotType || (categories[0]?.name || 'Học tập')}
                     onChange={(e) => updateSlot(idx, 'slotType', e.target.value)}
-                    style={{
-                      width: 110,
-                      padding: '5px 6px',
-                      borderRadius: 6,
-                      border: '1px solid var(--border-color, #CBD5E1)',
-                      background: 'var(--bg-card, #FFFFFF)',
-                      color: 'var(--text-1, #0F172A)',
-                      fontSize: '0.78rem',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
+                    className="kg-select"
+                    aria-label="Nhóm công việc"
                   >
                     {categories.length > 0 ? (
                       categories.map((c) => (
@@ -372,65 +386,30 @@ export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, o
                         <option value="Giải trí">Giải trí</option>
                       </>
                     )}
-                  </select>
+                  </HoverSelect>
 
                   <input
                     type="text"
+                    maxLength={500}
                     value={s.note || ''}
                     onChange={(e) => updateSlot(idx, 'note', e.target.value)}
                     placeholder="Vd: Đi học - tiết 2"
-                    style={{
-                      flex: 1.8,
-                      padding: '5px 8px',
-                      borderRadius: 6,
-                      border: '1px solid var(--border-color, #CBD5E1)',
-                      background: 'var(--bg-card, #FFFFFF)',
-                      color: 'var(--text-1, #0F172A)',
-                      fontSize: '0.8rem',
-                    }}
+                    className="kg-input"
                   />
 
                   <button
                     type="button"
                     onClick={() => removeSlot(idx)}
                     title="Xóa khung giờ này"
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      cursor: 'pointer',
-                      color: '#EF4444',
-                      padding: 4,
-                      borderRadius: 6,
-                      width: 26,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
+                    aria-label="Xóa khung giờ này"
+                    className="kg-delete-btn"
                   >
                     <Trash2 size={15} />
                   </button>
                 </div>
               ))}
 
-              <button
-                type="button"
-                onClick={addSlot}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 6,
-                  padding: '8px 12px',
-                  borderRadius: 8,
-                  border: '1.5px dashed var(--border-color, #CBD5E1)',
-                  background: 'none',
-                  color: 'var(--primary-color, #6C5CE7)',
-                  fontSize: '0.8rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  marginTop: 4,
-                }}
-              >
+              <button type="button" onClick={addSlot} className="kg-add-btn">
                 <Plus size={16} /> Thêm khung giờ
               </button>
             </div>
@@ -441,27 +420,29 @@ export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, o
         <div
           style={{
             padding: '12px 20px',
-            borderTop: '1px solid var(--border-color, #E2E8F0)',
+            borderTop: '1px solid var(--border-light)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            background: 'var(--bg-secondary, #F8FAFC)',
+            flexWrap: 'wrap',
+            gap: 10,
+            background: 'var(--bg)',
           }}
         >
           <button
             type="button"
-            onClick={handleReset}
+            onClick={() => setIsResetConfirmOpen(true)}
             disabled={isSaving || isLoading}
             style={{
-              display: 'flex',
+              display: 'inline-flex',
               alignItems: 'center',
-              gap: 5,
+              gap: 6,
               background: 'none',
               border: 'none',
-              color: 'var(--text-3, #64748B)',
-              fontSize: '0.76rem',
+              color: 'var(--text-3)',
+              fontSize: '0.78rem',
               cursor: 'pointer',
-              fontWeight: 500,
+              fontWeight: 550,
             }}
           >
             <RotateCcw size={14} /> Khôi phục mặc định
@@ -475,9 +456,9 @@ export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, o
               style={{
                 padding: '7px 14px',
                 borderRadius: 8,
-                border: '1px solid var(--border-color, #CBD5E1)',
-                background: 'var(--bg-card, #FFFFFF)',
-                color: 'var(--text-1, #0F172A)',
+                border: '1px solid var(--border)',
+                background: 'var(--surface)',
+                color: 'var(--text-2)',
                 fontSize: '0.8rem',
                 fontWeight: 600,
                 cursor: 'pointer',
@@ -490,26 +471,40 @@ export const KhungGioModal: React.FC<KhungGioModalProps> = ({ isOpen, onClose, o
               onClick={handleSave}
               disabled={isSaving || isLoading}
               style={{
-                display: 'flex',
+                display: 'inline-flex',
                 alignItems: 'center',
                 gap: 6,
                 padding: '7px 16px',
                 borderRadius: 8,
                 border: 'none',
-                background: '#6C5CE7',
-                color: '#fff',
+                background: 'var(--primary)',
+                color: 'var(--on-primary)',
                 fontSize: '0.8rem',
-                fontWeight: 600,
+                fontWeight: 650,
                 cursor: isSaving ? 'wait' : 'pointer',
-                boxShadow: '0 2px 6px rgba(108, 92, 231, 0.35)',
               }}
             >
               {isSaving ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}
-              Lưu cấu hình
+              <span>Lưu cấu hình</span>
             </button>
           </div>
         </div>
       </div>
-    </div>
+
+      <ConfirmModal
+        isOpen={isResetConfirmOpen}
+        title="Khôi phục khung giờ mặc định"
+        message="Bạn có chắc chắn muốn khôi phục toàn bộ danh sách khung giờ cố định về mặc định không?"
+        warningNote="Các chỉnh sửa khung giờ và ghi chú nhận diện hiện tại chưa lưu hoặc đã tùy biến sẽ bị thay thế."
+        confirmText="Khôi phục"
+        isDanger
+        isLoading={isSaving}
+        onConfirm={handleReset}
+        onCancel={() => {
+          if (!isSaving) setIsResetConfirmOpen(false);
+        }}
+      />
+    </div>,
+    document.body
   );
 };

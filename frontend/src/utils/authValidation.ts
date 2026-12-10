@@ -1,5 +1,6 @@
 export const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 export const PASSWORD_REGEX = /^.{1,50}$/;
+export const PHONE_REGEX = /^[0-9+() .-]*$/;
 
 export interface ValidationResult {
   isValid: boolean;
@@ -46,6 +47,36 @@ export function validatePassword(password: string): ValidationResult {
       isValid: false,
       message: 'Mật khẩu không được vượt quá 50 ký tự.',
       field: 'password',
+    };
+  }
+  if (typeof TextEncoder !== 'undefined' && new TextEncoder().encode(pass).length > 72) {
+    return {
+      isValid: false,
+      message: 'Mật khẩu vượt quá giới hạn bảo mật 72 bytes UTF-8. Vui lòng dùng mật khẩu ngắn hơn.',
+      field: 'password',
+    };
+  }
+  return { isValid: true };
+}
+
+/**
+ * Kiểm tra định dạng số điện thoại (tùy chọn, tối đa 20 ký tự)
+ */
+export function validatePhoneNumber(phone?: string | null): { isValid: boolean; message?: string } {
+  const trimmed = (phone || '').trim();
+  if (!trimmed) {
+    return { isValid: true };
+  }
+  if (trimmed.length > 20) {
+    return {
+      isValid: false,
+      message: 'Số điện thoại không được vượt quá 20 ký tự.',
+    };
+  }
+  if (!PHONE_REGEX.test(trimmed)) {
+    return {
+      isValid: false,
+      message: 'Số điện thoại chỉ được chứa chữ số, dấu + và khoảng trắng.',
     };
   }
   return { isValid: true };
@@ -182,15 +213,15 @@ export function formatAuthErrorMessage(err: any): string {
     return 'Địa chỉ email này đã được sử dụng. Vui lòng đăng nhập hoặc dùng email khác.';
   }
   if (status >= 500) {
-    return 'Máy chủ đang gặp sự cố tạm thời. Vui lòng thử lại sau ít phút.';
+    return 'Hệ thống đang tạm gián đoạn. Vui lòng thử lại sau ít phút.';
   }
 
   // 3. Phân loại theo lỗi mạng hoặc kết nối server
   if (err.code === 'ERR_NETWORK' || err.message?.includes('Network Error')) {
-    return 'Không thể kết nối đến máy chủ. Vui lòng kiểm tra mạng hoặc đảm bảo backend đang chạy.';
+    return 'Không thể kết nối. Vui lòng kiểm tra kết nối mạng của bạn rồi thử lại.';
   }
   if (err.code === 'ECONNABORTED' || err.message?.includes('timeout')) {
-    return 'Thời gian phản hồi máy chủ quá lâu (Hết thời gian chờ). Vui lòng thử lại.';
+    return 'Yêu cầu phản hồi quá lâu. Vui lòng thử lại.';
   }
 
   // 4. Trả về thông báo lỗi trực tiếp nếu có từ đối tượng Error

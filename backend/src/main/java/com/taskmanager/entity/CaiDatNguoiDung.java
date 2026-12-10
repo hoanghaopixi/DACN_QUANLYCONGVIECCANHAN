@@ -2,6 +2,7 @@ package com.taskmanager.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 
@@ -113,9 +114,29 @@ public class CaiDatNguoiDung {
     @Builder.Default
     private Boolean enableMorningSummaryEmail = false;
 
+    @Column(name = "\"GioGuiEmailTomTat\"")
+    @Builder.Default
+    private LocalTime morningSummaryTime = LocalTime.of(7, 30);
+
+    @Column(name = "\"NgayGuiEmailTomTatGanNhat\"")
+    private LocalDate lastMorningSummaryDate;
+
     @Column(name = "\"NgonNgu\"", length = 50)
     @Builder.Default
     private String language = "Tiếng Việt";
+
+    @Column(name = "\"ChoPhepViTri\"")
+    @Builder.Default
+    private Boolean allowLocation = false;
+
+    @Column(name = "\"ViDoHienTai\"")
+    private Double currentLatitude;
+
+    @Column(name = "\"KinhDoHienTai\"")
+    private Double currentLongitude;
+
+    @Column(name = "\"TenKhuVuc\"", length = 255)
+    private String currentAreaName;
 
     @Column(name = "\"NgayTao\"")
     @Builder.Default

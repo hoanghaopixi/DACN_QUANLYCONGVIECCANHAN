@@ -62,4 +62,14 @@ public class UserPreferenceDto {
 
     @JsonAlias({"morningBriefingEmail", "morningSummaryEmail"})
     private Boolean enableMorningSummaryEmail;
+
+    @JsonAlias({"dailyDigestTime", "summaryEmailTime"})
+    private String morningSummaryTime; // HH:mm e.g. "07:30"
+
+    private String lastMorningSummaryDate; // yyyy-MM-dd (read-only status)
+
+    private Boolean allowLocation;
+    private Double currentLatitude;
+    private Double currentLongitude;
+    private String currentAreaName;
 }

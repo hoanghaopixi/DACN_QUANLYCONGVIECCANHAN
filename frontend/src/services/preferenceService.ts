@@ -5,6 +5,7 @@ export interface UserPreferenceData {
   userId?: number;
   fullName?: string;
   phone?: string;
+  avatarUrl?: string;
   workStartTime?: string;
   workEndTime?: string;
   workDays?: string;
@@ -40,7 +41,13 @@ export interface UserPreferenceData {
   enableDeviceNotifications?: boolean;
   morningBriefingEmail?: boolean;
   enableMorningSummaryEmail?: boolean;
+  morningSummaryTime?: string;
+  lastMorningSummaryDate?: string;
   language?: string;
+  allowLocation?: boolean;
+  currentLatitude?: number;
+  currentLongitude?: number;
+  currentAreaName?: string;
 }
 
 export const preferenceService = {
@@ -68,6 +75,21 @@ export const preferenceService = {
         'Content-Type': 'multipart/form-data',
       },
     });
+    return res.data;
+  },
+
+  async sendDailyDigestNow(): Promise<{
+    success: boolean;
+    mailSent: boolean;
+    email: string;
+    date: string;
+    timeZone: string;
+    scheduledBlocksCount: number;
+    pendingTasksCount: number;
+    overdueCount: number;
+    message: string;
+  }> {
+    const res = await api.post('/preferences/daily-digest/send-now');
     return res.data;
   },
 };

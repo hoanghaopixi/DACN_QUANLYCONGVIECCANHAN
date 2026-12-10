@@ -1,13 +1,13 @@
 import { useState, useEffect, useRef } from 'react';
 
 /**
- * Hook điều khiển chu trình sống của Modal:
- * - Khi mở (isOpen: true): Ngay lập tức mount DOM (shouldRender = true) và kích hoạt animation in (isClosing = false).
- * - Khi đóng (isOpen: false): Giữ DOM mounted trong durationMs (mặc định 200ms) với cờ isClosing = true để chạy mượt mà animation out (slideDown / fadeOut) rồi mới unmount khỏi DOM.
+ * Hook điều khiển chu trình sống của Modal/Popover:
+ * - Khi mở (isOpen: true): Render ngay lập tức ở khung hình đầu tiên (0 frame delay) với isClosing = false.
+ * - Khi đóng (isOpen: false): Giữ DOM mounted trong durationMs với isClosing = true ngay lập tức để chạy mượt animation out rồi mới unmount.
+ * - Tự động tôn trọng prefers-reduced-motion.
  */
 export function useModalAnimation(isOpen: boolean, durationMs: number = 200) {
-  const [shouldRender, setShouldRender] = useState(isOpen);
-  const [isClosing, setIsClosing] = useState(false);
+  const [isMounted, setIsMounted] = useState(isOpen);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -17,13 +17,13 @@ export function useModalAnimation(isOpen: boolean, durationMs: number = 200) {
     }
 
     if (isOpen) {
-      setShouldRender(true);
-      setIsClosing(false);
-    } else if (shouldRender) {
-      setIsClosing(true);
+      setIsMounted(true);
+      return;
+    }
+
+    if (isMounted) {
       timerRef.current = setTimeout(() => {
-        setShouldRender(false);
-        setIsClosing(false);
+        setIsMounted(false);
         timerRef.current = null;
       }, durationMs);
     }
@@ -34,7 +34,10 @@ export function useModalAnimation(isOpen: boolean, durationMs: number = 200) {
         timerRef.current = null;
       }
     };
-  }, [isOpen, shouldRender, durationMs]);
+  }, [isOpen, isMounted, durationMs]);
+
+  const shouldRender = isOpen || isMounted;
+  const isClosing = !isOpen && isMounted;
 
   return { shouldRender, isClosing };
 }

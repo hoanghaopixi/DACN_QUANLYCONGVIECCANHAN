@@ -66,6 +66,20 @@ export default function HoverSelect({
     return () => window.clearTimeout(timer);
   }, [isOpen, shouldRender]);
 
+  useEffect(() => {
+    if (!isOpen || !shouldRender) return;
+    const frame = window.requestAnimationFrame(() => {
+      const menu = menuRef.current;
+      if (!menu) return;
+      const selectedEl = menu.querySelector<HTMLElement>('.hover-select-option.is-selected');
+      if (selectedEl) {
+        const targetTop = selectedEl.offsetTop - menu.clientHeight / 2 + selectedEl.offsetHeight / 2;
+        menu.scrollTop = Math.max(0, targetTop);
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [isOpen, shouldRender]);
+
   useEffect(() => () => {
     if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
   }, []);
@@ -96,7 +110,8 @@ export default function HoverSelect({
       const viewportHeight = window.innerHeight;
       const edge = 8;
       let lowerBoundary = viewportHeight - edge;
-      const stickyFooter = document.querySelector<HTMLElement>('.settings-bottom-bar');
+      const isInsideModal = Boolean(trigger.closest('.settings-custom-modal, .password-modal, [role="dialog"]'));
+      const stickyFooter = isInsideModal ? null : document.querySelector<HTMLElement>('.settings-bottom-bar');
       if (stickyFooter) {
         const footerRect = stickyFooter.getBoundingClientRect();
         if (footerRect.top > 0 && footerRect.top < viewportHeight) {
@@ -118,14 +133,24 @@ export default function HoverSelect({
       const height = Math.min(menu.scrollHeight, maxHeight);
       const isTimeSelect = className.split(/\s+/).includes('time-select');
       const minCalculatedWidth = isTimeSelect ? 104 : Math.max(1, rect.width);
-      const width = Math.max(minCalculatedWidth, Math.min(rect.width, viewportWidth - edge * 2));
-      const left = Math.max(edge, Math.min(rect.left, viewportWidth - width - edge));
+      const maxAllowedWidth = viewportWidth - edge * 2;
+      const measuredMenuWidth = Math.min(maxAllowedWidth, Math.max(minCalculatedWidth, menu.offsetWidth));
+      const left = Math.max(edge, Math.min(rect.left, viewportWidth - measuredMenuWidth - edge));
       const top = placement === 'bottom'
         ? Math.max(edge, Math.min(rect.bottom + 6, lowerBoundary - height))
         : Math.max(edge, rect.top - height - 6);
 
       setMenuPlacement(placement);
-      setMenuPosition({ position: 'fixed', top, left, width, maxHeight, zIndex: 11000 });
+      setMenuPosition({
+        position: 'fixed',
+        top,
+        left,
+        minWidth: minCalculatedWidth,
+        maxWidth: maxAllowedWidth,
+        width: 'max-content',
+        maxHeight,
+        zIndex: 100050,
+      });
     };
 
     updateMenuPosition();

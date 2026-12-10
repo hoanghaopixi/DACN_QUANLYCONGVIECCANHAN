@@ -1,0 +1,920 @@
+/* ====================================================== */
+/*  PRODUCTIVITY DASHBOARD — Nordic Slate & Sage-Teal UI  */
+/* ====================================================== */
+
+.pd-page {
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 24px 28px 48px;
+  box-sizing: border-box;
+  min-width: 0;
+  position: relative;
+}
+
+/* Subtle top progress indicator during date switch / refresh */
+.pd-loading-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  height: 2px;
+  width: 100%;
+  margin-bottom: -2px;
+  background: transparent;
+  overflow: hidden;
+  border-radius: 999px;
+}
+
+.pd-loading-bar::after {
+  content: '';
+  display: block;
+  width: 36%;
+  height: 100%;
+  background: var(--primary);
+  border-radius: 999px;
+  animation: pdIndeterminate 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes pdIndeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(340%); }
+}
+
+.pd-content {
+  transition: opacity 0.18s ease;
+}
+
+.pd-content.is-refreshing {
+  opacity: 0.68;
+  pointer-events: none;
+}
+
+/* ── Unified Header (matching TasksView rhythm) ── */
+.pd-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.pd-heading-group {
+  min-width: 0;
+}
+
+.pd-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pd-title {
+  margin: 0;
+  font-size: 1.45rem;
+  font-weight: 750;
+  letter-spacing: -0.025em;
+  color: var(--text);
+  line-height: 1.25;
+}
+
+.pd-today-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 650;
+  color: #047857;
+  background: color-mix(in srgb, #10B981 14%, transparent);
+}
+
+[data-theme='dark'] .pd-today-pill {
+  color: #6EE7B7;
+  background: color-mix(in srgb, #10B981 20%, transparent);
+}
+
+.pd-subtitle {
+  margin: 4px 0 0;
+  font-size: 0.84rem;
+  color: var(--text-3);
+  line-height: 1.4;
+}
+
+.pd-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pd-date-stepper {
+  display: inline-flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 4px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-sizing: border-box;
+}
+
+.pd-stepper-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.pd-stepper-btn:hover:not(:disabled) {
+  background: var(--bg);
+  color: var(--text);
+}
+
+.pd-stepper-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.pd-header-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.pd-header-btn:hover:not(:disabled) {
+  background: var(--primary-bg);
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  color: var(--primary-dark);
+}
+
+.pd-header-btn.is-icon {
+  width: 38px;
+  padding: 0;
+}
+
+.pd-header-btn.is-accent {
+  background: var(--primary-bg);
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  color: var(--primary-dark);
+}
+
+.pd-header-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Error Banner */
+.pd-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  margin-bottom: 18px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, #EF4444 35%, var(--border));
+  background: color-mix(in srgb, #EF4444 8%, var(--surface));
+  color: var(--text);
+  font-size: 0.84rem;
+}
+
+.pd-error-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #B91C1C;
+  font-weight: 550;
+}
+
+[data-theme='dark'] .pd-error-left {
+  color: #FCA5A5;
+}
+
+.pd-retry-btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.pd-retry-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+/* ── Shared Surface Card ── */
+.pd-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-xs);
+}
+
+/* ── Top Overview Bento (Summary + Score) ── */
+.pd-overview-grid {
+  display: grid;
+  grid-template-columns: 1.45fr 0.65fr;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.pd-summary-card {
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.pd-summary-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pd-card-eyebrow {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.pd-summary-headline {
+  margin: 6px 0 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pd-summary-fraction {
+  font-size: 1.75rem;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.pd-summary-fraction-sub {
+  font-size: 0.86rem;
+  color: var(--text-3);
+  font-weight: 500;
+}
+
+.pd-summary-pct {
+  font-size: 0.92rem;
+  font-weight: 750;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pd-progress-track {
+  height: 7px;
+  margin-top: 12px;
+  border-radius: 999px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.pd-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Coach Insights Box — Calm editorial layout */
+.pd-insights-box {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border-light);
+  background: color-mix(in srgb, var(--primary-bg) 52%, var(--surface));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pd-insights-feedback {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.pd-insights-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-light);
+}
+
+.pd-insight-item-label {
+  font-size: 0.71rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+
+.pd-insight-item-text {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.48;
+  color: var(--text-2);
+}
+
+/* Right: Productivity Score Ring */
+.pd-score-card {
+  padding: 22px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.pd-gauge-wrap {
+  position: relative;
+  width: 142px;
+  height: 142px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pd-gauge-svg {
+  transform: rotate(-90deg);
+}
+
+.pd-gauge-track {
+  stroke: var(--bg);
+  fill: none;
+}
+
+.pd-gauge-arc {
+  fill: none;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pd-gauge-center {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.pd-gauge-number {
+  font-size: 2.35rem;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.pd-gauge-unit {
+  font-size: 0.73rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-top: 3px;
+}
+
+.pd-score-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.pd-score-meta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.76rem;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.pd-streak-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 650;
+  color: #C2410C;
+}
+
+[data-theme='dark'] .pd-streak-inline {
+  color: #FDBA74;
+}
+
+/* ── 4 Metric Cards ── */
+.pd-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.pd-kpi-card {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pd-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pd-kpi-title {
+  font-size: 0.73rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.pd-kpi-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.pd-kpi-value {
+  font-size: 1.55rem;
+  font-weight: 750;
+  letter-spacing: -0.025em;
+  color: var(--text);
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.pd-kpi-value small {
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.pd-kpi-sub {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+/* ── Analytics Grid (7-Day Trend + Category Distribution) ── */
+.pd-analytics-grid {
+  display: grid;
+  grid-template-columns: 1.35fr 0.65fr;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.pd-section-card {
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+}
+
+.pd-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.pd-section-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.pd-section-hint {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+/* 7-Day Bar Chart */
+.pd-bars-area {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  align-items: end;
+  gap: 8px;
+  min-height: 206px;
+  padding: 12px 2px 6px;
+  border-bottom: 1px solid var(--border-light);
+  margin-top: auto;
+}
+
+.pd-bar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 4px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.pd-bar-col:hover {
+  background: color-mix(in srgb, var(--bg) 75%, var(--surface));
+}
+
+.pd-bar-col.is-selected {
+  background: color-mix(in srgb, var(--primary-bg) 65%, var(--surface));
+  border-color: color-mix(in srgb, var(--primary) 30%, transparent);
+}
+
+.pd-bar-score {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pd-bar-col.is-selected .pd-bar-score {
+  color: var(--primary-dark);
+}
+
+.pd-bar-pillar {
+  width: 34px;
+  max-width: 78%;
+  border-radius: 7px 7px 4px 4px;
+  background: color-mix(in srgb, var(--border) 72%, var(--surface));
+  transition: height 0.4s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease;
+}
+
+.pd-bar-col.is-today:not(.is-selected) .pd-bar-pillar {
+  background: color-mix(in srgb, var(--primary) 45%, var(--surface));
+}
+
+.pd-bar-col.is-selected .pd-bar-pillar {
+  background: var(--primary);
+}
+
+.pd-bar-day {
+  font-size: 0.78rem;
+  font-weight: 650;
+  color: var(--text-2);
+}
+
+.pd-bar-col.is-selected .pd-bar-day {
+  color: var(--primary-dark);
+  font-weight: 750;
+}
+
+.pd-bar-mins {
+  font-size: 0.69rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  margin-top: -4px;
+}
+
+/* Category Distribution */
+.pd-cat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pd-cat-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 0.81rem;
+}
+
+.pd-cat-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pd-cat-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.pd-cat-stat {
+  font-size: 0.76rem;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.pd-cat-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.pd-cat-fill {
+  height: 100%;
+  border-radius: inherit;
+  transition: width 0.4s ease;
+}
+
+/* ── Daily Tasks Breakdown ── */
+.pd-tasks-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.pd-tasks-header-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.pd-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg);
+  border: 1px solid var(--border-light);
+}
+
+.pd-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 29px;
+  padding: 0 11px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 0.78rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.pd-tab-btn.is-active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-xs);
+}
+
+.pd-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.8rem;
+  font-weight: 650;
+  color: var(--primary);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.pd-link-btn:hover {
+  text-decoration: underline;
+}
+
+.pd-task-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.pd-task-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-light);
+  background: var(--surface);
+  transition: background-color 0.14s ease;
+}
+
+.pd-task-row:last-child {
+  border-bottom: 0;
+}
+
+.pd-task-row:hover {
+  background: color-mix(in srgb, var(--bg) 60%, var(--surface));
+}
+
+.pd-task-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.pd-task-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  font-size: 0.87rem;
+  font-weight: 650;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pd-task-title.is-locked {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.pd-task-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 3px;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pd-cat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 0.7rem;
+  font-weight: 650;
+}
+
+.pd-status-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 0.73rem;
+  font-weight: 650;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.pd-status-tag.is-done {
+  color: #047857;
+  background: color-mix(in srgb, #10B981 14%, transparent);
+}
+
+[data-theme='dark'] .pd-status-tag.is-done {
+  color: #6EE7B7;
+  background: color-mix(in srgb, #10B981 20%, transparent);
+}
+
+.pd-status-tag.is-high {
+  color: #B91C1C;
+  background: color-mix(in srgb, #EF4444 13%, transparent);
+}
+
+[data-theme='dark'] .pd-status-tag.is-high {
+  color: #FCA5A5;
+  background: color-mix(in srgb, #EF4444 20%, transparent);
+}
+
+.pd-status-tag.is-normal {
+  color: var(--text-2);
+  background: var(--bg);
+}
+
+/* Empty state */
+.pd-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 36px 20px;
+  color: var(--text-3);
+}
+
+.pd-empty-title {
+  margin-top: 8px;
+  font-size: 0.88rem;
+  font-weight: 650;
+  color: var(--text-2);
+}
+
+.pd-empty-sub {
+  margin-top: 4px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+/* ── Shimmer Skeleton (Initial Load) ── */
+.pd-skeleton-block {
+  border-radius: 14px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--border-light) 65%, var(--surface)) 25%,
+    color-mix(in srgb, var(--border) 55%, var(--surface)) 50%,
+    color-mix(in srgb, var(--border-light) 65%, var(--surface)) 75%
+  );
+  background-size: 200% 100%;
+  animation: pdShimmer 1.3s ease-in-out infinite;
+}
+
+@keyframes pdShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* Responsive */
+@media (max-width: 1024px) {
+  .pd-overview-grid,
+  .pd-analytics-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .pd-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .pd-page {
+    padding: 18px 16px 36px;
+  }
+
+  .pd-insights-split,
+  .pd-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pd-card,
+.pd-kpi-card,
+.pd-section-card {
+  animation: stCardPopIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}

@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Mail, KeyRound, Lock, ArrowRight, CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
 import { authService } from '../services/authService';
 import { formatApiErrorMessage } from '../utils/apiErrorHandler';
+import { validatePassword } from '../utils/authValidation';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 
 interface ForgotPasswordModalProps {
@@ -27,6 +28,7 @@ export default function ForgotPasswordModal({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [countdown, setCountdown] = useState(0);
+  const backdropMouseDownRef = useRef(false);
 
   useEffect(() => {
     if (!shouldRender) {
@@ -37,6 +39,7 @@ export default function ForgotPasswordModal({
       setConfirmPassword('');
       setError('');
       setCountdown(0);
+      backdropMouseDownRef.current = false;
       return;
     }
     const prevOverflow = document.body.style.overflow;
@@ -47,14 +50,23 @@ export default function ForgotPasswordModal({
   }, [shouldRender]);
 
   useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isLoading) {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isLoading, onClose]);
+
+  useEffect(() => {
     if (countdown <= 0) return;
     const timer = setInterval(() => {
       setCountdown((prev) => prev - 1);
     }, 1000);
     return () => clearInterval(timer);
   }, [countdown]);
-
-  if (!isOpen || typeof document === 'undefined') return null;
 
   const handleSendOtp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -115,6 +127,11 @@ export default function ForgotPasswordModal({
       setError('Mật khẩu mới phải có tối thiểu 8 ký tự');
       return;
     }
+    const pwdCheck = validatePassword(newPassword);
+    if (!pwdCheck.isValid) {
+      setError(pwdCheck.message || 'Mật khẩu mới không hợp lệ');
+      return;
+    }
     if (newPassword !== confirmPassword) {
       setError('Mật khẩu nhập lại không trùng khớp');
       return;
@@ -154,10 +171,19 @@ export default function ForgotPasswordModal({
         alignItems: 'center',
         justifyContent: 'center',
         padding: 16,
-        animation: isClosing ? 'modalBackdropFadeOut 0.2s ease-in forwards' : 'modalBackdropFadeIn 0.2s ease-out',
+        animation: isClosing ? 'modalBackdropFadeOut 0.18s ease-in forwards' : 'modalBackdropFadeIn 0.2s ease-out both',
         pointerEvents: isClosing ? 'none' : 'auto',
       }}
-      onClick={onClose}
+      onMouseDown={(e) => {
+        backdropMouseDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const startedOnBackdrop = backdropMouseDownRef.current;
+        backdropMouseDownRef.current = false;
+        if (startedOnBackdrop && e.target === e.currentTarget && !isLoading) {
+          onClose();
+        }
+      }}
     >
       <div
         style={{
@@ -172,8 +198,11 @@ export default function ForgotPasswordModal({
           border: '1px solid var(--border)',
           position: 'relative',
           animation: isClosing
-            ? 'modalSlideDown 0.2s cubic-bezier(0.4, 0, 1, 1) forwards'
-            : 'modalSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1)',
+            ? 'modalSlideDown 0.18s cubic-bezier(0.4, 0, 1, 1) forwards'
+            : 'modalSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both',
+        }}
+        onMouseDown={() => {
+          backdropMouseDownRef.current = false;
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -241,9 +270,9 @@ export default function ForgotPasswordModal({
                 gap: 8,
                 padding: '10px 14px',
                 borderRadius: 8,
-                background: '#FEF2F2',
-                border: '1px solid #FECACA',
-                color: '#DC2626',
+                background: 'color-mix(in srgb, #EF4444 12%, var(--surface))',
+                border: '1px solid color-mix(in srgb, #EF4444 35%, var(--border))',
+                color: '#EF4444',
                 fontSize: '0.82rem',
                 fontWeight: 600,
                 marginBottom: 16,
@@ -311,9 +340,9 @@ export default function ForgotPasswordModal({
                   padding: '11px',
                   borderRadius: 10,
                   background: 'var(--primary, #4F46E5)',
-                  color: '#fff',
+                  color: 'var(--on-primary, #FFFFFF)',
                   fontSize: '0.88rem',
-                  fontWeight: 600,
+                  fontWeight: 650,
                   border: 'none',
                   cursor: isLoading ? 'not-allowed' : 'pointer',
                   opacity: isLoading ? 0.7 : 1,
@@ -321,7 +350,6 @@ export default function ForgotPasswordModal({
                   alignItems: 'center',
                   justifyContent: 'center',
                   gap: 8,
-                  boxShadow: '0 4px 12px rgba(79, 70, 229, 0.25)',
                 }}
               >
                 {isLoading ? 'Đang gửi mã...' : 'Gửi mã OTP qua Gmail'}
@@ -514,13 +542,12 @@ export default function ForgotPasswordModal({
                     padding: '10px',
                     borderRadius: 10,
                     background: 'var(--primary, #4F46E5)',
-                    color: '#fff',
+                    color: 'var(--on-primary, #FFFFFF)',
                     fontSize: '0.84rem',
-                    fontWeight: 600,
+                    fontWeight: 650,
                     border: 'none',
                     cursor: isLoading ? 'not-allowed' : 'pointer',
                     opacity: isLoading ? 0.7 : 1,
-                    boxShadow: '0 4px 12px rgba(79, 70, 229, 0.25)',
                   }}
                 >
                   {isLoading ? 'Đang cập nhật...' : 'Đặt lại mật khẩu'}
@@ -537,7 +564,7 @@ export default function ForgotPasswordModal({
                   width: 52,
                   height: 52,
                   borderRadius: '50%',
-                  background: '#ECFDF5',
+                  background: 'color-mix(in srgb, #10B981 15%, var(--surface))',
                   color: '#10B981',
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -566,12 +593,11 @@ export default function ForgotPasswordModal({
                   padding: '11px',
                   borderRadius: 10,
                   background: 'var(--primary, #4F46E5)',
-                  color: '#fff',
+                  color: 'var(--on-primary, #FFFFFF)',
                   fontSize: '0.88rem',
-                  fontWeight: 600,
+                  fontWeight: 650,
                   border: 'none',
                   cursor: 'pointer',
-                  boxShadow: '0 4px 12px rgba(79, 70, 229, 0.25)',
                 }}
               >
                 Đăng nhập ngay

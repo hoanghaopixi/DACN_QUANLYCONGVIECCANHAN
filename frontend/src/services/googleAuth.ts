@@ -6,7 +6,7 @@ export const GOOGLE_CLIENT_ID = '465213819257-jqupte1qp12afa0bpngr44dsv49utdll.a
  * Mở cửa sổ trình duyệt (browser popup) của Google để người dùng chọn tài khoản và đăng nhập.
  * Tuyệt đối không dùng prompt hay hộp thoại hệ thống.
  */
-export function openGoogleLoginPopup(): Promise<AuthResponse> {
+export function openGoogleLoginPopup(rememberLogin = true, loginHint?: string): Promise<AuthResponse> {
   return new Promise((resolve, reject) => {
     const google = (window as any).google;
 
@@ -55,7 +55,7 @@ export function openGoogleLoginPopup(): Promise<AuthResponse> {
             }
             if (tokenResponse?.access_token) {
               try {
-                const authResult = await authService.loginWithGoogle({ accessToken: tokenResponse.access_token });
+                const authResult = await authService.loginWithGoogle({ accessToken: tokenResponse.access_token }, rememberLogin);
                 isSettled = true;
                 resolve(authResult);
               } catch (err) {
@@ -75,7 +75,10 @@ export function openGoogleLoginPopup(): Promise<AuthResponse> {
           },
         });
 
-        tokenClient.requestAccessToken({ prompt: 'select_account' });
+        tokenClient.requestAccessToken({
+          prompt: 'select_account',
+          ...(loginHint ? { hint: loginHint } : {}),
+        });
         return;
       } catch (err) {
         // Nếu GIS gặp lỗi, chuyển sang mở cửa sổ popup trực tiếp
@@ -91,7 +94,9 @@ export function openGoogleLoginPopup(): Promise<AuthResponse> {
 
     const oauthUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${GOOGLE_CLIENT_ID}&redirect_uri=${encodeURIComponent(
       redirectUri
-    )}&response_type=token&scope=${encodeURIComponent('email profile openid')}&prompt=select_account`;
+    )}&response_type=token&scope=${encodeURIComponent('email profile openid')}&prompt=select_account${
+      loginHint ? `&login_hint=${encodeURIComponent(loginHint)}` : ''
+    }`;
 
     const popup = window.open(
       oauthUrl,
@@ -122,7 +127,7 @@ export function openGoogleLoginPopup(): Promise<AuthResponse> {
             popup.close();
 
             if (accessToken) {
-              const authResult = await authService.loginWithGoogle({ accessToken });
+              const authResult = await authService.loginWithGoogle({ accessToken }, rememberLogin);
               resolve(authResult);
             } else {
               reject(new Error('Không tìm thấy token trong phản hồi từ Google.'));

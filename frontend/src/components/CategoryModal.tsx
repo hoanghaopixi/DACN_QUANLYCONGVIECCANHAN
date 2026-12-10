@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Tag, Trash2, AlertTriangle } from 'lucide-react';
 import { Category } from '../types';
@@ -14,14 +14,14 @@ interface CategoryModalProps {
 }
 
 const PRESET_COLORS = [
-  { color: '#6C5CE7', label: 'Tím SmartTask' },
+  { color: '#426C67', label: 'Xanh Sage' },
+  { color: '#527CA0', label: 'Xanh Slate' },
+  { color: '#74678D', label: 'Tím Mận trầm' },
+  { color: '#4F806B', label: 'Rừng thông' },
+  { color: '#A47743', label: 'Nâu Hổ phách' },
   { color: '#3B82F6', label: 'Xanh dương' },
-  { color: '#10B981', label: 'Xanh lá' },
-  { color: '#F59E0B', label: 'Vàng cam' },
+  { color: '#10B981', label: 'Xanh ngọc' },
   { color: '#EF4444', label: 'Đỏ khẩn cấp' },
-  { color: '#EC4899', label: 'Hồng phấn' },
-  { color: '#06B6D4', label: 'Xanh cyan' },
-  { color: '#8B5CF6', label: 'Tím lavender' },
 ];
 
 export default function CategoryModal({
@@ -33,23 +33,39 @@ export default function CategoryModal({
 }: CategoryModalProps) {
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 200);
   const [name, setName] = useState('');
-  const [colorCode, setColorCode] = useState('#6C5CE7');
+  const [colorCode, setColorCode] = useState('#426C67');
   const [loading, setLoading] = useState(false);
 
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isInputFocused, setIsInputFocused] = useState(false);
+  const backdropMouseDownRef = useRef(false);
 
   useEffect(() => {
     setIsConfirmingDelete(false);
     setDeleteError(null);
+    setSaveError(null);
+    backdropMouseDownRef.current = false;
     if (category) {
       setName(category.name);
-      setColorCode(category.colorCode || '#6C5CE7');
+      setColorCode(category.colorCode || '#426C67');
     } else {
       setName('');
-      setColorCode('#6C5CE7');
+      setColorCode('#426C67');
     }
   }, [category, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loading) {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, loading, onClose]);
 
   useEffect(() => {
     if (!shouldRender) return;
@@ -64,15 +80,23 @@ export default function CategoryModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    const trimmed = name.trim();
+    if (loading || !trimmed) return;
+    if (trimmed.length > 100) {
+      setSaveError('Tên nhóm công việc không được vượt quá 100 ký tự.');
+      return;
+    }
     try {
       setLoading(true);
+      setSaveError(null);
       await onSave({
         id: category?.id,
-        name: name.trim(),
+        name: trimmed,
         colorCode,
       });
       onClose();
+    } catch (err: any) {
+      setSaveError(formatApiErrorMessage(err, 'Không thể lưu nhóm công việc. Vui lòng thử lại!'));
     } finally {
       setLoading(false);
     }
@@ -105,23 +129,40 @@ export default function CategoryModal({
         justifyContent: 'center',
         zIndex: 2000,
         padding: 16,
-        animation: isClosing ? 'modalBackdropFadeOut 0.2s ease-in forwards' : 'modalBackdropFadeIn 0.2s ease-out',
+        animation: isClosing ? 'modalBackdropFadeOut 0.18s ease-in forwards' : 'modalBackdropFadeIn 0.2s ease-out both',
         pointerEvents: isClosing ? 'none' : 'auto',
       }}
-      onClick={onClose}
+      onMouseDown={(e) => {
+        backdropMouseDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const startedOnBackdrop = backdropMouseDownRef.current;
+        backdropMouseDownRef.current = false;
+        if (startedOnBackdrop && e.target === e.currentTarget && !loading) {
+          onClose();
+        }
+      }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={category ? 'Chỉnh sửa nhóm' : 'Thêm nhóm mới'}
         style={{
           width: '100%',
-          maxWidth: 440,
+          maxWidth: 520,
           background: 'var(--surface)',
           borderRadius: 16,
           boxShadow: 'var(--shadow-lg), 0 25px 50px -12px rgba(0,0,0,0.25)',
           border: '1px solid var(--border)',
           overflow: 'hidden',
+          boxSizing: 'border-box',
           animation: isClosing
-            ? 'slideDownToast 0.2s cubic-bezier(0.4, 0, 1, 1) forwards'
-            : 'slideUpToast 0.22s cubic-bezier(0.16, 1, 0.3, 1)',
+            ? 'modalSlideDown 0.18s cubic-bezier(0.4, 0, 1, 1) forwards'
+            : 'modalSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both',
+        }}
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          backdropMouseDownRef.current = false;
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -146,22 +187,26 @@ export default function CategoryModal({
                 alignItems: 'center',
                 justifyContent: 'center',
                 color: '#fff',
+                flexShrink: 0,
                 transition: 'background 0.2s',
               }}
             >
               <Tag size={16} />
             </div>
-            <h3 style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--text)' }}>
+            <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: 'var(--text)' }}>
               {category ? 'Chỉnh sửa nhóm' : 'Thêm nhóm mới'}
             </h3>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            disabled={loading}
+            aria-label="Đóng"
             style={{
               background: 'none',
               border: 'none',
               color: 'var(--text-muted)',
-              cursor: 'pointer',
+              cursor: loading ? 'not-allowed' : 'pointer',
               padding: 4,
               borderRadius: 6,
               display: 'flex',
@@ -196,7 +241,7 @@ export default function CategoryModal({
                   Xác nhận xóa nhóm "{category?.name}"?
                 </h4>
                 <p style={{ margin: '4px 0 0', fontSize: '0.82rem', color: 'var(--text-3)' }}>
-                  Hành động này sẽ xóa nhóm danh mục khỏi cơ sở dữ liệu.
+                  Hành động này sẽ xóa vĩnh viễn nhóm danh mục này.
                 </p>
               </div>
             </div>
@@ -295,23 +340,50 @@ export default function CategoryModal({
             </label>
             <input
               type="text"
+              maxLength={100}
               placeholder="VD: Dự án cá nhân, Gia đình, Thể thao..."
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (saveError) setSaveError(null);
+              }}
+              onFocus={() => setIsInputFocused(true)}
+              onBlur={() => setIsInputFocused(false)}
               required
               autoFocus
               style={{
                 width: '100%',
+                boxSizing: 'border-box',
                 padding: '9px 12px',
-                border: '1px solid var(--border)',
+                border: isInputFocused ? '1.5px solid var(--primary)' : '1.5px solid var(--border)',
                 borderRadius: 8,
                 fontSize: '0.9rem',
                 background: 'var(--surface)',
                 color: 'var(--text)',
                 outline: 'none',
+                transition: 'border-color 0.15s ease',
               }}
             />
           </div>
+
+          {saveError && (
+            <div
+              role="alert"
+              style={{
+                background: 'rgba(239, 68, 68, 0.08)',
+                border: '1px solid rgba(239, 68, 68, 0.3)',
+                borderRadius: 8,
+                padding: '9px 12px',
+                fontSize: '0.8rem',
+                color: '#EF4444',
+                lineHeight: 1.45,
+                marginBottom: 14,
+                fontWeight: 600,
+              }}
+            >
+              {saveError}
+            </div>
+          )}
 
           {/* Color Selector */}
           <div style={{ marginBottom: 20 }}>
@@ -326,7 +398,7 @@ export default function CategoryModal({
             >
               Màu sắc nhận diện
             </label>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(108px, 1fr))', gap: 8 }}>
               {PRESET_COLORS.map((item) => {
                 const isSelected = colorCode === item.color;
                 return (
@@ -337,28 +409,32 @@ export default function CategoryModal({
                     style={{
                       display: 'flex',
                       alignItems: 'center',
-                      gap: 6,
-                      padding: '6px 8px',
+                      gap: 7,
+                      width: '100%',
+                      minWidth: 0,
+                      boxSizing: 'border-box',
+                      padding: '7px 10px',
                       borderRadius: 8,
-                      border: isSelected ? `2px solid ${item.color}` : '1px solid var(--border)',
-                      background: isSelected ? 'var(--primary-bg)' : 'transparent',
+                      border: isSelected ? `1.5px solid ${item.color}` : '1.5px solid var(--border)',
+                      background: isSelected ? `color-mix(in srgb, ${item.color} 15%, var(--surface))` : 'transparent',
+                      boxShadow: isSelected ? `0 0 0 1px ${item.color}33` : 'none',
                       cursor: 'pointer',
-                      fontSize: '0.72rem',
+                      fontSize: '0.74rem',
                       fontWeight: isSelected ? 600 : 500,
                       color: 'var(--text)',
-                      transition: 'all 0.15s',
+                      transition: 'border-color 0.15s, background 0.15s, box-shadow 0.15s',
                     }}
                   >
                     <span
                       style={{
-                        width: 12,
-                        height: 12,
+                        width: 11,
+                        height: 11,
                         borderRadius: '50%',
                         background: item.color,
                         flexShrink: 0,
                       }}
                     />
-                    <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'left' }}>
                       {item.label}
                     </span>
                   </button>
@@ -372,8 +448,8 @@ export default function CategoryModal({
             style={{
               display: 'flex',
               alignItems: 'center',
-              justifyContent: category ? 'space-between' : 'flex-end',
-              paddingTop: 12,
+              justifyContent: category && onDelete ? 'space-between' : 'flex-end',
+              paddingTop: 14,
               borderTop: '1px solid var(--border-light)',
             }}
           >
@@ -394,7 +470,7 @@ export default function CategoryModal({
                   border: 'none',
                   fontSize: '0.85rem',
                   fontWeight: 600,
-                  cursor: 'pointer',
+                  cursor: loading ? 'not-allowed' : 'pointer',
                   padding: '6px 10px',
                   borderRadius: 6,
                 }}
@@ -417,7 +493,7 @@ export default function CategoryModal({
                   color: 'var(--text)',
                   fontSize: '0.85rem',
                   fontWeight: 500,
-                  cursor: 'pointer',
+                  cursor: loading ? 'not-allowed' : 'pointer',
                 }}
               >
                 Hủy
@@ -430,10 +506,10 @@ export default function CategoryModal({
                   borderRadius: 8,
                   border: 'none',
                   background: 'var(--primary)',
-                  color: '#fff',
+                  color: 'var(--on-primary)',
                   fontSize: '0.85rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
+                  fontWeight: 650,
+                  cursor: loading || !name.trim() ? 'not-allowed' : 'pointer',
                   opacity: loading || !name.trim() ? 0.6 : 1,
                 }}
               >

@@ -5,8 +5,13 @@ import tools.jackson.databind.json.JsonMapper;
 import com.taskmanager.client.gemini.GeminiApiClient;
 import com.taskmanager.dto.ScheduleImportDto;
 import com.taskmanager.dto.TaskDto;
+import com.taskmanager.entity.CaiDatNguoiDung;
+import com.taskmanager.entity.CongViec;
 import com.taskmanager.entity.KhoiThoiGian;
+import com.taskmanager.entity.KhongGianLamViec;
+import com.taskmanager.repository.TaskRepository;
 import com.taskmanager.repository.TimeBlockRepository;
+import com.taskmanager.repository.UserPreferenceRepository;
 import com.taskmanager.repository.WorkspaceRepository;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.FormulaEvaluator;
@@ -14,6 +19,7 @@ import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -23,13 +29,18 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -47,22 +58,36 @@ public class ScheduleImportService {
     private final TaskService tasks;
     private final JsonMapper mapper;
     private final KhungGioService khungGioService;
+    private final AiMemoryService aiMemoryService;
+    private final UserPreferenceRepository userPreferences;
+    private final TaskRepository taskRepository;
 
     @Autowired
     public ScheduleImportService(GeminiApiClient gemini, TimeBlockRepository timeBlocks, WorkspaceRepository workspaces,
-                                 TaskService tasks, JsonMapper mapper, KhungGioService khungGioService) {
+                                 TaskService tasks, JsonMapper mapper, KhungGioService khungGioService,
+                                 AiMemoryService aiMemoryService, UserPreferenceRepository userPreferences,
+                                 TaskRepository taskRepository) {
         this.gemini = gemini;
         this.timeBlocks = timeBlocks;
         this.workspaces = workspaces;
         this.tasks = tasks;
         this.mapper = mapper;
         this.khungGioService = khungGioService;
+        this.aiMemoryService = aiMemoryService;
+        this.userPreferences = userPreferences;
+        this.taskRepository = taskRepository;
+    }
+
+    public ScheduleImportService(GeminiApiClient gemini, TimeBlockRepository timeBlocks, WorkspaceRepository workspaces,
+                                 TaskService tasks, JsonMapper mapper, KhungGioService khungGioService,
+                                 AiMemoryService aiMemoryService) {
+        this(gemini, timeBlocks, workspaces, tasks, mapper, khungGioService, aiMemoryService, null, null);
     }
 
     // Overloaded constructor for backwards compatibility and easy testing
     public ScheduleImportService(GeminiApiClient gemini, TimeBlockRepository timeBlocks, WorkspaceRepository workspaces,
                                  TaskService tasks, JsonMapper mapper) {
-        this(gemini, timeBlocks, workspaces, tasks, mapper, null);
+        this(gemini, timeBlocks, workspaces, tasks, mapper, null, null, null, null);
     }
 
     public ScheduleImportDto.Preview preview(Long userId, List<MultipartFile> files) {
@@ -71,9 +96,12 @@ public class ScheduleImportService {
 
     public ScheduleImportDto.Preview preview(Long userId, List<MultipartFile> files, String userPrompt) {
         if (userId == null) throw new IllegalArgumentException("Phiên đăng nhập không hợp lệ.");
+        if (userPrompt != null && userPrompt.trim().length() > 4000) {
+            throw new IllegalArgumentException("Ghi chú bổ sung không được vượt quá 4.000 ký tự.");
+        }
         if (files == null || files.isEmpty()) throw new IllegalArgumentException("Vui lòng chọn hoặc dán ảnh thời khóa biểu.");
         if (!gemini.isConfigured()) {
-            throw new IllegalArgumentException("Hệ thống chưa được cấu hình GEMINI_API_KEY. Vui lòng cấu hình API Key để sử dụng tính năng trích xuất thời khóa biểu bằng AI.");
+            throw new IllegalArgumentException("Trợ lý AI hiện chưa sẵn sàng. Vui lòng thử lại sau ít phút.");
         }
         if (files.size() > MAX_FILES) throw new IllegalArgumentException("Mỗi lần chỉ nhận tối đa 5 tệp.");
         if (files.stream().anyMatch(file -> file == null || file.isEmpty()))
@@ -85,6 +113,7 @@ public class ScheduleImportService {
 
         List<String> filenames = files.stream().map(file -> file.getOriginalFilename() == null ? "thoi-khoa-bieu" : file.getOriginalFilename()).toList();
         String sourceName = String.join(", ", filenames);
+        long startMs = System.currentTimeMillis();
         try {
             String prompt;
             List<GeminiApiClient.ImageAttachment> images = new ArrayList<>();
@@ -104,6 +133,9 @@ public class ScheduleImportService {
             }
 
             if (allImages) {
+                if (!gemini.isGeminiConfigured()) {
+                    throw new IllegalArgumentException("Tính năng đọc ảnh thời khóa biểu bằng AI hiện chưa sẵn sàng.");
+                }
                 for (int i = 0; i < files.size(); i++) {
                     String ext = imageExtension(files.get(i));
                     byte[] data = files.get(i).getBytes();
@@ -140,10 +172,33 @@ public class ScheduleImportService {
                     ? gemini.generateScheduleImportJson(prompt)
                     : gemini.generateScheduleImportJson(prompt, images);
             if (response.isEmpty()) throw new IllegalStateException("Gemini không thể trích xuất thời khóa biểu từ tệp. Vui lòng thử lại với ảnh rõ hơn hoặc kiểm tra kết nối AI.");
-            return toPreview(response.get().text(), sourceName, userId, response.get().model());
+            ScheduleImportDto.Preview previewResult = toPreview(response.get().text(), sourceName, userId, response.get().model());
+            if (aiMemoryService != null) {
+                aiMemoryService.recordLog(
+                        userId,
+                        "IMPORT_SCHEDULE",
+                        "Trích xuất lịch từ tệp: " + sourceName + (userPrompt != null && !userPrompt.isBlank() ? " | " + userPrompt.trim() : ""),
+                        java.util.Map.of(
+                                "sourceName", sourceName,
+                                "model", String.valueOf(previewResult.modelUsed()),
+                                "eventCount", previewResult.entries().size()
+                        ),
+                        "SUCCESS",
+                        System.currentTimeMillis() - startMs
+                );
+            }
+            return previewResult;
         } catch (IllegalArgumentException | IllegalStateException e) {
+            if (aiMemoryService != null) {
+                aiMemoryService.recordLog(userId, "IMPORT_SCHEDULE", "Trích xuất lịch từ tệp: " + sourceName,
+                        java.util.Map.of("error", String.valueOf(e.getMessage())), "FAILED", System.currentTimeMillis() - startMs);
+            }
             throw e;
         } catch (Exception e) {
+            if (aiMemoryService != null) {
+                aiMemoryService.recordLog(userId, "IMPORT_SCHEDULE", "Trích xuất lịch từ tệp: " + sourceName,
+                        java.util.Map.of("error", e.getClass().getSimpleName()), "FAILED", System.currentTimeMillis() - startMs);
+            }
             throw new IllegalArgumentException("Không thể đọc tệp này. Hãy kiểm tra định dạng và thử lại.");
         }
     }
@@ -248,16 +303,21 @@ public class ScheduleImportService {
             try {
                 String title = item.path("title").asString("").trim();
                 if (title.isBlank() || title.length() > 255) continue;
-                OffsetDateTime start = OffsetDateTime.parse(item.path("startTime").asString()).atZoneSameInstant(VN).toOffsetDateTime();
-                OffsetDateTime end = OffsetDateTime.parse(item.path("endTime").asString()).atZoneSameInstant(VN).toOffsetDateTime();
-                if (!end.isAfter(start) || Duration.between(start, end).toHours() > 24) continue;
+                OffsetDateTime start = parseVnFlexible(item.path("startTime").asString(""));
+                OffsetDateTime end = parseVnFlexible(item.path("endTime").asString(""));
+                if (!end.isAfter(start) || Duration.between(start, end).toMinutes() > 1440) continue;
                 List<ScheduleImportDto.Conflict> conflicts = timeBlocks.findActiveOverlaps(userId, start, end).stream()
-                        .map(b -> new ScheduleImportDto.Conflict(b.getId(), b.getTitle(), b.getStartTime().toString(), b.getEndTime().toString()))
+                        .map(b -> new ScheduleImportDto.Conflict(
+                                b.getId(),
+                                isBlockLockedOrAiBlocked(b, userId) ? "Lịch trình riêng tư" : b.getTitle(),
+                                b.getStartTime().atZoneSameInstant(VN).toOffsetDateTime().toString(),
+                                b.getEndTime().atZoneSameInstant(VN).toOffsetDateTime().toString()))
                         .toList();
                 String noteVal = item.path("note").asString("");
+                String catType = normalizeImportCategoryType(item.path("categoryType").asString("STUDY"));
                 entries.add(new ScheduleImportDto.Entry(UUID.randomUUID().toString(), title, start.toString(), end.toString(),
                     noteVal.substring(0, Math.min(2000, noteVal.length())),
-                    Math.max(0, Math.min(1, item.path("confidence").asDouble(0.5))), conflicts));
+                    Math.max(0, Math.min(1, item.path("confidence").asDouble(0.5))), conflicts, catType));
             } catch (RuntimeException ignored) {
                 // Invalid individual rows are excluded from the preview, never silently saved.
             }
@@ -277,7 +337,7 @@ public class ScheduleImportService {
                 }
             }
             entries.set(i, new ScheduleImportDto.Entry(current.key(), current.title(), current.startTime(), current.endTime(),
-                    current.note(), current.confidence(), allConflicts));
+                    current.note(), current.confidence(), allConflicts, current.categoryType()));
         }
         return new ScheduleImportDto.Preview(entries, filename,
                 entries.isEmpty() ? "Không có mục lịch hợp lệ để nhập." : "Đã trích xuất. Kiểm tra từng mục trước khi lưu.", modelUsed);
@@ -287,16 +347,25 @@ public class ScheduleImportService {
     public ScheduleImportDto.ApplyResult apply(Long userId, ScheduleImportDto.ApplyRequest request) {
         if (request == null || request.decisions() == null || request.decisions().size() > MAX_EVENTS)
             throw new IllegalArgumentException("Danh sách lịch cần nhập không hợp lệ.");
-        if (request.workspaceId() == null || !workspaces.existsByIdAndUserId(request.workspaceId(), userId))
+        KhongGianLamViec targetWorkspace = request.workspaceId() != null
+                ? workspaces.findByIdAndUserId(request.workspaceId(), userId).orElse(null)
+                : null;
+        if (targetWorkspace == null)
             throw new IllegalArgumentException("Không gian làm việc không hợp lệ hoặc không thuộc tài khoản của bạn.");
+        if (Boolean.FALSE.equals(targetWorkspace.getAiAllowed()))
+            throw new IllegalArgumentException("Không gian này đang bị khóa quyền truy cập AI để bảo vệ dữ liệu riêng tư.");
         int imported = 0, skipped = 0, moved = 0;
+        Set<Long> createdTaskIds = new HashSet<>();
+        Set<Long> deletedTaskIds = new HashSet<>();
         for (ScheduleImportDto.Decision decision : request.decisions()) {
             if (decision == null || "SKIP".equalsIgnoreCase(decision.action())) { skipped++; continue; }
             String title = decision.title() == null ? "" : decision.title().trim();
             OffsetDateTime start = parseVn(decision.startTime()), end = parseVn(decision.endTime());
-            if (title.isBlank() || title.length() > 255 || !end.isAfter(start) || Duration.between(start, end).toHours() > 24)
+            if (title.isBlank() || title.length() > 255 || !end.isAfter(start) || Duration.between(start, end).toMinutes() > 1440)
                 throw new IllegalArgumentException("Một mục lịch có dữ liệu không hợp lệ.");
-            List<KhoiThoiGian> conflicts = timeBlocks.findActiveOverlaps(userId, start, end);
+            List<KhoiThoiGian> conflicts = timeBlocks.findActiveOverlaps(userId, start, end).stream()
+                    .filter(b -> b.getTaskId() == null || !createdTaskIds.contains(b.getTaskId()))
+                    .toList();
             String action = decision.action() == null ? "" : decision.action().toUpperCase(Locale.ROOT);
             if (!List.of("IMPORT", "SKIP", "REPLACE", "MOVE_EXISTING").contains(action))
                 throw new IllegalArgumentException("Cách xử lý một mục lịch không hợp lệ.");
@@ -304,10 +373,25 @@ public class ScheduleImportService {
                 throw new IllegalArgumentException("Lịch đã bị xung đột. Hãy tải lại bản xem trước và chọn cách xử lý.");
             if ("REPLACE".equals(action)) {
                 for (KhoiThoiGian conflict : conflicts) {
-                    if (conflict.getTaskId() != null) tasks.deleteTask(userId, conflict.getTaskId());
-                    else timeBlocks.delete(conflict);
+                    if (isBlockLockedOrAiBlocked(conflict, userId)) {
+                        throw new AccessDeniedException("Không thể thay thế lịch trình đang khóa riêng tư hoặc thuộc không gian tắt AI.");
+                    }
+                }
+                for (KhoiThoiGian conflict : conflicts) {
+                    if (conflict.getTaskId() != null) {
+                        if (deletedTaskIds.add(conflict.getTaskId())) {
+                            tasks.deleteTask(userId, conflict.getTaskId());
+                        }
+                    } else {
+                        timeBlocks.delete(conflict);
+                    }
                 }
             } else if ("MOVE_EXISTING".equals(action)) {
+                for (KhoiThoiGian conflict : conflicts) {
+                    if (isBlockLockedOrAiBlocked(conflict, userId)) {
+                        throw new AccessDeniedException("Không thể dời lịch trình đang khóa riêng tư hoặc thuộc không gian tắt AI.");
+                    }
+                }
                 for (KhoiThoiGian conflict : conflicts) {
                     Duration duration = Duration.between(conflict.getStartTime(), conflict.getEndTime());
                     OffsetDateTime free = findNextFree(userId, end.plusMinutes(15), duration);
@@ -320,28 +404,46 @@ public class ScheduleImportService {
             } else if (!conflicts.isEmpty()) {
                 throw new IllegalArgumentException("Cách xử lý xung đột không hợp lệ.");
             }
-            tasks.createTask(userId, TaskDto.builder().workspaceId(request.workspaceId()).title(title)
-                    .description(decision.note()).note(decision.note()).categoryType("STUDY").priority("MEDIUM")
+            var created = tasks.createTask(userId, TaskDto.builder().workspaceId(request.workspaceId()).title(title)
+                    .description(decision.note()).note(decision.note())
+                    .categoryType(normalizeImportCategoryType(decision.categoryType())).priority("MEDIUM")
                     .status("TODO").eisenhowerQuadrant("SCHEDULE").startTime(start).endTime(end)
                     .estimatedDurationMinutes((int) Math.max(1, Duration.between(start, end).toMinutes()))
                     .isAutoScheduled(false).isLocked(false).build());
+            if (created != null && created.getId() != null) {
+                createdTaskIds.add(created.getId());
+            }
             imported++;
         }
         return new ScheduleImportDto.ApplyResult(imported, skipped, moved);
     }
 
     private OffsetDateTime findNextFree(Long userId, OffsetDateTime candidate, Duration duration) {
+        CaiDatNguoiDung pref = userPreferences != null ? userPreferences.findByUserId(userId).orElse(null) : null;
+        LocalTime workStart = (pref != null && pref.getWorkStartTime() != null) ? pref.getWorkStartTime() : LocalTime.of(7, 0);
+        LocalTime workEnd = (pref != null && pref.getWorkEndTime() != null) ? pref.getWorkEndTime() : LocalTime.of(22, 0);
+        if (!workEnd.isAfter(workStart)) {
+            workStart = LocalTime.of(7, 0);
+            workEnd = LocalTime.of(22, 0);
+        }
+        int bufferMinutes = (pref != null && pref.getBufferMinutes() != null
+                && pref.getBufferMinutes() >= 0 && pref.getBufferMinutes() <= 120)
+                ? pref.getBufferMinutes()
+                : 15;
+
         OffsetDateTime cursor = candidate.atZoneSameInstant(VN).toOffsetDateTime();
-        for (int day = 0; day < 60; day++, cursor = cursor.plusDays(1).withHour(7).withMinute(0).withSecond(0).withNano(0)) {
-            if (cursor.getHour() < 7) cursor = cursor.withHour(7).withMinute(0);
-            OffsetDateTime dayEnd = cursor.toLocalDate().atTime(22, 0).atZone(VN).toOffsetDateTime();
+        for (int day = 0; day < 60; day++, cursor = cursor.plusDays(1).withHour(workStart.getHour()).withMinute(workStart.getMinute()).withSecond(0).withNano(0)) {
+            if (cursor.toLocalTime().isBefore(workStart)) {
+                cursor = cursor.withHour(workStart.getHour()).withMinute(workStart.getMinute()).withSecond(0).withNano(0);
+            }
+            OffsetDateTime dayEnd = cursor.toLocalDate().atTime(workEnd).atZone(VN).toOffsetDateTime();
             for (int guard = 0; guard < 100; guard++) {
                 OffsetDateTime end = cursor.plus(duration);
                 if (end.isAfter(dayEnd)) break;
                 List<KhoiThoiGian> conflicts = timeBlocks.findActiveOverlaps(userId, cursor, end).stream()
                         .sorted(Comparator.comparing(KhoiThoiGian::getStartTime)).toList();
                 if (conflicts.isEmpty()) return cursor;
-                cursor = conflicts.get(0).getEndTime().atZoneSameInstant(VN).toOffsetDateTime().plusMinutes(15);
+                cursor = conflicts.get(0).getEndTime().atZoneSameInstant(VN).toOffsetDateTime().plusMinutes(bufferMinutes);
             }
         }
         throw new IllegalArgumentException("Không tìm thấy giờ trống để dời lịch cũ trong 60 ngày tới.");
@@ -349,7 +451,42 @@ public class ScheduleImportService {
 
     private OffsetDateTime parseVn(String value) {
         if (value == null) throw new IllegalArgumentException("Thiếu ngày giờ.");
-        return OffsetDateTime.parse(value).atZoneSameInstant(VN).toOffsetDateTime();
+        return parseVnFlexible(value);
+    }
+
+    private OffsetDateTime parseVnFlexible(String value) {
+        if (value == null || value.isBlank()) throw new IllegalArgumentException("Thiếu ngày giờ.");
+        String trimmed = value.trim();
+        try {
+            return OffsetDateTime.parse(trimmed).atZoneSameInstant(VN).toOffsetDateTime();
+        } catch (Exception ignored) {}
+        try {
+            return LocalDateTime.parse(trimmed).atZone(VN).toOffsetDateTime();
+        } catch (Exception ignored) {}
+        return Instant.parse(trimmed).atZone(VN).toOffsetDateTime();
+    }
+
+    private String normalizeImportCategoryType(String raw) {
+        if (raw == null || raw.isBlank()) return "STUDY";
+        String upper = raw.trim().toUpperCase(Locale.ROOT);
+        if (Set.of("WORK", "STUDY", "HEALTH", "ENTERTAINMENT").contains(upper)) {
+            return upper;
+        }
+        return "STUDY";
+    }
+
+    private boolean isBlockLockedOrAiBlocked(KhoiThoiGian block, Long userId) {
+        if (block == null) return false;
+        if (Boolean.TRUE.equals(block.getIsLocked())) return true;
+        if (block.getTaskId() == null || taskRepository == null) return false;
+        CongViec task = taskRepository.findById(block.getTaskId()).orElse(null);
+        if (task == null) return false;
+        if (Boolean.TRUE.equals(task.getIsLocked())) return true;
+        if (task.getWorkspaceId() != null) {
+            KhongGianLamViec ws = workspaces.findByIdAndUserId(task.getWorkspaceId(), userId).orElse(null);
+            return ws != null && Boolean.FALSE.equals(ws.getAiAllowed());
+        }
+        return false;
     }
 
     private String extension(String name) {

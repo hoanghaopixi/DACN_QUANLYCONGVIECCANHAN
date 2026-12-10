@@ -102,6 +102,16 @@ public class AuthDto {
         private String phone;
         private String authProvider;
         private Boolean hasPassword;
+        private Boolean emailVerified;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class VerifyEmailOtpRequest {
+        @NotBlank(message = "Vui lòng nhập mã OTP")
+        @Size(min = 6, max = 6, message = "Mã OTP phải có đúng 6 chữ số")
+        private String otp;
     }
 
     @Data
@@ -158,5 +168,22 @@ public class AuthDto {
     public static class GoogleLoginRequest {
         @NotBlank(message = "Thiếu thông tin xác thực Google")
         private String accessToken;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class UserSessionResponse {
+        private Long id;
+        private String deviceName;
+        private String deviceType; // DESKTOP, MOBILE, TABLET
+        private String browser;
+        private String operatingSystem;
+        private String ipAddress;
+        private String location;
+        private String createdAt;
+        private String lastActiveAt;
+        private Boolean current;
     }
 }

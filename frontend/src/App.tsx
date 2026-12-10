@@ -1,35 +1,109 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense, type ComponentType, type ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCircle2, X, AlertTriangle, Check } from 'lucide-react';
-import Sidebar from './components/Sidebar';
+import { CheckCircle2, X, AlertTriangle, Check, Users, Calendar, Clock, Loader2, Link2 } from 'lucide-react';
+import Sidebar, { WorkspaceScope } from './components/Sidebar';
 import TopBar from './components/TopBar';
 import CalendarControls from './components/CalendarControls';
 import WeeklyCalendar from './components/WeeklyCalendar';
-import MonthCalendar from './components/MonthCalendar';
 import StatsBar from './components/StatsBar';
 import AIAssistantPanel from './components/AIAssistantPanel';
 import TaskModal from './components/TaskModal';
-import CategoryModal from './components/CategoryModal';
-import AuthPage from './pages/AuthPage';
-import TasksView from './components/TasksView';
-import SettingsPage from './pages/settings/SettingsPage';
-import ProductivityDashboard from './components/ProductivityDashboard';
-import AutoScheduleModal from './components/AutoScheduleModal';
+import type { TeamViewTab } from './components/TeamWorkspaceView';
+import { BrandLogo } from './components/BrandLogo';
+import GoogleAccountLinkModal from './components/GoogleAccountLinkModal';
+import { realtimeService } from './services/realtimeService';
+
+function createPreloadableComponent<T extends ComponentType<any>>(
+  loader: () => Promise<{ default: T }>
+) {
+  let ResolvedComponent: T | null = null;
+  let pendingPromise: Promise<void> | null = null;
+  const LazyComponent = lazy(async () => {
+    const mod = await loader();
+    ResolvedComponent = mod.default;
+    return mod;
+  });
+
+  const preload = (): Promise<void> | null => {
+    if (ResolvedComponent) return null;
+    if (!pendingPromise) {
+      pendingPromise = loader()
+        .then((mod) => {
+          ResolvedComponent = mod.default;
+        })
+        .catch(() => {
+          pendingPromise = null;
+        });
+    }
+    return pendingPromise;
+  };
+
+  function PreloadableWrapper(props: ComponentProps<T>) {
+    if (ResolvedComponent) {
+      const SyncComponent = ResolvedComponent;
+      return <SyncComponent {...props} />;
+    }
+    return <LazyComponent {...props} />;
+  }
+
+  return Object.assign(PreloadableWrapper, { preload });
+}
+
+const MonthCalendar = createPreloadableComponent(() => import('./components/MonthCalendar'));
+const TasksView = createPreloadableComponent(() => import('./components/TasksView'));
+const NotesView = createPreloadableComponent(() => import('./components/NotesView'));
+const SettingsPage = createPreloadableComponent(() => import('./pages/settings/SettingsPage'));
+const ProductivityDashboard = createPreloadableComponent(() => import('./components/ProductivityDashboard'));
+const TeamWorkspaceView = createPreloadableComponent(() => import('./components/TeamWorkspaceView'));
+
+function preloadRouteChunk(key: 'month' | 'tasks' | 'notes' | 'settings' | 'productivity' | 'team'): Promise<void> | null {
+  switch (key) {
+    case 'month':
+      return MonthCalendar.preload();
+    case 'tasks':
+      return TasksView.preload();
+    case 'notes':
+      return NotesView.preload();
+    case 'settings':
+      return SettingsPage.preload();
+    case 'productivity':
+      return ProductivityDashboard.preload();
+    case 'team':
+      return TeamWorkspaceView.preload();
+  }
+}
+
+const CategoryModal = lazy(() => import('./components/CategoryModal'));
+const AuthPage = lazy(() => import('./pages/AuthPage'));
+const AutoScheduleModal = lazy(() => import('./components/AutoScheduleModal'));
+const ScheduleShareModal = lazy(() =>
+  import('./components/ScheduleShareModal').then((m) => ({ default: m.ScheduleShareModal }))
+);
+const ScheduleInvitationsModal = lazy(() =>
+  import('./components/ScheduleInvitationsModal').then((m) => ({ default: m.ScheduleInvitationsModal }))
+);
 
 import { taskService } from './services/taskService';
 import { categoryService } from './services/categoryService';
 import { habitService } from './services/habitService';
 import { authService, AuthResponse } from './services/authService';
 import { preferenceService } from './services/preferenceService';
+import { browserNotificationService } from './services/browserNotificationService';
 import { WorkspaceItem } from './services/workspaceService';
+import { teamWorkspaceService, TeamWorkspaceSummary, TeamJoinPreview } from './services/teamWorkspaceService';
+import { scheduleShareService, ScheduleShareLinkPreview } from './services/scheduleShareService';
 import { ViewMode, TimeBlock, Category, UserStats, TaskStatus } from './types';
 import { matchesSearch } from './utils/vietnameseSearch';
 import { formatDateDDMMYYYY } from './utils/dateTimeFormat';
+import { setStoredTimezone } from './utils/timezones';
+import { useLanguage } from './i18n/LanguageContext';
 import { runViewTransition } from './utils/viewTransition';
 import { formatApiErrorMessage } from './utils/apiErrorHandler';
 import { useSafeMediaBlob } from './utils/safeMedia';
+import { useModalAnimation } from './hooks/useModalAnimation';
 
 export default function App() {
+  const { t, isEnglish, setLanguage } = useLanguage();
   // ── Theme State (Light / Dark) ──
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     return (localStorage.getItem('smarttask_theme') as 'light' | 'dark') || 'light';
@@ -51,7 +125,7 @@ export default function App() {
 
   const toggleTheme = () => {
     const nextTheme = theme === 'light' ? 'dark' : 'light';
-    handleThemeChange(nextTheme);
+    runViewTransition(() => handleThemeChange(nextTheme), 'theme');
   };
 
   // ── Current User State (Auth) ──
@@ -61,11 +135,22 @@ export default function App() {
 
   useEffect(() => {
     const handleExpiredSession = () => {
-      authService.logout();
+      realtimeService.stop();
+      authService.clearLocalSession();
       setCurrentUser(null);
     };
     window.addEventListener('smarttask:session-expired', handleExpiredSession);
-    return () => window.removeEventListener('smarttask:session-expired', handleExpiredSession);
+    const handleUserUpdated = (e: Event) => {
+      const updated = (e as CustomEvent<AuthResponse>).detail;
+      if (updated) {
+        setCurrentUser((prev) => (prev ? { ...prev, ...updated } : updated));
+      }
+    };
+    window.addEventListener('smarttask:user-updated', handleUserUpdated);
+    return () => {
+      window.removeEventListener('smarttask:session-expired', handleExpiredSession);
+      window.removeEventListener('smarttask:user-updated', handleUserUpdated);
+    };
   }, []);
 
   // ── Custom Personalized Background State ──
@@ -84,7 +169,7 @@ export default function App() {
     true
   );
 
-  // Load preferences (including custom background and theme) from PostgreSQL on startup
+  // Load preferences (including custom background, theme, language, timezone, OS notifications, AI rules) from PostgreSQL on startup
   useEffect(() => {
     if (currentUser) {
       preferenceService.getPreferences().then((pref) => {
@@ -100,13 +185,120 @@ export default function App() {
             document.documentElement.setAttribute('data-theme', dbTheme);
             localStorage.setItem('smarttask_theme', dbTheme);
           }
+          if (pref.language) {
+            setLanguage(pref.language);
+          }
+          if (pref.timeZone) {
+            setStoredTimezone(pref.timeZone);
+          }
+          browserNotificationService.savePrefSnapshot({
+            enabled: pref.enableDeviceNotifications !== false,
+            reminderMinutesBefore: pref.reminderMinutesBefore ?? 15,
+            dndStartTime: pref.dndStartTime || '22:00',
+            dndEndTime: pref.dndEndTime || '07:00',
+          });
+          if (pref.enableDeviceNotifications !== false && browserNotificationService.getPermission() === 'granted') {
+            void browserNotificationService.ensureServiceWorker();
+          }
+          if (typeof pref.aiAlwaysAskBeforeChange === 'boolean') {
+            const autoAdd = !pref.aiAlwaysAskBeforeChange;
+            try {
+              localStorage.setItem('smarttask_auto_schedule', String(autoAdd));
+            } catch {}
+            window.dispatchEvent(
+              new CustomEvent('smarttask:ai-prefs-changed', {
+                detail: { alwaysAskBeforeChange: pref.aiAlwaysAskBeforeChange },
+              })
+            );
+          }
         }
       }).catch(() => {});
     }
-  }, [currentUser?.email]);
+  }, [currentUser?.email, setLanguage]);
 
-  // ── Active Workspace State ──
+  // ── Active Workspace State (Personal & Team) ──
   const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceItem | null>(null);
+  const [workspaceScope, setWorkspaceScope] = useState<WorkspaceScope>(() => {
+    try {
+      return localStorage.getItem('smarttask_workspace_scope') === 'TEAM' ? 'TEAM' : 'PERSONAL';
+    } catch {
+      return 'PERSONAL';
+    }
+  });
+  const [teamWorkspaces, setTeamWorkspaces] = useState<TeamWorkspaceSummary[]>([]);
+  const [activeTeamWorkspace, setActiveTeamWorkspace] = useState<TeamWorkspaceSummary | null>(null);
+  const [activeTeamIssues, setActiveTeamIssues] = useState<import('./services/teamWorkspaceService').TeamIssueItem[]>([]);
+  const [focusTeamIssueId, setFocusTeamIssueId] = useState<number | null>(null);
+  const [teamRefreshNonce, setTeamRefreshNonce] = useState(0);
+
+  const currentUserEmail = currentUser?.email ?? null;
+
+  const loadTeamWorkspaces = useCallback(async () => {
+    if (!currentUserEmail) {
+      setTeamWorkspaces([]);
+      setActiveTeamWorkspace(null);
+      return;
+    }
+    try {
+      const list = await teamWorkspaceService.getTeamWorkspaces();
+      setTeamWorkspaces(list);
+      setActiveTeamWorkspace((prev) => {
+        if (prev) {
+          const refreshed = list.find((w) => w.id === prev.id);
+          if (refreshed) return refreshed;
+        }
+        return list.length > 0 ? list[0] : null;
+      });
+    } catch (err) {
+      console.error('Lỗi tải không gian nhóm:', err);
+    }
+  }, [currentUserEmail]);
+
+  useEffect(() => {
+    loadTeamWorkspaces();
+  }, [loadTeamWorkspaces]);
+
+  // ── Schedule Sharing & Invite Deep-Link States ──
+  const [shareModalTarget, setShareModalTarget] = useState<{ taskId: number; title?: string } | null>(null);
+  const [isInvitationsModalOpen, setIsInvitationsModalOpen] = useState(false);
+  const [pendingInvitationsCount, setPendingInvitationsCount] = useState(0);
+  const [deepLinkSchedulePreview, setDeepLinkSchedulePreview] = useState<ScheduleShareLinkPreview | null>(null);
+  const [cachedDeepLinkSchedule, setCachedDeepLinkSchedule] = useState<ScheduleShareLinkPreview | null>(null);
+  const { shouldRender: showScheduleDeepLink, isClosing: isClosingScheduleDeepLink } = useModalAnimation(
+    Boolean(deepLinkSchedulePreview),
+    200
+  );
+  useEffect(() => {
+    if (deepLinkSchedulePreview) setCachedDeepLinkSchedule(deepLinkSchedulePreview);
+  }, [deepLinkSchedulePreview]);
+
+  const [deepLinkTeamPreview, setDeepLinkTeamPreview] = useState<{ code: string; preview: TeamJoinPreview } | null>(null);
+  const [cachedDeepLinkTeam, setCachedDeepLinkTeam] = useState<{ code: string; preview: TeamJoinPreview } | null>(null);
+  const { shouldRender: showTeamDeepLink, isClosing: isClosingTeamDeepLink } = useModalAnimation(
+    Boolean(deepLinkTeamPreview),
+    200
+  );
+  useEffect(() => {
+    if (deepLinkTeamPreview) setCachedDeepLinkTeam(deepLinkTeamPreview);
+  }, [deepLinkTeamPreview]);
+  const [isJoiningDeepLink, setIsJoiningDeepLink] = useState(false);
+
+  const loadPendingInvitationsCount = useCallback(async () => {
+    if (!currentUserEmail) {
+      setPendingInvitationsCount(0);
+      return;
+    }
+    try {
+      const count = await scheduleShareService.getPendingInvitationCount();
+      setPendingInvitationsCount(count);
+    } catch {
+      // ignore background badge refresh failures
+    }
+  }, [currentUserEmail]);
+
+  useEffect(() => {
+    loadPendingInvitationsCount();
+  }, [loadPendingInvitationsCount]);
 
   // ── Toast Notification State ──
   const [toast, setToast] = useState<{ id: number; message: string; isClosing: boolean } | null>(null);
@@ -137,6 +329,57 @@ export default function App() {
     }, 2800);
   }, []);
 
+  // Persist incoming invite deep-links across login/OAuth redirects
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const scheduleCode = params.get('shareSchedule')?.trim();
+    const teamCode = params.get('joinTeam')?.trim();
+    try {
+      if (scheduleCode) sessionStorage.setItem('smarttask_pending_share_schedule', scheduleCode);
+      if (teamCode) sessionStorage.setItem('smarttask_pending_join_team', teamCode);
+    } catch {}
+  }, []);
+
+  // Handle URL deep-links (?shareSchedule=SCH-XXXX or ?joinTeam=SMT-XXXX) after login
+  useEffect(() => {
+    if (!currentUser || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    let scheduleCode = params.get('shareSchedule')?.trim() || '';
+    let teamCode = params.get('joinTeam')?.trim() || '';
+
+    try {
+      if (!scheduleCode) scheduleCode = sessionStorage.getItem('smarttask_pending_share_schedule')?.trim() || '';
+      if (!teamCode) teamCode = sessionStorage.getItem('smarttask_pending_join_team')?.trim() || '';
+      if (scheduleCode) sessionStorage.removeItem('smarttask_pending_share_schedule');
+      if (teamCode) sessionStorage.removeItem('smarttask_pending_join_team');
+    } catch {}
+
+    if (!scheduleCode && !teamCode) return;
+
+    if (params.has('shareSchedule') || params.has('joinTeam')) {
+      params.delete('shareSchedule');
+      params.delete('joinTeam');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+
+    if (scheduleCode) {
+      scheduleShareService.previewShareLink(scheduleCode)
+        .then((preview) => setDeepLinkSchedulePreview(preview))
+        .catch((err) => {
+          showToast(formatApiErrorMessage(err, 'Liên kết chia sẻ lịch trình không tồn tại hoặc đã bị tắt.'));
+        });
+    } else if (teamCode) {
+      teamWorkspaceService.previewJoinByCode(teamCode)
+        .then((preview) => setDeepLinkTeamPreview({ code: teamCode, preview }))
+        .catch((err) => {
+          showToast(formatApiErrorMessage(err, 'Liên kết hoặc mã mời nhóm không tồn tại hoặc đã bị tắt.'));
+        });
+    }
+  }, [currentUser, showToast]);
+
   const closeToast = useCallback(() => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     if (toastExitTimerRef.current) clearTimeout(toastExitTimerRef.current);
@@ -149,24 +392,129 @@ export default function App() {
   }, []);
 
   // ── Calendar & Navigation State ──
-  const [activeNav, setActiveNav] = useState('calendar'); // 'calendar' | 'tasks' | 'productivity' | 'settings'
+  const [activeNav, setActiveNav] = useState<string>(() => {
+    try {
+      return localStorage.getItem('smarttask_workspace_scope') === 'TEAM' ? 'team-board' : 'calendar';
+    } catch {
+      return 'calendar';
+    }
+  }); // 'calendar' | 'tasks' | 'productivity' | 'settings' | 'team-board' | 'team-schedule' | 'team-list' | 'team-members'
+
+  // Warm up main route chunks during browser idle time so switching main features transitions instantly with zero fallback flash
+  useEffect(() => {
+    if (!currentUser) return;
+    const warmUp = () => {
+      void preloadRouteChunk('tasks');
+      void preloadRouteChunk('notes');
+      void preloadRouteChunk('productivity');
+      void preloadRouteChunk('settings');
+      void preloadRouteChunk('team');
+      void preloadRouteChunk('month');
+    };
+    const timer = window.setTimeout(warmUp, 650);
+    return () => window.clearTimeout(timer);
+  }, [currentUser]);
+
+  const [isStageExiting, setIsStageExiting] = useState(false);
+  const [stageNonce, setStageNonce] = useState(0);
+  const stageSeqRef = useRef(0);
+  const stageTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (stageTimerRef.current !== null) {
+        window.clearTimeout(stageTimerRef.current);
+      }
+    };
+  }, []);
+
+  const runNavTransitionWithPreload = (
+    chunkKey: 'month' | 'tasks' | 'notes' | 'settings' | 'productivity' | 'team' | null,
+    update: () => void,
+    options?: { bumpStageKey?: boolean }
+  ) => {
+    const seq = ++stageSeqRef.current;
+    if (stageTimerRef.current !== null) {
+      window.clearTimeout(stageTimerRef.current);
+      stageTimerRef.current = null;
+    }
+
+    setIsStageExiting(true);
+    const pending = chunkKey ? preloadRouteChunk(chunkKey) : null;
+    const waitTimer = new Promise<void>((resolve) => {
+      stageTimerRef.current = window.setTimeout(() => {
+        stageTimerRef.current = null;
+        resolve();
+      }, 130);
+    });
+
+    void Promise.all([waitTimer, pending ?? Promise.resolve()]).then(() => {
+      if (seq !== stageSeqRef.current) return;
+      update();
+      if (options?.bumpStageKey) {
+        setStageNonce((n) => n + 1);
+      }
+      setIsStageExiting(false);
+    });
+  };
+
+  const getChunkKeyForNav = (nav: string): 'tasks' | 'notes' | 'settings' | 'productivity' | 'team' | null => {
+    if (nav === 'tasks' || nav === 'eisenhower') return 'tasks';
+    if (nav === 'notes') return 'notes';
+    if (nav === 'productivity') return 'productivity';
+    if (nav === 'settings') return 'settings';
+    if (nav.startsWith('team-')) return 'team';
+    return null;
+  };
+
+  const handleWorkspaceScopeChange = (nextScope: WorkspaceScope) => {
+    if (nextScope === workspaceScope) return;
+    setSearchQuery('');
+    try {
+      localStorage.setItem('smarttask_workspace_scope', nextScope);
+    } catch {}
+    runNavTransitionWithPreload(nextScope === 'TEAM' ? 'team' : null, () => {
+      setWorkspaceScope(nextScope);
+      if (nextScope === 'TEAM') {
+        setActiveNav((prev) => (prev.startsWith('team-') ? prev : 'team-board'));
+        loadTeamWorkspaces();
+      } else {
+        setActiveNav((prev) => (prev.startsWith('team-') ? 'calendar' : prev));
+      }
+    });
+  };
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [viewMode, setViewMode] = useState<ViewMode>('week');
 
+  const handleViewModeChange = (nextMode: ViewMode) => {
+    if (nextMode === viewMode) return;
+    const pending = nextMode === 'month' ? preloadRouteChunk('month') : null;
+    if (!pending) {
+      setViewMode(nextMode);
+      return;
+    }
+    void pending.then(() => setViewMode(nextMode));
+  };
+
   const [isSettingsDirty, setIsSettingsDirty] = useState(false);
   const [showUnsavedExitModal, setShowUnsavedExitModal] = useState(false);
+  const { shouldRender: shouldRenderUnsavedExit, isClosing: isClosingUnsavedExit } = useModalAnimation(
+    showUnsavedExitModal,
+    200
+  );
   const [pendingNav, setPendingNav] = useState<string | null>(null);
-  const settingsSaveRef = useRef<(() => Promise<void>) | null>(null);
+  const settingsSaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const settingsCancelRef = useRef<(() => void) | null>(null);
 
   const navigateTo = (nav: string) => {
+    if (nav === activeNav) return;
     if (activeNav === 'settings' && isSettingsDirty && nav !== 'settings') {
       setPendingNav(nav);
       setShowUnsavedExitModal(true);
       return;
     }
-    runViewTransition(() => setActiveNav(nav));
+    runNavTransitionWithPreload(getChunkKeyForNav(nav), () => setActiveNav(nav));
   };
   const selectCategoryAndNavigate = (categoryName: string | null) => {
     if (activeNav === 'settings' && isSettingsDirty) {
@@ -174,25 +522,55 @@ export default function App() {
       setShowUnsavedExitModal(true);
       return;
     }
-    runViewTransition(() => {
+    if (activeNav === 'calendar') {
+      // Đang ở Lịch: chỉ lọc tại chỗ, không remount/reload lịch (giữ nguyên vị trí cuộn & tuần đang xem)
+      if (selectedCategory !== categoryName) setSelectedCategory(categoryName);
+      return;
+    }
+    runNavTransitionWithPreload(null, () => {
       setSelectedCategory(categoryName);
       setActiveNav('calendar');
     });
   };
   const selectWorkspaceAndNavigate = (workspace: WorkspaceItem) => {
+    // Hydrate initial workspace after login/startup silently so Calendar does not re-animate twice
+    if (!activeWorkspace) {
+      setActiveWorkspace(workspace);
+      return;
+    }
+    if (activeWorkspace.id === workspace.id) {
+      if (activeWorkspace.name !== workspace.name) {
+        setActiveWorkspace(workspace);
+      }
+      if (activeNav === 'calendar' && selectedCategory === null) return;
+    }
     if (activeNav === 'settings' && isSettingsDirty) {
       setPendingNav('calendar');
       setShowUnsavedExitModal(true);
       return;
     }
-    runViewTransition(() => {
-      setSelectedCategory(null);
-      setActiveWorkspace(workspace);
-      setActiveNav('calendar');
-    });
+    runNavTransitionWithPreload(
+      null,
+      () => {
+        setSelectedCategory(null);
+        setActiveWorkspace(workspace);
+        setActiveNav('calendar');
+      },
+      { bumpStageKey: activeNav === 'calendar' }
+    );
   };
   const [searchQuery, setSearchQuery] = useState('');
   const [focusedCalendarTaskId, setFocusedCalendarTaskId] = useState<number | null>(null);
+
+  const [pendingMonthLockForGoogle, setPendingMonthLockForGoogle] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (focusedCalendarTaskId == null) return;
+    const timer = window.setTimeout(() => {
+      setFocusedCalendarTaskId(null);
+    }, 2600);
+    return () => window.clearTimeout(timer);
+  }, [focusedCalendarTaskId]);
   // Calendar navigation date state (defaults to real current time: new Date())
   const [currentDate, setCurrentDate] = useState<Date>(() => new Date());
 
@@ -236,18 +614,18 @@ export default function App() {
   };
 
 
-  // ── AI Panel Width & Resizing States (Max/Default: 300px, Min: 180px - giới hạn 300px để nhường chỗ cho calendar) ──
+  // ── AI Panel Width & Resizing States (Default: 268px, Min: 190px, Max: 300px) ──
   const [aiPanelWidth, setAiPanelWidth] = useState<number>(() => {
     try {
-      const saved = localStorage.getItem('smarttask_ai_panel_width');
+      const saved = localStorage.getItem('smarttask_ai_panel_width_v2');
       if (saved) {
         const parsed = parseInt(saved, 10);
-        if (!isNaN(parsed) && parsed >= 180 && parsed <= 300) {
+        if (!isNaN(parsed) && parsed >= 190 && parsed <= 300) {
           return parsed;
         }
       }
     } catch {}
-    return 300;
+    return 268;
   });
   const [isAiPanelCollapsed, setIsAiPanelCollapsed] = useState<boolean>(() => {
     try {
@@ -281,15 +659,15 @@ export default function App() {
     const handleMouseMove = (e: MouseEvent) => {
       if (!contentBodyRef.current) return;
       const rect = contentBodyRef.current.getBoundingClientRect();
-      // Panel giới hạn tối đa 300px (mặc định), tối thiểu 180px
-      const maxW = 300;
-      const minW = 180;
+      // Giới hạn gọn 190px - 300px (luôn giữ tối thiểu 66% chỗ cho lịch)
+      const maxW = Math.min(300, Math.max(240, Math.round(rect.width * 0.34)));
+      const minW = 190;
       const calculatedWidth = rect.right - e.clientX;
-      const finalWidth = Math.max(minW, Math.min(calculatedWidth, maxW));
+      const finalWidth = Math.round(Math.max(minW, Math.min(calculatedWidth, maxW)));
 
       setAiPanelWidth(finalWidth);
       try {
-        localStorage.setItem('smarttask_ai_panel_width', String(finalWidth));
+        localStorage.setItem('smarttask_ai_panel_width_v2', String(finalWidth));
       } catch {}
     };
 
@@ -315,6 +693,40 @@ export default function App() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [timeBlocks, setTimeBlocks] = useState<(TimeBlock & { isRecurring?: boolean; subtext?: string; colorOverride?: string; priority?: string })[]>([]);
 
+  // Push upcoming schedule reminders to OS Notification Center & focus task when clicked
+  useEffect(() => {
+    if (!currentUser) return;
+    const runCheck = () => {
+      void browserNotificationService.checkUpcomingBlocks(timeBlocks, isEnglish);
+    };
+    runCheck();
+    const timer = window.setInterval(runCheck, 30000);
+    return () => window.clearInterval(timer);
+  }, [currentUser, timeBlocks, isEnglish]);
+
+  useEffect(() => {
+    const focusById = (taskId?: number) => {
+      if (!taskId) return;
+      setWorkspaceScope('PERSONAL');
+      setActiveNav('calendar');
+      setFocusedCalendarTaskId(taskId);
+    };
+    const onWindowFocusTask = (e: Event) => {
+      focusById((e as CustomEvent<number>).detail);
+    };
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'SMARTTASK_FOCUS_TASK') {
+        focusById(Number(event.data.taskId));
+      }
+    };
+    window.addEventListener('smarttask:focus-task', onWindowFocusTask);
+    navigator.serviceWorker?.addEventListener('message', onSwMessage);
+    return () => {
+      window.removeEventListener('smarttask:focus-task', onWindowFocusTask);
+      navigator.serviceWorker?.removeEventListener('message', onSwMessage);
+    };
+  }, []);
+
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingBlock, setEditingBlock] = useState<any>(null);
   const [isAutoScheduleModalOpen, setIsAutoScheduleModalOpen] = useState(false);
@@ -329,6 +741,38 @@ export default function App() {
     setIsCategoryModalOpen(true);
   };
   const closeCategoryModal = () => setIsCategoryModalOpen(false);
+
+  // Lazy-mount modal chunks on first open while keeping them mounted afterwards so close animations finish smoothly
+  const [loadedLazyModals, setLoadedLazyModals] = useState({
+    category: false,
+    autoSchedule: false,
+    share: false,
+    invitations: false,
+  });
+
+  useEffect(() => {
+    if (isCategoryModalOpen && !loadedLazyModals.category) {
+      setLoadedLazyModals((prev) => ({ ...prev, category: true }));
+    }
+  }, [isCategoryModalOpen, loadedLazyModals.category]);
+
+  useEffect(() => {
+    if (isAutoScheduleModalOpen && !loadedLazyModals.autoSchedule) {
+      setLoadedLazyModals((prev) => ({ ...prev, autoSchedule: true }));
+    }
+  }, [isAutoScheduleModalOpen, loadedLazyModals.autoSchedule]);
+
+  useEffect(() => {
+    if (shareModalTarget && !loadedLazyModals.share) {
+      setLoadedLazyModals((prev) => ({ ...prev, share: true }));
+    }
+  }, [shareModalTarget, loadedLazyModals.share]);
+
+  useEffect(() => {
+    if (isInvitationsModalOpen && !loadedLazyModals.invitations) {
+      setLoadedLazyModals((prev) => ({ ...prev, invitations: true }));
+    }
+  }, [isInvitationsModalOpen, loadedLazyModals.invitations]);
 
   // ── Load Real Data from PostgreSQL via Spring Boot Backend for the Active Workspace ──
   const loadData = useCallback(async (wsId?: number) => {
@@ -348,8 +792,63 @@ export default function App() {
   }, [activeWorkspace?.id]);
 
   useEffect(() => {
+    if (!currentUserEmail) {
+      return;
+    }
     loadData(activeWorkspace?.id);
-  }, [loadData, currentUser, activeWorkspace?.id]);
+  }, [loadData, currentUserEmail, activeWorkspace?.id]);
+
+  // ── Event-driven Realtime Sync (Server-Sent Events) ──
+  useEffect(() => {
+    if (!currentUserEmail) {
+      realtimeService.stop();
+      return;
+    }
+
+    realtimeService.start();
+    const timers: Record<string, number> = {};
+    const scheduleDebounced = (key: string, fn: () => void, waitMs = 250) => {
+      if (timers[key]) window.clearTimeout(timers[key]);
+      timers[key] = window.setTimeout(() => {
+        delete timers[key];
+        fn();
+      }, waitMs);
+    };
+
+    const unsubscribe = realtimeService.subscribe((event) => {
+      const domain = (event.domain || '').toUpperCase();
+      if (domain === 'TASKS' || domain === 'CATEGORIES' || domain === 'HABITS') {
+        scheduleDebounced('tasks', () => {
+          void loadData(activeWorkspace?.id);
+        });
+      } else if (domain === 'WORKSPACES') {
+        scheduleDebounced('workspaces', () => {
+          void loadData(activeWorkspace?.id);
+        });
+      } else if (domain === 'TEAM') {
+        scheduleDebounced('team', () => {
+          void loadTeamWorkspaces();
+          setTeamRefreshNonce((n) => n + 1);
+        });
+      } else if (domain === 'SHARES') {
+        scheduleDebounced('shares', () => {
+          void loadPendingInvitationsCount();
+          void loadData(activeWorkspace?.id);
+        });
+      } else if (domain === 'PROFILE') {
+        scheduleDebounced('profile', () => {
+          authService.getProfile().then((fresh) => {
+            if (fresh) setCurrentUser(fresh);
+          }).catch(() => {});
+        });
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      Object.values(timers).forEach((t) => window.clearTimeout(t));
+    };
+  }, [currentUserEmail, activeWorkspace?.id, loadData, loadTeamWorkspaces, loadPendingInvitationsCount]);
 
   // Sync latest user profile from backend PostgreSQL on startup
   useEffect(() => {
@@ -358,9 +857,14 @@ export default function App() {
         if (freshUser) {
           setCurrentUser(freshUser);
         }
-      }).catch(() => {
-        authService.logout();
-        setCurrentUser(null);
+      }).catch((err: any) => {
+        // Chỉ đăng xuất khi máy chủ xác nhận phiên không hợp lệ (401).
+        // Lỗi mạng tạm thời / 502 / 503 lúc backend đang khởi động lại không được tự đá người dùng ra.
+        if (err?.response?.status === 401) {
+          realtimeService.stop();
+          authService.clearLocalSession();
+          setCurrentUser(null);
+        }
       });
     }
   }, []);
@@ -370,31 +874,70 @@ export default function App() {
     showToast(`Chào mừng ${user.fullName} đã đăng nhập!`);
   };
 
-  const handleLogout = () => {
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+
+  const handleLogout = async () => {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    realtimeService.stop();
     authService.logout();
+    try {
+      localStorage.removeItem('smarttask_auto_schedule');
+      localStorage.removeItem('smarttask_workspace_scope');
+      localStorage.removeItem('smarttask_settings_full');
+    } catch {}
     setCurrentUser(null);
     setActiveWorkspace(null);
+    setTeamWorkspaces([]);
+    setActiveTeamWorkspace(null);
+    setWorkspaceScope('PERSONAL');
+    setActiveNav('calendar');
     setCategories([]);
     setTimeBlocks([]);
-    showToast('Đã đăng xuất thành công.');
+    setSelectedCategory(null);
+    setStatusFilter('ALL');
+    setSearchQuery('');
+    setIsPrivacyUnlocked(false);
+    setUnlockedScheduleIds(new Set());
+    setFocusedCalendarTaskId(null);
+    setIsSettingsDirty(false);
+    setBackgroundSettings({ backgroundUrl: '', backgroundType: 'NONE', overlayDarkness: 50 });
+    setIsLoggingOut(false);
+    showToast(isEnglish ? 'Signed out successfully.' : 'Đã đăng xuất thành công.');
   };
 
   const handleUpdateProfile = (updated: { fullName: string; phone?: string; avatarUrl?: string }) => {
     if (currentUser) {
-      const newUser = {
+      const latestStored = authService.getCurrentUser();
+      const newUser: AuthResponse = {
         ...currentUser,
+        ...(latestStored || {}),
+        token: latestStored?.token || currentUser.token,
         fullName: updated.fullName,
-        phone: updated.phone !== undefined ? updated.phone : currentUser.phone,
-        avatarUrl: updated.avatarUrl !== undefined ? updated.avatarUrl : currentUser.avatarUrl,
+        phone: updated.phone !== undefined ? updated.phone : (latestStored?.phone ?? currentUser.phone),
+        avatarUrl: updated.avatarUrl !== undefined ? updated.avatarUrl : (latestStored?.avatarUrl ?? currentUser.avatarUrl),
       };
       setCurrentUser(newUser);
-      localStorage.setItem('smarttask_current_user', JSON.stringify(newUser));
+      try {
+        const hasLocal = localStorage.getItem('smarttask_current_user') !== null;
+        const hasSession = sessionStorage.getItem('smarttask_current_user') !== null;
+        if (!hasLocal && !hasSession) return;
+        const serialized = JSON.stringify(newUser);
+        if (hasLocal) {
+          localStorage.setItem('smarttask_current_user', serialized);
+        } else {
+          sessionStorage.setItem('smarttask_current_user', serialized);
+        }
+      } catch {}
     }
   };
 
-  // Filter by search query if any (supports Vietnamese diacritics / tones)
+  // Filter by search query if any (never match secret content of locked tasks)
   const displayedBlocks = timeBlocks.filter((b) => {
     if (!searchQuery.trim()) return true;
+    const locked = Boolean(b.isLocked && !isPrivacyUnlocked && !unlockedScheduleIds.has(b.id));
+    if (locked) return false;
     return matchesSearch(b.title, searchQuery) || matchesSearch(b.description, searchQuery);
   });
 
@@ -522,9 +1065,10 @@ export default function App() {
       }
     }
 
-    // 4. Calculate actual suitable free slots (khoảng trống phù hợp) across the 7 days of this week
+    // 4. Calculate actual free hours & suitable free slots across the 7 days of this week
     // Active daytime hours: 08:00 to 21:00 (13 hours/day)
     let freeSlotCount = 0;
+    let totalFreeMinutes = 0;
 
     for (let dayIdx = 0; dayIdx < 7; dayIdx++) {
       const dayStart = new Date(monday);
@@ -561,7 +1105,8 @@ export default function App() {
       // Calculate free gaps between tasks
       let currentPointer = dayStart.getTime();
       for (const m of merged) {
-        const gapMins = (m.start - currentPointer) / 60000;
+        const gapMins = Math.max(0, (m.start - currentPointer) / 60000);
+        totalFreeMinutes += gapMins;
         if (gapMins >= 60) {
           const slots = Math.max(1, Math.floor(gapMins / 90));
           freeSlotCount += slots;
@@ -570,12 +1115,15 @@ export default function App() {
       }
 
       // Trailing gap until 21:00
-      const finalGapMins = (dayEnd.getTime() - currentPointer) / 60000;
+      const finalGapMins = Math.max(0, (dayEnd.getTime() - currentPointer) / 60000);
+      totalFreeMinutes += finalGapMins;
       if (finalGapMins >= 60) {
         const slots = Math.max(1, Math.floor(finalGapMins / 90));
         freeSlotCount += slots;
       }
     }
+
+    const freeHours = Math.round((totalFreeMinutes / 60) * 10) / 10;
 
     return {
       totalTasksThisWeek,
@@ -583,6 +1131,7 @@ export default function App() {
       focusHours,
       focusLabel,
       freeSlots: freeSlotCount,
+      freeHours,
     };
   }, [currentDate, timeBlocks]);
 
@@ -678,7 +1227,7 @@ export default function App() {
       await loadData(activeWorkspace?.id);
     } catch (err) {
       console.error('Lỗi khi lưu nhóm:', err);
-      showToast('Lỗi khi lưu nhóm vào máy chủ!');
+      showToast('Không thể lưu danh mục lúc này. Vui lòng thử lại!');
     }
   };
 
@@ -721,9 +1270,14 @@ export default function App() {
 
     setSelectedCategory(null);
     setStatusFilter('ALL');
-    setViewMode('week');
+    if (viewMode === 'month') {
+      setViewMode('week');
+    }
     setCurrentDate(taskDate);
-    setFocusedCalendarTaskId(task.id);
+    setFocusedCalendarTaskId(null);
+    window.requestAnimationFrame(() => {
+      setFocusedCalendarTaskId(task.id);
+    });
     navigateTo('calendar');
   };
 
@@ -742,13 +1296,13 @@ export default function App() {
           ...taskData,
           workspaceId: activeWorkspace?.id,
         });
-        showToast('Đã thêm công việc mới vào cơ sở dữ liệu!');
+        showToast('Đã thêm công việc mới!');
       }
       await loadData(activeWorkspace?.id);
       return savedTask;
     } catch (err) {
       console.error('Lỗi khi lưu công việc vào cơ sở dữ liệu:', err);
-      showToast('Lỗi khi lưu công việc vào máy chủ');
+      showToast('Không thể lưu công việc lúc này. Vui lòng thử lại.');
       throw err;
     }
   };
@@ -765,7 +1319,7 @@ export default function App() {
       await loadData(activeWorkspace?.id);
     } catch (err) {
       console.error('Lỗi khi xóa công việc khỏi cơ sở dữ liệu:', err);
-      showToast('Lỗi khi xóa công việc khỏi máy chủ');
+      showToast('Không thể xóa công việc lúc này. Vui lòng thử lại.');
       await loadData(activeWorkspace?.id);
     }
   };
@@ -805,6 +1359,7 @@ export default function App() {
       // 2. Persist in PostgreSQL via API
       await taskService.updateTask(blockId, {
         title: currentTask?.title,
+        categoryId: currentTask?.categoryId,
         categoryType: currentTask?.categoryType,
         priority: currentTask?.priority,
         status: currentTask?.status,
@@ -815,7 +1370,7 @@ export default function App() {
       await loadData(activeWorkspace?.id);
     } catch (err) {
       console.error('Lỗi khi dời giờ công việc:', err);
-      showToast('Lỗi khi cập nhật thời gian vào máy chủ!');
+      showToast('Không thể cập nhật thời gian lúc này. Vui lòng thử lại!');
       await loadData(activeWorkspace?.id);
     }
   };
@@ -856,12 +1411,62 @@ export default function App() {
     try {
       const now = new Date();
       const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const startTime = newTask.startTime || `${todayStr}T15:00:00+07:00`;
+      const endTime = newTask.endTime || `${todayStr}T16:00:00+07:00`;
+
+      if (workspaceScope === 'TEAM') {
+        if (!activeTeamWorkspace) {
+          showToast('Hãy tạo hoặc tham gia một không gian nhóm trước.');
+          return;
+        }
+        const title = newTask.title || 'Công việc nhóm mới';
+        const description = newTask.note || (newTask as any).description || undefined;
+        const textForType = `${title} ${description || ''}`;
+        const inferredType = /(họp|meeting|standup|sync|review|demo)/i.test(textForType)
+          ? 'MEETING'
+          : /(bug|lỗi|fix|sửa lỗi)/i.test(textForType)
+          ? 'BUG'
+          : 'TASK';
+        const explicitType = String((newTask as any).issueType || '').toUpperCase();
+        const finalIssueType = (['TASK', 'STORY', 'BUG', 'MEETING'].includes(explicitType)
+          ? explicitType
+          : inferredType) as 'TASK' | 'STORY' | 'BUG' | 'MEETING';
+        const rawPriority = String((newTask as any).priority || 'MEDIUM').toUpperCase();
+        const priority = (['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(rawPriority)
+          ? rawPriority
+          : 'MEDIUM') as 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
+        const rawAssigneeId = (newTask as any).assigneeId;
+        const assigneeId = typeof rawAssigneeId === 'number' && Number.isFinite(rawAssigneeId) ? rawAssigneeId : undefined;
+        const rawStoryPoints = (newTask as any).storyPoints;
+        const storyPoints = typeof rawStoryPoints === 'number' && Number.isFinite(rawStoryPoints) ? rawStoryPoints : undefined;
+        const dueDate = typeof (newTask as any).dueDate === 'string' && (newTask as any).dueDate.trim()
+          ? (newTask as any).dueDate.trim()
+          : undefined;
+
+        const created = await teamWorkspaceService.createIssue(activeTeamWorkspace.id, {
+          title,
+          description,
+          issueType: finalIssueType,
+          priority,
+          storyPoints,
+          assigneeId,
+          dueDate,
+          boardStatus: 'TODO',
+          startTime: newTask.startTime || undefined,
+          endTime: newTask.startTime ? (newTask.endTime || undefined) : undefined,
+        });
+        setTeamRefreshNonce((n) => n + 1);
+        await loadTeamWorkspaces();
+        showToast(`Trợ lý AI đã thêm ${created.issueKey} vào nhóm "${activeTeamWorkspace.name}"!`);
+        return created;
+      }
+
       const created = await taskService.createTask({
         title: newTask.title || 'Công việc mới',
         note: newTask.note || (newTask as any).description,
         description: newTask.note || (newTask as any).description,
-        startTime: newTask.startTime || `${todayStr}T15:00:00+07:00`,
-        endTime: newTask.endTime || `${todayStr}T16:00:00+07:00`,
+        startTime,
+        endTime,
         categoryType: newTask.categoryType || 'WORK',
         priority: (newTask as any).priority || 'MEDIUM',
         status: newTask.status || 'TODO',
@@ -873,25 +1478,84 @@ export default function App() {
       return created;
     } catch (err) {
       console.error('Lỗi xếp lịch AI:', err);
-      showToast('Lỗi khi lưu công việc từ Trợ lý AI');
+      showToast(formatApiErrorMessage(err, 'Lỗi khi lưu công việc từ Trợ lý AI'));
+      throw err;
     }
   };
 
   const displayName = currentUser ? currentUser.fullName : 'Khách';
 
+  // Prevent inner calendar-transition-wrapper from double-animating when the outer view-transition-container just mounted
+  const calendarViewKey = `${viewMode}-${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}-${String(currentDate.getDate()).padStart(2, '0')}`;
+  const currentStageKey = `${activeNav}-${stageNonce}`;
+  const initialCalendarViewKeyRef = useRef<string | null>(null);
+  const prevStageKeyRef = useRef<string>(currentStageKey);
+  if (initialCalendarViewKeyRef.current === null || prevStageKeyRef.current !== currentStageKey) {
+    initialCalendarViewKeyRef.current = calendarViewKey;
+    prevStageKeyRef.current = currentStageKey;
+  }
+  const shouldAnimateCalendarInner = calendarViewKey !== initialCalendarViewKeyRef.current;
+
+  // ── Initial Splash Loading Screen (~1s on refresh / visit) ──
+  const [showSplash, setShowSplash] = useState(true);
+  const [isSplashFading, setIsSplashFading] = useState(false);
+
+  useEffect(() => {
+    const fadeTimer = window.setTimeout(() => setIsSplashFading(true), 350);
+    const hideTimer = window.setTimeout(() => setShowSplash(false), 500);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(hideTimer);
+    };
+  }, []);
+
+  const splashOverlay = showSplash ? (
+    <div
+      className={`app-splash-screen ${isSplashFading ? 'is-fading' : ''}`}
+      data-theme={theme}
+      role="status"
+      aria-live="polite"
+      aria-label="Đang tải SmartTask"
+    >
+      <div className="app-splash-content">
+        <div className="app-splash-logo">
+          <BrandLogo variant="stacked" height={84} />
+        </div>
+        <div className="app-splash-text-wrap">
+          <Loader2 size={18} className="app-splash-spinner animate-spin" />
+          <p className="app-splash-text">Đang tải SmartTask... Vui lòng chờ...</p>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
+  const lazyViewFallback = (
+    <div className="lazy-view-fallback" role="status" aria-live="polite">
+      <Loader2 size={20} className="animate-spin" />
+      <span>Đang tải giao diện...</span>
+    </div>
+  );
+
   // ── Dedicated Full-Page Authentication View (Not a modal/popup) ──
   if (!currentUser) {
     return (
-      <AuthPage
-        onLoginSuccess={handleLoginSuccess}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-      />
+      <>
+        {splashOverlay}
+        <Suspense fallback={lazyViewFallback}>
+          <AuthPage
+            onLoginSuccess={handleLoginSuccess}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+          />
+        </Suspense>
+      </>
     );
   }
 
   return (
-    <div className={`app-layout ${backgroundSettings.backgroundType !== 'NONE' && backgroundSettings.backgroundUrl ? 'has-custom-bg' : ''}`}>
+    <>
+      {splashOverlay}
+      <div className={`app-layout ${backgroundSettings.backgroundType !== 'NONE' && backgroundSettings.backgroundUrl ? 'has-custom-bg' : ''}`}>
       {/* ── Personalized Custom Background Layer (Image or Looping Video with Dark Overlay) ── */}
       {backgroundSettings.backgroundType !== 'NONE' && backgroundSettings.backgroundUrl && (
         <div className="app-custom-bg-root">
@@ -940,101 +1604,205 @@ export default function App() {
         onLogout={handleLogout}
         activeWorkspace={activeWorkspace}
         onWorkspaceChange={selectWorkspaceAndNavigate}
+        workspaceScope={workspaceScope}
+        onWorkspaceScopeChange={handleWorkspaceScopeChange}
+        teamWorkspaces={teamWorkspaces}
+        activeTeamWorkspace={activeTeamWorkspace}
+        teamIssues={activeTeamIssues}
+        onSelectTeamWorkspace={(ws) => {
+          runNavTransitionWithPreload('team', () => {
+            setActiveTeamWorkspace(ws);
+            if (!activeNav.startsWith('team-')) {
+              setActiveNav('team-board');
+            }
+          });
+        }}
+        onReloadTeamWorkspaces={loadTeamWorkspaces}
         onShowToast={showToast}
       />
 
       {/* ── Center Main Content ── */}
-      <main className="app-main">
+      <main className={`app-main${isStageExiting ? ' is-stage-exiting' : ''}`}>
         {activeNav === 'settings' ? (
-          <div key={activeNav} className="view-transition-container" style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
-            <SettingsPage
-              currentUser={currentUser}
-              theme={theme}
-              onThemeChange={handleThemeChange}
-              onUpdateProfile={handleUpdateProfile}
-              onUpdateBackground={(bg) => setBackgroundSettings(bg)}
-              onLogout={handleLogout}
-              onShowToast={showToast}
-              onBackToCalendar={() => navigateTo('calendar')}
-              onDirtyChange={(dirty) => setIsSettingsDirty(dirty)}
-              onSaveRef={(saveFn) => { settingsSaveRef.current = saveFn; }}
-              onCancelRef={(cancelFn) => { settingsCancelRef.current = cancelFn; }}
-            />
+          <div key={`${activeNav}-${stageNonce}`} className="view-transition-container" style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
+            <Suspense fallback={lazyViewFallback}>
+              <SettingsPage
+                currentUser={currentUser}
+                theme={theme}
+                onThemeChange={handleThemeChange}
+                onUpdateProfile={handleUpdateProfile}
+                onUpdateBackground={(bg) => setBackgroundSettings(bg)}
+                onLogout={handleLogout}
+                onShowToast={showToast}
+                onBackToCalendar={() => navigateTo('calendar')}
+                onDirtyChange={(dirty) => setIsSettingsDirty(dirty)}
+                onSaveRef={(saveFn) => { settingsSaveRef.current = saveFn; }}
+                onCancelRef={(cancelFn) => { settingsCancelRef.current = cancelFn; }}
+              />
+            </Suspense>
           </div>
         ) : (
           <>
-            {/* Top bar header with Theme Toggle & Auth */}
+            {/* Top bar header with Scoped Search, Theme Toggle & Notifications */}
             <TopBar
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
               tasks={timeBlocks}
+              teamIssues={activeTeamIssues}
+              workspaceScope={workspaceScope}
+              isPrivacyUnlocked={isPrivacyUnlocked}
+              unlockedScheduleIds={unlockedScheduleIds}
               onSelectSearchTask={handleSelectSearchTask}
+              onSelectTeamIssue={(issueId) => setFocusTeamIssueId(issueId)}
               theme={theme}
               onToggleTheme={toggleTheme}
               currentUser={currentUser}
               onOpenAuthModal={() => navigateTo('settings')}
-              workspaceName={activeWorkspace?.name || 'Không gian cá nhân'}
-              activeNavTitle={
-                activeNav === 'tasks' || activeNav === 'eisenhower' ? 'Công việc' :
-                activeNav === 'productivity' ? 'Báo cáo năng suất' :
-                'Lịch của tôi'
+              workspaceName={
+                workspaceScope === 'TEAM'
+                  ? (activeTeamWorkspace ? `${activeTeamWorkspace.projectKey} · ${activeTeamWorkspace.name}` : 'Không gian nhóm')
+                  : (activeWorkspace?.name || 'Không gian cá nhân')
               }
-              onSelectTask={(taskId) => {
+              activeNavTitle={
+                workspaceScope === 'TEAM'
+                  ? (
+                      activeNav === 'team-schedule' ? t('nav.teamCalendar') :
+                      activeNav === 'team-list' ? t('nav.teamBacklog') :
+                      activeNav === 'team-members' ? t('nav.teamSettings') :
+                      activeNav === 'team-analytics' ? 'Tóm tắt hiệu suất' :
+                      t('nav.teamBoard')
+                    )
+                  : (
+                      activeNav === 'tasks' || activeNav === 'eisenhower' ? t('nav.tasks') :
+                      activeNav === 'productivity' ? t('nav.insights') :
+                      activeNav === 'notes' ? t('nav.notes') :
+                      t('nav.calendar')
+                    )
+              }
+              onSelectTask={async (taskId) => {
                 const task = timeBlocks.find((t) => t.id === taskId);
                 if (task) {
                   handleSelectBlock(task);
-                } else {
-                  showToast(`Đã chọn thông báo liên quan đến công việc #${taskId}`);
+                  return;
                 }
+                for (const tws of teamWorkspaces) {
+                  try {
+                    const issues = await teamWorkspaceService.getIssues(tws.id);
+                    const matched = issues.find((it) => it.id === taskId);
+                    if (matched) {
+                      try {
+                        localStorage.setItem('smarttask_workspace_scope', 'TEAM');
+                      } catch {}
+                      setWorkspaceScope('TEAM');
+                      setActiveTeamWorkspace(tws);
+                      setActiveNav('team-board');
+                      setFocusTeamIssueId(matched.id);
+                      return;
+                    }
+                  } catch {}
+                }
+                try {
+                  const pendingInvites = await scheduleShareService.getIncomingInvitations('PENDING');
+                  if (pendingInvites.some((inv) => inv.taskId === taskId)) {
+                    setWorkspaceScope('PERSONAL');
+                    setActiveNav('calendar');
+                    setIsInvitationsModalOpen(true);
+                    return;
+                  }
+                } catch {}
+                showToast(`Đã chọn thông báo liên quan đến công việc #${taskId}`);
               }}
             />
 
-            {/* Content Body: Calendar section OR Tasks View OR Productivity */}
+            {/* Content Body: Team Workspace (Jira) OR Personal Calendar / Tasks / Productivity + Right AI Panel */}
             <div className="content-body" ref={contentBodyRef}>
-              {activeNav === 'tasks' || activeNav === 'eisenhower' ? (
-                /* ── Full Task Management & Eisenhower Matrix View (Tab "Công việc") ── */
-                <div key={activeNav} style={{ flex: 1, overflowY: 'auto' }} className="view-transition-container">
-                  <TasksView
-                    tasks={displayedBlocks}
-                    categories={categories}
-                    onAddTask={() => {
-                      openTaskModal(null);
+              {workspaceScope === 'TEAM' ? (
+                <Suspense fallback={lazyViewFallback}>
+                  <TeamWorkspaceView
+                    workspace={activeTeamWorkspace}
+                    activeTab={
+                      (activeNav.startsWith('team-') ? activeNav : 'team-board') as TeamViewTab
+                    }
+                    onTabChange={(tab) => navigateTo(tab)}
+                    currentUserEmail={currentUser?.email}
+                    focusIssueId={focusTeamIssueId}
+                    onFocusIssueHandled={() => setFocusTeamIssueId(null)}
+                    refreshNonce={teamRefreshNonce}
+                    onIssuesChange={setActiveTeamIssues}
+                    onTeamCreated={(ws) => {
+                      setActiveTeamWorkspace(ws);
+                      setActiveNav('team-board');
                     }}
-                    onAddQuadrantTask={(quadrant) => {
-                      openTaskModal({
-                        title: '',
-                        categoryType: 'WORK',
-                        eisenhowerQuadrant: quadrant,
-                        priority: quadrant === 'DO_FIRST' ? 'URGENT' : quadrant === 'SCHEDULE' ? 'HIGH' : 'LOW',
-                      });
-                    }}
-                    onEditTask={handleSelectBlock}
-                    onDeleteTask={handleDeleteTask}
-                    onToggleStatus={handleToggleStatus}
+                    onRefreshWorkspaces={loadTeamWorkspaces}
+                    onShareIssue={(issue) => setShareModalTarget({ taskId: issue.id, title: `${issue.issueKey} · ${issue.title}` })}
                     onShowToast={showToast}
-                    onReload={() => loadData(activeWorkspace?.id)}
                   />
+                </Suspense>
+              ) : activeNav === 'tasks' || activeNav === 'eisenhower' ? (
+                /* ── Full Task Management & Eisenhower Matrix View (Tab "Công việc") ── */
+                <div key={`${activeNav}-${stageNonce}`} style={{ flex: 1, overflowY: 'auto' }} className="view-transition-container">
+                  <Suspense fallback={lazyViewFallback}>
+                    <TasksView
+                      tasks={displayedBlocks}
+                      categories={categories}
+                      isPrivacyUnlocked={isPrivacyUnlocked}
+                      unlockedScheduleIds={unlockedScheduleIds}
+                      onUnlockSingle={handleUnlockSingleSchedule}
+                      onAddTask={() => {
+                        openTaskModal(null);
+                      }}
+                      onAddQuadrantTask={(quadrant) => {
+                        openTaskModal({
+                          title: '',
+                          categoryType: 'WORK',
+                          eisenhowerQuadrant: quadrant,
+                          priority: quadrant === 'DO_FIRST' ? 'URGENT' : quadrant === 'SCHEDULE' ? 'HIGH' : 'LOW',
+                        });
+                      }}
+                      onEditTask={handleSelectBlock}
+                      onDeleteTask={handleDeleteTask}
+                      onToggleStatus={handleToggleStatus}
+                      onShowToast={showToast}
+                      onReload={() => loadData(activeWorkspace?.id)}
+                    />
+                  </Suspense>
                 </div>
               ) : activeNav === 'productivity' ? (
                 /* ── Productivity Dashboard & AI Coach View (Tab "Báo cáo năng suất") ── */
-                <div key={activeNav} style={{ flex: 1, overflowY: 'auto' }} className="view-transition-container">
-                  <ProductivityDashboard
-                    onShowToast={showToast}
-                    onNavigateToCalendar={() => navigateTo('calendar')}
-                  />
+                <div key={`${activeNav}-${stageNonce}`} style={{ flex: 1, overflowY: 'auto' }} className="view-transition-container">
+                  <Suspense fallback={lazyViewFallback}>
+                    <ProductivityDashboard
+                      onShowToast={showToast}
+                      onNavigateToCalendar={() => navigateTo('calendar')}
+                      isPrivacyUnlocked={isPrivacyUnlocked}
+                      unlockedScheduleIds={unlockedScheduleIds}
+                    />
+                  </Suspense>
+                </div>
+              ) : activeNav === 'notes' ? (
+                /* ── Personal Rich-Text Notes View (Tab "Ghi chú") ── */
+                <div key={`${activeNav}-${stageNonce}`} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }} className="view-transition-container">
+                  <Suspense fallback={lazyViewFallback}>
+                    <NotesView
+                      workspaceId={activeWorkspace?.id ?? null}
+                      workspaceName={activeWorkspace?.name}
+                      isPrivacyUnlocked={isPrivacyUnlocked}
+                      onShowToast={showToast}
+                    />
+                  </Suspense>
                 </div>
               ) : (
                 /* ── Weekly / Monthly Calendar Section (Tab "Lịch của tôi") ── */
-                <div key={activeNav} className="calendar-section view-transition-container">
+                <div key={`${activeNav}-${stageNonce}`} className="calendar-section view-transition-container">
                   {/* Hero Header with Add Task Button */}
                   <div className="page-content" style={{ padding: '16px 0 0' }}>
                     <CalendarControls
                       userName={displayName}
                       timeBlocks={timeBlocks}
-                      onSelectTask={handleSelectBlock}
+                      onSelectTask={(task) => handleSelectSearchTask(task.id)}
                       currentWeekText={currentWeekText}
                       viewMode={viewMode}
-                      onViewModeChange={setViewMode}
+                      onViewModeChange={handleViewModeChange}
                       onPrevWeek={handlePrevDate}
                       onNextWeek={handleNextDate}
                       onToday={handleToday}
@@ -1048,45 +1816,76 @@ export default function App() {
                       onAddTaskClick={() => {
                         openTaskModal(null);
                       }}
-                      onAutoScheduleClick={() => runViewTransition(() => setIsAutoScheduleModalOpen(true))}
+                      onAutoScheduleClick={() => setIsAutoScheduleModalOpen(true)}
                       isPrivacyUnlocked={isPrivacyUnlocked || unlockedScheduleIds.size > 0}
                       isGlobalPrivacyUnlocked={isPrivacyUnlocked}
                       unlockedScheduleIds={unlockedScheduleIds}
                       onUnlockSingle={handleUnlockSingleSchedule}
                       onTogglePrivacyLock={handleTogglePrivacyLock}
                       onUnlockSuccess={handleUnlockSuccess}
+                      pendingInvitationsCount={pendingInvitationsCount}
+                      onOpenInvitationsClick={() => setIsInvitationsModalOpen(true)}
                     />
                   </div>
 
                   {/* Dynamic View: Month Grid OR Weekly/Daily Hourly Timeline Grid */}
-                  <div key={`${viewMode}-${currentDate.toISOString().slice(0, 10)}`} className="calendar-transition-wrapper">
+                  <div
+                    key={calendarViewKey}
+                    className={`calendar-transition-wrapper${shouldAnimateCalendarInner ? ' is-switching' : ''}`}
+                  >
                     {viewMode === 'month' ? (
-                      <MonthCalendar
-                        currentDate={currentDate}
-                        timeBlocks={displayedBlocks}
-                        categories={categories}
-                        selectedCategory={selectedCategory}
-                        statusFilter={statusFilter}
-                        onSelectBlock={handleSelectBlock}
-                        onAddAtDate={handleAddAtDate}
-                        onDeleteTask={handleDeleteTask}
-                        onToggleTaskStatus={handleToggleTaskStatus}
-                        onDuplicateTask={async (task) => {
-                          await taskService.createTask({ ...task, id: undefined, title: `${task.title} (bản sao)`, status: 'TODO', isLocked: false, workspaceId: activeWorkspace?.id });
-                          showToast('Đã nhân bản công việc!');
-                          await loadData(activeWorkspace?.id);
-                        }}
-                        onToggleTaskLock={async (id, locked) => {
-                          await taskService.updateTask(id, { isLocked: locked });
-                          await loadData(activeWorkspace?.id);
-                        }}
-                        isPrivacyUnlocked={isPrivacyUnlocked}
-                        unlockedScheduleIds={unlockedScheduleIds}
-                        onUnlockSingle={handleUnlockSingleSchedule}
-                        onUnlockSuccess={handleUnlockSuccess}
-                        onLockSingle={handleLockSingleSchedule}
-                        onTogglePrivacyLock={handleTogglePrivacyLock}
-                      />
+                      <Suspense fallback={lazyViewFallback}>
+                        <MonthCalendar
+                          currentDate={currentDate}
+                          timeBlocks={displayedBlocks}
+                          categories={categories}
+                          selectedCategory={selectedCategory}
+                          statusFilter={statusFilter}
+                          onSelectBlock={handleSelectBlock}
+                          onAddAtDate={handleAddAtDate}
+                          onDeleteTask={handleDeleteTask}
+                          onToggleTaskStatus={handleToggleTaskStatus}
+                          onDuplicateTask={async (task) => {
+                            try {
+                              await taskService.createTask({
+                                ...task,
+                                id: undefined,
+                                categoryId: task.categoryId,
+                                title: task.title,
+                                status: 'TODO',
+                                isLocked: false,
+                                workspaceId: activeWorkspace?.id,
+                              });
+                              showToast('Đã nhân bản công việc!');
+                              await loadData(activeWorkspace?.id);
+                            } catch (err) {
+                              showToast(formatApiErrorMessage(err, 'Không thể nhân bản công việc.'));
+                            }
+                          }}
+                          onReload={() => loadData(activeWorkspace?.id)}
+                          onShowToast={showToast}
+                          onJumpToDate={(d) => setCurrentDate(d)}
+                          activeWorkspaceId={activeWorkspace?.id}
+                          onToggleTaskLock={async (id, locked) => {
+                            if (locked && authService.needsPasswordSetupForPrivacyLock(currentUser)) {
+                              setPendingMonthLockForGoogle(id);
+                              return;
+                            }
+                            try {
+                              await taskService.updateTask(id, { isLocked: locked });
+                              await loadData(activeWorkspace?.id);
+                            } catch (err) {
+                              showToast(formatApiErrorMessage(err, 'Không thể cập nhật khóa riêng tư.'));
+                            }
+                          }}
+                          isPrivacyUnlocked={isPrivacyUnlocked}
+                          unlockedScheduleIds={unlockedScheduleIds}
+                          onUnlockSingle={handleUnlockSingleSchedule}
+                          onUnlockSuccess={handleUnlockSuccess}
+                          onLockSingle={handleLockSingleSchedule}
+                          onTogglePrivacyLock={handleTogglePrivacyLock}
+                        />
+                      </Suspense>
                     ) : (
                       <WeeklyCalendar
                         focusedTaskId={focusedCalendarTaskId}
@@ -1109,6 +1908,7 @@ export default function App() {
                         onUnlockSuccess={handleUnlockSuccess}
                         onLockSingle={handleLockSingleSchedule}
                         onTogglePrivacyLock={handleTogglePrivacyLock}
+                        onShareBlock={(block) => setShareModalTarget({ taskId: block.taskId ?? block.id, title: block.title })}
                       />
                     )}
                   </div>
@@ -1118,19 +1918,19 @@ export default function App() {
                 </div>
               )}
 
-              {/* ── Resizer Splitter Bar (Drag to resize AI Panel width up to 300px max) ── */}
+              {/* ── Resizer Splitter Bar (Drag to resize AI Panel width: 190px - 300px, default 268px) ── */}
               {!isAiPanelCollapsed && (
                 <div
                   className={`ai-panel-resizer ${isResizingAiPanel ? 'resizing' : ''}`}
                   onMouseDown={handleMouseDownResize}
                   onDoubleClick={() => {
-                    setAiPanelWidth(300);
+                    setAiPanelWidth(268);
                     try {
-                      localStorage.setItem('smarttask_ai_panel_width', '300');
+                      localStorage.setItem('smarttask_ai_panel_width_v2', '268');
                     } catch {}
-                    showToast('Đã đặt lại kích thước Trợ lý AI về 300px');
+                    showToast('Đã đặt lại kích thước Trợ lý AI về 268px');
                   }}
-                  title="Kéo sang phải để thu hẹp Trợ lý AI (Mặc định tối đa 300px, thu hẹp tối đa 180px, nhấp đúp để đặt lại 300px)"
+                  title="Kéo để đổi cỡ Trợ lý AI (190px – 300px, nhấp đúp để đặt lại 268px)"
                 >
                   <div className="resizer-handle-pill" />
                 </div>
@@ -1138,26 +1938,39 @@ export default function App() {
 
               {/* ── Right Panel: AI Assistant SmartTask ── */}
               <AIAssistantPanel
-                width={isAiPanelCollapsed ? 56 : aiPanelWidth}
+                width={aiPanelWidth}
                 isCollapsed={isAiPanelCollapsed}
                 onToggleCollapse={handleToggleAiPanelCollapse}
                 onResetWidth={() => {
-                  setAiPanelWidth(300);
+                  setAiPanelWidth(268);
                   try {
-                    localStorage.setItem('smarttask_ai_panel_width', '300');
+                    localStorage.setItem('smarttask_ai_panel_width_v2', '268');
                   } catch {}
-                  showToast('Đã đặt lại kích thước Trợ lý AI về 300px');
+                  showToast('Đã đặt lại kích thước Trợ lý AI về 268px');
                 }}
                 currentDate={currentDate}
-                activeWorkspace={activeWorkspace}
+                scope={workspaceScope}
+                teamWorkspace={workspaceScope === 'TEAM' ? activeTeamWorkspace : null}
+                teamWorkspaces={teamWorkspaces}
+                onTeamWorkspaceUpdated={(updated) => {
+                  setTeamWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+                  setActiveTeamWorkspace((prev) => (prev && prev.id === updated.id ? updated : prev));
+                }}
+                activeWorkspace={workspaceScope === 'PERSONAL' ? activeWorkspace : null}
                 onShowToast={showToast}
                 onImportApplied={() => loadData(activeWorkspace?.id)}
                 onScheduleTask={handleScheduleFromAI}
                 onEditTaskDetails={(info) => {
+                  if (workspaceScope === 'TEAM' && activeTeamWorkspace && info?.id) {
+                    setFocusTeamIssueId(info.id);
+                    return;
+                  }
                   openTaskModal({
                     id: info.id,
                     taskId: info.id,
                     title: info.title,
+                    note: info.note,
+                    description: info.description || info.note,
                     startTime: `${info.date}T${info.startTime}:00+07:00`,
                     endTime: `${info.date}T${info.endTime}:00+07:00`,
                     priority: info.priority || 'MEDIUM',
@@ -1177,31 +1990,260 @@ export default function App() {
         onClose={closeTaskModal}
         onSave={handleSaveTask}
         onDelete={handleDeleteTask}
+        onOpenShare={(taskId, taskTitle) => {
+          closeTaskModal();
+          setShareModalTarget({ taskId, title: taskTitle });
+        }}
+        onLeaveSharedTask={async (taskId) => {
+          try {
+            await scheduleShareService.leaveSharedTask(taskId);
+            await Promise.all([loadData(activeWorkspace?.id), loadPendingInvitationsCount()]);
+            showToast('Đã rời khỏi lịch trình được chia sẻ.');
+          } catch (err) {
+            showToast(formatApiErrorMessage(err, 'Không thể rời khỏi lịch trình.'));
+          }
+        }}
         categories={categories}
         initialData={editingBlock}
       />
 
+      {/* ── Schedule Share & Participant Permissions Modal ── */}
+      {(loadedLazyModals.share || Boolean(shareModalTarget)) && (
+        <Suspense fallback={null}>
+          <ScheduleShareModal
+            isOpen={Boolean(shareModalTarget)}
+            taskId={shareModalTarget?.taskId ?? null}
+            initialTitle={shareModalTarget?.title}
+            onClose={() => setShareModalTarget(null)}
+            onShareUpdated={() => {
+              void loadData(activeWorkspace?.id);
+              void loadPendingInvitationsCount();
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* ── Incoming Schedule Invitations Modal ── */}
+      {(loadedLazyModals.invitations || isInvitationsModalOpen) && (
+        <Suspense fallback={null}>
+          <ScheduleInvitationsModal
+            isOpen={isInvitationsModalOpen}
+            onClose={() => setIsInvitationsModalOpen(false)}
+            onResponded={() => {
+              void loadData(activeWorkspace?.id);
+              void loadPendingInvitationsCount();
+            }}
+            onOpenTaskOnCalendar={(taskId, startTime) => {
+              try {
+                localStorage.setItem('smarttask_workspace_scope', 'PERSONAL');
+              } catch {}
+              setWorkspaceScope('PERSONAL');
+              setActiveNav('calendar');
+              if (startTime) {
+                const dt = new Date(startTime);
+                if (Number.isFinite(dt.getTime())) {
+                  setCurrentDate(dt);
+                }
+              }
+              setFocusedCalendarTaskId(taskId);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* ── Deep-Link Preview Modal (?shareSchedule=... or ?joinTeam=...) ── */}
+      {showScheduleDeepLink && cachedDeepLinkSchedule && typeof document !== 'undefined' && createPortal(
+        <div
+          className={`settings-custom-modal-backdrop${isClosingScheduleDeepLink ? ' is-closing' : ''}`}
+          onClick={() => !isJoiningDeepLink && setDeepLinkSchedulePreview(null)}
+        >
+          <div
+            className={`settings-custom-modal${isClosingScheduleDeepLink ? ' is-closing' : ''}`}
+            style={{ maxWidth: 460 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="settings-modal-header">
+              <div className="settings-modal-title-group">
+                <Link2 size={18} style={{ color: 'var(--primary)' }} />
+                <h3 className="settings-modal-title">Lời mời tham gia lịch trình</h3>
+              </div>
+              <button type="button" className="close-btn" onClick={() => setDeepLinkSchedulePreview(null)} title="Đóng">
+                <X size={18} />
+              </button>
+            </div>
+            <div className="settings-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text)' }}>
+                {cachedDeepLinkSchedule.taskTitle}
+              </div>
+              {cachedDeepLinkSchedule.description && (
+                <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                  {cachedDeepLinkSchedule.description}
+                </p>
+              )}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: '0.82rem', color: 'var(--text-3)' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Users size={14} /> Người chia sẻ: <strong>{cachedDeepLinkSchedule.ownerName}</strong> ({cachedDeepLinkSchedule.participantCount} thành viên)
+                </span>
+                {cachedDeepLinkSchedule.startTime && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Clock size={14} /> {new Date(cachedDeepLinkSchedule.startTime).toLocaleString('vi-VN')}
+                  </span>
+                )}
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Calendar size={14} /> Quyền tham gia: <strong>{cachedDeepLinkSchedule.shareLinkPermission === 'EDITOR' ? 'Có thể sửa' : 'Chỉ xem'}</strong>
+                </span>
+              </div>
+            </div>
+            <div className="settings-modal-footer">
+              <button type="button" className="btn-modal-cancel" onClick={() => setDeepLinkSchedulePreview(null)}>
+                Đóng
+              </button>
+              <button
+                type="button"
+                className="btn-modal-confirm"
+                disabled={isJoiningDeepLink || cachedDeepLinkSchedule.alreadyJoined}
+                onClick={async () => {
+                  setIsJoiningDeepLink(true);
+                  try {
+                    const joined = await scheduleShareService.joinByShareLink(cachedDeepLinkSchedule.shareCode);
+                    setDeepLinkSchedulePreview(null);
+                    setWorkspaceScope('PERSONAL');
+                    setActiveNav('calendar');
+                    if (joined.startTime) {
+                      const dt = new Date(joined.startTime);
+                      if (Number.isFinite(dt.getTime())) setCurrentDate(dt);
+                    }
+                    setFocusedCalendarTaskId(joined.taskId);
+                    await Promise.all([loadData(activeWorkspace?.id), loadPendingInvitationsCount()]);
+                    showToast(`Đã tham gia lịch trình "${joined.taskTitle}"!`);
+                  } catch (err) {
+                    showToast(formatApiErrorMessage(err, 'Không thể tham gia lịch trình.'));
+                  } finally {
+                    setIsJoiningDeepLink(false);
+                  }
+                }}
+              >
+                {isJoiningDeepLink ? <Loader2 size={14} /> : <Check size={15} />}
+                <span>{cachedDeepLinkSchedule.alreadyJoined ? 'Bạn đã tham gia lịch này' : 'Tham gia lịch trình'}</span>
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {showTeamDeepLink && cachedDeepLinkTeam && typeof document !== 'undefined' && createPortal(
+        <div
+          className={`settings-custom-modal-backdrop${isClosingTeamDeepLink ? ' is-closing' : ''}`}
+          onClick={() => !isJoiningDeepLink && setDeepLinkTeamPreview(null)}
+        >
+          <div
+            className={`settings-custom-modal${isClosingTeamDeepLink ? ' is-closing' : ''}`}
+            style={{ maxWidth: 460 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="settings-modal-header">
+              <div className="settings-modal-title-group">
+                <Users size={18} style={{ color: 'var(--primary)' }} />
+                <h3 className="settings-modal-title">Tham gia không gian nhóm</h3>
+              </div>
+              <button type="button" className="close-btn" onClick={() => setDeepLinkTeamPreview(null)} title="Đóng">
+                <X size={18} />
+              </button>
+            </div>
+            <div
+              className="settings-modal-body"
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                textAlign: 'center',
+                gap: 10,
+              }}
+            >
+              <p style={{ margin: 0, fontSize: '0.9rem', color: 'var(--text)', lineHeight: 1.5 }}>
+                <strong>{cachedDeepLinkTeam.preview.ownerName || 'Trưởng nhóm'}</strong> đã mời bạn vào không gian này. Bạn có muốn tham gia không?
+              </p>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="workspace-key-pill">{cachedDeepLinkTeam.preview.projectKey}</span>
+                <strong style={{ fontSize: '1.05rem', color: 'var(--text)' }}>{cachedDeepLinkTeam.preview.name}</strong>
+              </div>
+              {cachedDeepLinkTeam.preview.description && (
+                <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--text-muted)' }}>
+                  {cachedDeepLinkTeam.preview.description}
+                </p>
+              )}
+              <div style={{ fontSize: '0.84rem', color: 'var(--text-3)', fontStyle: 'italic' }}>
+                Nhóm hiện đang có {cachedDeepLinkTeam.preview.memberCount} thành viên.
+              </div>
+            </div>
+            <div className="settings-modal-footer">
+              <button type="button" className="btn-modal-cancel" onClick={() => setDeepLinkTeamPreview(null)}>
+                Đóng
+              </button>
+              <button
+                type="button"
+                className="btn-modal-confirm"
+                disabled={isJoiningDeepLink || cachedDeepLinkTeam.preview.alreadyMember}
+                onClick={async () => {
+                  setIsJoiningDeepLink(true);
+                  try {
+                    const joined = await teamWorkspaceService.joinByInviteCode(cachedDeepLinkTeam.code);
+                    setDeepLinkTeamPreview(null);
+                    try {
+                      localStorage.setItem('smarttask_workspace_scope', 'TEAM');
+                    } catch {}
+                    setWorkspaceScope('TEAM');
+                    setActiveTeamWorkspace(joined);
+                    setActiveNav('team-board');
+                    await loadTeamWorkspaces();
+                    showToast(`Đã tham gia không gian nhóm "${joined.name}"!`);
+                  } catch (err) {
+                    showToast(formatApiErrorMessage(err, 'Không thể tham gia không gian nhóm.'));
+                  } finally {
+                    setIsJoiningDeepLink(false);
+                  }
+                }}
+              >
+                {isJoiningDeepLink ? <Loader2 size={14} /> : <Check size={15} />}
+                <span>{cachedDeepLinkTeam.preview.alreadyMember ? 'Bạn đã là thành viên' : 'Tham gia nhóm ngay'}</span>
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
       {/* ── Category Management Modal (Add / Edit / Delete) ── */}
-      <CategoryModal
-        isOpen={isCategoryModalOpen}
-        onClose={closeCategoryModal}
-        onSave={handleSaveCategory}
-        onDelete={handleDeleteCategory}
-        category={editingCategory}
-      />
+      {(loadedLazyModals.category || isCategoryModalOpen) && (
+        <Suspense fallback={null}>
+          <CategoryModal
+            isOpen={isCategoryModalOpen}
+            onClose={closeCategoryModal}
+            onSave={handleSaveCategory}
+            onDelete={handleDeleteCategory}
+            category={editingCategory}
+          />
+        </Suspense>
+      )}
 
       {/* ── Auto Schedule Modal ── */}
-      <AutoScheduleModal
-        isOpen={isAutoScheduleModalOpen}
-        onClose={() => runViewTransition(() => setIsAutoScheduleModalOpen(false))}
-        workspaceId={activeWorkspace?.id}
-        onApplied={() => loadData(activeWorkspace?.id)}
-        onShowToast={showToast}
-      />
+      {(loadedLazyModals.autoSchedule || isAutoScheduleModalOpen) && (
+        <Suspense fallback={null}>
+          <AutoScheduleModal
+            isOpen={isAutoScheduleModalOpen}
+            onClose={() => setIsAutoScheduleModalOpen(false)}
+            workspaceId={activeWorkspace?.id}
+            onApplied={() => loadData(activeWorkspace?.id)}
+            onShowToast={showToast}
+          />
+        </Suspense>
+      )}
 
       {/* ── Floating Toast Notification ── */}
       {toast && (
         <div
+          key={toast.id}
           className={`smarttask-toast ${toast.isClosing ? 'toast-exit' : 'toast-enter'}`}
           style={{
             position: 'fixed',
@@ -1222,6 +2264,7 @@ export default function App() {
             backdropFilter: 'blur(16px)',
             WebkitBackdropFilter: 'blur(16px)',
             maxWidth: '90vw',
+            pointerEvents: toast.isClosing ? 'none' : 'auto',
           }}
         >
           <div style={{ color: '#10B981', display: 'flex', alignItems: 'center' }}>
@@ -1254,9 +2297,16 @@ export default function App() {
       )}
 
       {/* ── Modal Cảnh báo thay đổi chưa lưu khi chuyển trang (Navigation Exit) ── */}
-      {showUnsavedExitModal && typeof document !== 'undefined' && createPortal(
-        <div className="settings-custom-modal-backdrop" onClick={() => setShowUnsavedExitModal(false)}>
-          <div className="settings-custom-modal" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+      {shouldRenderUnsavedExit && typeof document !== 'undefined' && createPortal(
+        <div
+          className={`settings-custom-modal-backdrop${isClosingUnsavedExit ? ' is-closing' : ''}`}
+          onClick={() => setShowUnsavedExitModal(false)}
+        >
+          <div
+            className={`settings-custom-modal${isClosingUnsavedExit ? ' is-closing' : ''}`}
+            style={{ maxWidth: 460 }}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="settings-modal-header">
               <div className="settings-modal-title-group">
                 <AlertTriangle size={20} style={{ color: '#F59E0B' }} />
@@ -1297,8 +2347,9 @@ export default function App() {
                   setIsSettingsDirty(false);
                   setShowUnsavedExitModal(false);
                   if (pendingNav) {
-                    runViewTransition(() => setActiveNav(pendingNav));
+                    const target = pendingNav;
                     setPendingNav(null);
+                    runNavTransitionWithPreload(getChunkKeyForNav(target), () => setActiveNav(target));
                   }
                 }}
               >
@@ -1309,13 +2360,15 @@ export default function App() {
                 className="btn-modal-confirm"
                 onClick={async () => {
                   if (settingsSaveRef.current) {
-                    await settingsSaveRef.current();
+                    const saved = await settingsSaveRef.current();
+                    if (saved === false) return;
                   }
                   setIsSettingsDirty(false);
                   setShowUnsavedExitModal(false);
                   if (pendingNav) {
-                    runViewTransition(() => setActiveNav(pendingNav));
+                    const target = pendingNav;
                     setPendingNav(null);
+                    runNavTransitionWithPreload(getChunkKeyForNav(target), () => setActiveNav(target));
                   }
                 }}
               >
@@ -1327,6 +2380,42 @@ export default function App() {
         </div>,
         document.body
       )}
+
+      {/* ── Google Account Link Prompt before locking schedule ── */}
+      <GoogleAccountLinkModal
+        isOpen={pendingMonthLockForGoogle !== null}
+        onClose={() => setPendingMonthLockForGoogle(null)}
+        onSuccess={async () => {
+          const targetId = pendingMonthLockForGoogle;
+          setPendingMonthLockForGoogle(null);
+          if (targetId !== null) {
+            await taskService.updateTask(targetId, { isLocked: true });
+            await loadData(activeWorkspace?.id);
+            showToast('Đã tạo tài khoản SmartTask và khóa lịch trình!');
+          }
+        }}
+      />
+
+      {/* ── Logout Transition Overlay (0.5s smooth sign-out screen) ── */}
+      {isLoggingOut && typeof document !== 'undefined' && createPortal(
+        <div className="logout-transition-overlay" role="status" aria-live="polite" aria-busy="true">
+          <div className="logout-transition-card">
+            <div className="logout-transition-spinner-wrap">
+              <Loader2 size={28} className="logout-transition-spinner" />
+            </div>
+            <div className="logout-transition-title">
+              {isEnglish ? 'Signing out...' : 'Đang đăng xuất...'}
+            </div>
+            <div className="logout-transition-sub">
+              {isEnglish
+                ? 'Ending your session securely'
+                : 'Đang kết thúc phiên làm việc an toàn'}
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
+    </>
   );
 }

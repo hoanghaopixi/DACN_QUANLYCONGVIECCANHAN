@@ -32,10 +32,18 @@ public class KhungGioService {
             new DefaultSlot(4, "Tự học / Đọc sách", "20:00", "21:30", "Tự học, đọc sách buổi tối", "Học tập")
     );
 
+    private final java.util.concurrent.ConcurrentHashMap<Long, Object> slotInitLocks =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     @Transactional
     public List<KhungGioDto.TimeSlotItem> getSlots(Long userId) {
         if (!repository.existsByUserId(userId)) {
-            initDefaultSlots(userId);
+            Object lock = slotInitLocks.computeIfAbsent(userId, ignored -> new Object());
+            synchronized (lock) {
+                if (!repository.existsByUserId(userId)) {
+                    initDefaultSlots(userId);
+                }
+            }
         }
         return repository.findByUserIdOrderByOrderIndexAsc(userId).stream()
                 .map(this::toDto)
@@ -45,44 +53,72 @@ public class KhungGioService {
     @Transactional
     public List<KhungGioDto.TimeSlotItem> resetToDefault(Long userId) {
         repository.deleteByUserId(userId);
+        repository.flush();
         initDefaultSlots(userId);
         return getSlots(userId);
     }
 
     @Transactional
     public List<KhungGioDto.TimeSlotItem> bulkUpdate(Long userId, List<KhungGioDto.TimeSlotItem> items) {
-        if (items == null || items.isEmpty()) {
+        if (items == null) {
             return getSlots(userId);
         }
-        repository.deleteByUserId(userId);
+        if (items.size() > 30) {
+            throw new IllegalArgumentException("Tối đa 30 khung giờ cố định cho mỗi tài khoản.");
+        }
+        if (items.isEmpty()) {
+            repository.deleteByUserId(userId);
+            repository.flush();
+            return List.of();
+        }
 
         List<KhungGio> entities = new ArrayList<>();
         int idx = 1;
         for (KhungGioDto.TimeSlotItem item : items) {
-            LocalTime start = parseTime(item.startTime(), LocalTime.of(7, 30));
-            LocalTime end = parseTime(item.endTime(), LocalTime.of(8, 20));
             String name = (item.slotName() != null && !item.slotName().isBlank())
                     ? item.slotName().trim()
                     : "Khung giờ " + idx;
+            if (name.length() > 100) {
+                throw new IllegalArgumentException("Tên khung giờ '" + name.substring(0, 30) + "...' vượt quá 100 ký tự.");
+            }
+            LocalTime start = parseStrictTime(item.startTime(), "giờ bắt đầu của '" + name + "'");
+            LocalTime end = parseStrictTime(item.endTime(), "giờ kết thúc của '" + name + "'");
+            if (!end.isAfter(start)) {
+                throw new IllegalArgumentException(
+                        "Khung giờ '" + name + "' có giờ kết thúc phải lớn hơn giờ bắt đầu.");
+            }
             String note = (item.note() != null && !item.note().isBlank())
                     ? item.note().trim()
                     : name;
+            if (note.length() > 500) {
+                throw new IllegalArgumentException("Ghi chú của khung giờ '" + name + "' không được vượt quá 500 ký tự.");
+            }
+            String slotType = (item.slotType() != null && !item.slotType().isBlank())
+                    ? item.slotType().trim()
+                    : "Học tập";
+            if (slotType.length() > 100) {
+                slotType = slotType.substring(0, 100);
+            }
 
             entities.add(KhungGio.builder()
                     .userId(userId)
                     .slotName(name)
-                    .orderIndex(item.orderIndex() != null ? item.orderIndex() : idx)
+                    .orderIndex(idx)
                     .startTime(start)
                     .endTime(end)
                     .note(note)
-                    .slotType(item.slotType() != null && !item.slotType().isBlank() ? item.slotType() : "Học tập")
+                    .slotType(slotType)
                     .isActive(item.isActive() != null ? item.isActive() : true)
                     .createdAt(OffsetDateTime.now())
                     .updatedAt(OffsetDateTime.now())
                     .build());
             idx++;
         }
+
+        repository.deleteByUserId(userId);
+        repository.flush();
         repository.saveAll(entities);
+        repository.flush();
         return repository.findByUserIdOrderByOrderIndexAsc(userId).stream()
                 .map(this::toDto)
                 .toList();
@@ -129,7 +165,7 @@ public class KhungGioService {
                     .build());
         }
         repository.saveAll(defaults);
-        log.info("Đã tạo mẫu {} khung giờ mặc định cho user ID: {}", defaults.size(), userId);
+        log.info("Da tao mau {} khung gio mac dinh cho user ID: {}", defaults.size(), userId);
     }
 
     private KhungGioDto.TimeSlotItem toDto(KhungGio entity) {
@@ -152,15 +188,17 @@ public class KhungGioService {
         );
     }
 
-    private LocalTime parseTime(String timeStr, LocalTime fallback) {
-        if (timeStr == null || timeStr.isBlank()) return fallback;
+    private LocalTime parseStrictTime(String timeStr, String label) {
+        if (timeStr == null || timeStr.isBlank()) {
+            throw new IllegalArgumentException("Vui lòng nhập " + label + " theo định dạng HH:mm.");
+        }
         try {
             String clean = timeStr.trim();
             if (clean.length() == 4 && clean.charAt(1) == ':') clean = "0" + clean;
             if (clean.length() == 5) return LocalTime.parse(clean, TIME_FMT);
             return LocalTime.parse(clean);
         } catch (Exception e) {
-            return fallback;
+            throw new IllegalArgumentException("Định dạng " + label + " không hợp lệ: " + timeStr);
         }
     }
 }

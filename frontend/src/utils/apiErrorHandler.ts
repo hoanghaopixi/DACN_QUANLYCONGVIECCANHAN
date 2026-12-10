@@ -43,6 +43,9 @@ export function formatApiErrorMessage(err: any, fallbackMessage: string = 'Thao 
   if (status === 409) {
     return 'Dữ liệu này đã tồn tại hoặc đang có ràng buộc dữ liệu.';
   }
+  if (status === 413) {
+    return 'Tệp tải lên vượt quá dung lượng cho phép (tối đa 50MB).';
+  }
   if (status === 422) {
     return 'Thông tin cung cấp chưa đầy đủ hoặc không đúng quy định xử lý.';
   }
@@ -50,15 +53,15 @@ export function formatApiErrorMessage(err: any, fallbackMessage: string = 'Thao 
     return 'Hệ thống đang nhận nhiều lượt truy cập cùng lúc. Vui lòng đợi trong giây lát.';
   }
   if (status && status >= 500) {
-    return 'Hệ thống máy chủ đang gặp sự cố tạm thời. Vui lòng thử lại sau ít phút.';
+    return 'Hệ thống đang tạm gián đoạn. Vui lòng thử lại sau ít phút.';
   }
 
   // 4. Ngoại lệ mạng / kết nối
   if (err.code === 'ERR_NETWORK' || (typeof err.message === 'string' && err.message.includes('Network Error'))) {
-    return 'Không thể kết nối đến máy chủ. Vui lòng kiểm tra kết nối mạng.';
+    return 'Không thể kết nối mạng. Vui lòng kiểm tra kết nối Internet và thử lại.';
   }
   if (err.code === 'ECONNABORTED' || (typeof err.message === 'string' && err.message.includes('timeout'))) {
-    return 'Thời gian phản hồi máy chủ quá lâu. Vui lòng thử lại sau ít phút.';
+    return 'Yêu cầu phản hồi quá lâu. Vui lòng thử lại sau ít phút.';
   }
 
   // 5. Chuỗi message từ Error object nếu không chứa status code / technical terms
@@ -88,6 +91,8 @@ function isTechnical(text: string): boolean {
   const lower = text.toLowerCase();
   return (
     lower.includes('internal server error') ||
+    lower.includes('content too large') ||
+    lower.includes('payload too large') ||
     lower.includes('status code') ||
     lower.includes('bad request') ||
     lower.includes('failed to connect') ||

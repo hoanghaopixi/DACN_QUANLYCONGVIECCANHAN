@@ -33,22 +33,37 @@ public class JwtTokenService {
     }
 
     public String issueToken(NguoiDung user) {
+        return issueToken(user, null);
+    }
+
+    public String issueToken(NguoiDung user, String sessionTokenId) {
         Instant now = Instant.now();
-        return Jwts.builder()
+        var builder = Jwts.builder()
                 .subject(user.getId().toString())
                 .claim("email", user.getEmail())
                 .issuedAt(Date.from(now))
-                .expiration(Date.from(now.plusMillis(expirationMs)))
-                .signWith(signingKey)
-                .compact();
+                .expiration(Date.from(now.plusMillis(expirationMs)));
+        if (sessionTokenId != null && !sessionTokenId.isBlank()) {
+            builder.claim("sid", sessionTokenId);
+        }
+        return builder.signWith(signingKey).compact();
     }
 
-    public Long readUserId(String token) {
-        Claims claims = Jwts.parser()
+    public Claims parseClaims(String token) {
+        return Jwts.parser()
+                .clockSkewSeconds(60)
                 .verifyWith(signingKey)
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
-        return Long.valueOf(claims.getSubject());
+    }
+
+    public Long readUserId(String token) {
+        return Long.valueOf(parseClaims(token).getSubject());
+    }
+
+    public String readSessionId(String token) {
+        Object sid = parseClaims(token).get("sid");
+        return sid != null ? sid.toString() : null;
     }
 }

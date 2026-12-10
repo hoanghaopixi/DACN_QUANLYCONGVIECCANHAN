@@ -12,8 +12,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -28,57 +30,77 @@ public class HabitLogService {
 
     @Transactional(readOnly = true)
     public List<HabitLogDto> getHabitLogs(Long userId) {
-        return habitLogRepository.findByUserIdOrderByCheckInDateDesc(userId)
-                .stream().map(this::toDto).collect(Collectors.toList());
+        List<NhatKyThoiQuen> logs = habitLogRepository.findByUserIdOrderByCheckInDateDesc(userId);
+        if (logs.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, CongViec> taskMap = taskRepository.findByUserId(userId).stream()
+                .filter(t -> t.getId() != null)
+                .collect(Collectors.toMap(CongViec::getId, t -> t, (a, b) -> a));
+        return logs.stream()
+                .map(h -> toDto(h, h.getTaskId() != null ? taskMap.get(h.getTaskId()) : null))
+                .collect(Collectors.toList());
     }
 
     @Transactional(readOnly = true)
     public List<HabitLogDto> getTaskHabitLogs(Long userId, Long taskId) {
-        requireOwnedTask(userId, taskId);
+        CongViec task = requireOwnedTask(userId, taskId);
         return habitLogRepository.findByUserIdAndTaskIdOrderByCheckInDateDesc(userId, taskId)
-                .stream().map(this::toDto).collect(Collectors.toList());
+                .stream().map(h -> toDto(h, task)).collect(Collectors.toList());
     }
 
     @Transactional
     public HabitLogDto checkInHabit(Long userId, HabitLogDto dto) {
-        if (dto.getTaskId() == null) {
+        if (dto == null || dto.getTaskId() == null) {
             throw new IllegalArgumentException("Công việc cần check-in không hợp lệ.");
         }
         CongViec task = requireOwnedTask(userId, dto.getTaskId());
         LocalDate checkInDate = dto.getCheckInDate() != null ? dto.getCheckInDate() : LocalDate.now(VIETNAM_ZONE);
+        if (checkInDate.isAfter(LocalDate.now(VIETNAM_ZONE).plusDays(1))) {
+            throw new IllegalArgumentException("Không thể check-in thói quen cho ngày trong tương lai.");
+        }
+
+        String normalizedStatus = dto.getStatus() != null ? dto.getStatus().trim().toUpperCase() : "COMPLETED";
+        if (!java.util.Set.of("COMPLETED", "SKIPPED").contains(normalizedStatus)) {
+            throw new IllegalArgumentException("Trạng thái check-in thói quen không hợp lệ.");
+        }
+        String sanitizedNote = dto.getNote() != null ? dto.getNote().trim() : null;
+        if (sanitizedNote != null && sanitizedNote.length() > 1000) {
+            throw new IllegalArgumentException("Ghi chú thói quen không được vượt quá 1.000 ký tự.");
+        }
 
         Optional<NhatKyThoiQuen> existing = habitLogRepository.findByUserIdAndTaskIdAndCheckInDate(userId, dto.getTaskId(), checkInDate);
         NhatKyThoiQuen logEntry;
 
         if (existing.isPresent()) {
             logEntry = existing.get();
-            logEntry.setStatus(dto.getStatus() != null ? dto.getStatus() : "COMPLETED");
-            if (dto.getNote() != null) logEntry.setNote(dto.getNote());
+            logEntry.setStatus(normalizedStatus);
+            if (sanitizedNote != null) logEntry.setNote(sanitizedNote);
         } else {
             logEntry = NhatKyThoiQuen.builder()
                     .userId(userId)
                     .taskId(dto.getTaskId())
                     .checkInDate(checkInDate)
-                    .status(dto.getStatus() != null ? dto.getStatus() : "COMPLETED")
-                    .note(dto.getNote())
+                    .status(normalizedStatus)
+                    .note(sanitizedNote)
                     .build();
         }
 
         NhatKyThoiQuen saved = habitLogRepository.save(logEntry);
 
-        // Update task status and streak
-        task.setStatus("COMPLETED".equalsIgnoreCase(saved.getStatus()) ? "COMPLETED" : "TODO");
+        // Update task status and completion timestamp
+        boolean isCompleted = "COMPLETED".equalsIgnoreCase(saved.getStatus());
+        OffsetDateTime nowVn = OffsetDateTime.now(VIETNAM_ZONE);
+        task.setStatus(isCompleted ? "COMPLETED" : "TODO");
+        task.setCompletedAt(isCompleted ? nowVn : null);
+        task.setUpdatedAt(nowVn);
         taskRepository.save(task);
 
-        return toDto(saved);
+        return toDto(saved, task);
     }
 
-    private HabitLogDto toDto(NhatKyThoiQuen h) {
-        String taskTitle = null;
-        if (h.getTaskId() != null) {
-            taskTitle = taskRepository.findByIdAndUserId(h.getTaskId(), h.getUserId())
-                    .map(CongViec::getTitle).orElse(null);
-        }
+    private HabitLogDto toDto(NhatKyThoiQuen h, CongViec task) {
+        String taskTitle = task != null ? task.getTitle() : null;
 
         return HabitLogDto.builder()
                 .id(h.getId())

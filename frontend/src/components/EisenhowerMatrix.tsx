@@ -10,6 +10,7 @@ import HoverSelect from './HoverSelect';
 interface EisenhowerMatrixProps {
   tasks: TimeBlock[];
   categories?: Category[];
+  lockedTaskIds?: Set<number>;
   showHeader?: boolean;
   onAddTask: (quadrant: EisenhowerQuadrant) => void;
   onEditTask: (task: TimeBlock) => void;
@@ -39,9 +40,9 @@ const QUADRANTS: QuadrantConfig[] = [
     subtitle: 'Khẩn cấp & Quan trọng',
     headerColor: '#DC2626',
     headerBg: 'rgba(239, 68, 68, 0.08)',
-    borderColor: 'rgba(239, 68, 68, 0.25)',
-    badgeBg: '#FEE2E2',
-    badgeColor: '#B91C1C',
+    borderColor: 'rgba(239, 68, 68, 0.28)',
+    badgeBg: 'color-mix(in srgb, #EF4444 16%, var(--surface))',
+    badgeColor: '#EF4444',
     description: 'Ưu tiên giải quyết ngay: Deadline gấp, sự cố đột xuất, việc sống còn.',
   },
   {
@@ -51,9 +52,9 @@ const QUADRANTS: QuadrantConfig[] = [
     subtitle: 'Quan trọng, Không khẩn cấp',
     headerColor: '#4F46E5',
     headerBg: 'rgba(79, 70, 229, 0.08)',
-    borderColor: 'rgba(79, 70, 229, 0.25)',
-    badgeBg: '#EDE9FE',
-    badgeColor: '#4338CA',
+    borderColor: 'rgba(79, 70, 229, 0.28)',
+    badgeBg: 'color-mix(in srgb, #6366F1 16%, var(--surface))',
+    badgeColor: '#6366F1',
     description: 'Đầu tư phát triển bản thân: Học tập, rèn luyện sức khỏe, kế hoạch tương lai.',
   },
   {
@@ -63,9 +64,9 @@ const QUADRANTS: QuadrantConfig[] = [
     subtitle: 'Khẩn cấp, Không quan trọng',
     headerColor: '#D97706',
     headerBg: 'rgba(245, 158, 11, 0.08)',
-    borderColor: 'rgba(245, 158, 11, 0.25)',
-    badgeBg: '#FEF3C7',
-    badgeColor: '#B45309',
+    borderColor: 'rgba(245, 158, 11, 0.28)',
+    badgeBg: 'color-mix(in srgb, #F59E0B 16%, var(--surface))',
+    badgeColor: '#D97706',
     description: 'Xử lý gọn lẹ hoặc nhờ hỗ trợ: Tin nhắn bất chợt, việc lặt vặt chen ngang.',
   },
   {
@@ -75,9 +76,9 @@ const QUADRANTS: QuadrantConfig[] = [
     subtitle: 'Không khẩn cấp & Không quan trọng',
     headerColor: '#64748B',
     headerBg: 'rgba(100, 116, 139, 0.08)',
-    borderColor: 'rgba(100, 116, 139, 0.25)',
-    badgeBg: '#F1F5F9',
-    badgeColor: '#475569',
+    borderColor: 'rgba(100, 116, 139, 0.28)',
+    badgeBg: 'color-mix(in srgb, #64748B 15%, var(--surface))',
+    badgeColor: 'var(--text-3)',
     description: 'Hạn chế tối đa: Lướt mạng vô định, làm phiền, thói quen lãng phí thời gian.',
   },
 ];
@@ -85,6 +86,7 @@ const QUADRANTS: QuadrantConfig[] = [
 export default function EisenhowerMatrix({
   tasks,
   categories: _categories,
+  lockedTaskIds,
   showHeader = true,
   onAddTask,
   onEditTask,
@@ -93,6 +95,14 @@ export default function EisenhowerMatrix({
   onReload,
 }: EisenhowerMatrixProps) {
   const handleMoveQuadrant = async (task: TimeBlock, targetQuadrant: EisenhowerQuadrant) => {
+    if (lockedTaskIds?.has(task.id)) {
+      onShowToast('Vui lòng mở khóa lịch trình trước khi chỉnh sửa.');
+      return;
+    }
+    if (task.isShared) {
+      onShowToast('Không thể thay đổi phân loại của lịch trình được chia sẻ.');
+      return;
+    }
     try {
       await taskService.updateQuadrant(task.id, targetQuadrant);
       const qCfg = QUADRANTS.find((q) => q.id === targetQuadrant);
@@ -154,7 +164,7 @@ export default function EisenhowerMatrix({
     >
       {/* Top Header - only shown if showHeader is true */}
       {showHeader && (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 20 }}>
           <div>
             <h1 style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--text)', display: 'flex', alignItems: 'center', gap: 10 }}>
               <span>Ma trận Eisenhower (4 Góc phần tư Ưu tiên)</span>
@@ -387,9 +397,12 @@ export default function EisenhowerMatrix({
                                 </span>
                               ) : null}
 
-                              {t.isRecurring && (
-                                <span style={{ fontSize: '0.7rem', color: '#EA580C', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 2 }}>
-                                  <Flame size={12} fill="#EA580C" /> {t.streakCount || 1}d
+                              {((t.streakCount || 0) >= 2 || t.isRecurring) && (
+                                <span
+                                  title="Chuỗi ngày liên tiếp (tự động gom công việc tương đồng, bỏ qua địa điểm và sai khác nhỏ)"
+                                  style={{ fontSize: '0.7rem', color: '#EA580C', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 2 }}
+                                >
+                                  <Flame size={12} fill="#EA580C" /> {(t.streakCount || 0) > 0 ? `${t.streakCount}d` : 'Lặp'}
                                 </span>
                               )}
                             </div>
@@ -402,8 +415,15 @@ export default function EisenhowerMatrix({
                           {/* Quick Quadrant Switcher Dropdown */}
                           <HoverSelect
                             value={quad.id}
+                            disabled={Boolean(t.isShared || lockedTaskIds?.has(t.id))}
                             onChange={(e) => handleMoveQuadrant(t, e.target.value as EisenhowerQuadrant)}
-                            title="Di chuyển sang góc phần tư khác"
+                            title={
+                              lockedTaskIds?.has(t.id)
+                                ? 'Vui lòng mở khóa lịch trình trước khi chỉnh sửa'
+                                : t.isShared
+                                ? 'Lịch trình được chia sẻ không thể đổi phân loại'
+                                : 'Di chuyển sang góc phần tư khác'
+                            }
                             style={{
                               fontSize: '0.72rem',
                               fontWeight: 700,
@@ -413,7 +433,8 @@ export default function EisenhowerMatrix({
                               background: 'var(--surface)',
                               color: 'var(--text-3)',
                               outline: 'none',
-                              cursor: 'pointer',
+                              cursor: t.isShared || lockedTaskIds?.has(t.id) ? 'not-allowed' : 'pointer',
+                              opacity: t.isShared || lockedTaskIds?.has(t.id) ? 0.6 : 1,
                             }}
                           >
                             <option value="DO_FIRST">Q1: Làm ngay</option>
