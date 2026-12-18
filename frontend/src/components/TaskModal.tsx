@@ -20,7 +20,11 @@ import { classifyEisenhower } from '../utils/eisenhowerClassifier';
 import { formatApiErrorMessage } from '../utils/apiErrorHandler';
 import { authService } from '../services/authService';
 import GoogleAccountLinkModal from './GoogleAccountLinkModal';
+import { useLanguage } from '../i18n/LanguageContext';
+import { localizeBuiltInCategory } from '../i18n/locale';
 import './TaskModal.css';
+
+type TaskModalError = { vi: string; en: string; cause?: unknown };
 
 interface TaskModalProps {
   isOpen: boolean;
@@ -43,6 +47,8 @@ export default function TaskModal({
   categories,
   initialData,
 }: TaskModalProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 200);
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
   const [offHoursWarning, setOffHoursWarning] = useState<WorkHoursValidationResult | null>(null);
@@ -77,7 +83,7 @@ export default function TaskModal({
   const [newSubtaskTitle, setNewSubtaskTitle] = useState('');
   const [isGeneratingSubtasks, setIsGeneratingSubtasks] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<TaskModalError | null>(null);
   const [isGoogleLinkModalOpen, setIsGoogleLinkModalOpen] = useState(false);
 
   // Real-time 2-axis Eisenhower suggestion
@@ -94,6 +100,13 @@ export default function TaskModal({
       }),
     [title, note, categoryType, priority, date, startTime, isRecurring]
   );
+
+  const autoReason = {
+    DO_FIRST: 'Q1 · Important and urgent',
+    SCHEDULE: 'Q2 · Important; schedule it',
+    DELEGATE: 'Q3 · Urgent but less important',
+    DONT_DO: 'Q4 · Neither urgent nor important',
+  }[eisenhowerAuto.quadrant];
 
   // Auto-sync Eisenhower quadrant unless user manually overrode it or editing an existing saved quadrant
   useEffect(() => {
@@ -221,12 +234,12 @@ export default function TaskModal({
 
   if (!shouldRender || typeof document === 'undefined') return null;
 
-  const validateTaskFields = (): string | null => {
+  const validateTaskFields = (): TaskModalError | null => {
     const trimmedTitle = title.trim();
-    if (!trimmedTitle) return 'Vui lòng nhập tên công việc / sự kiện.';
-    if (trimmedTitle.length > 255) return 'Tên công việc không được vượt quá 255 ký tự.';
-    if (note.trim().length > 5000) return 'Ghi chú không được vượt quá 5.000 ký tự.';
-    if (locationName.trim().length > 255) return 'Tên địa điểm không được vượt quá 255 ký tự.';
+    if (!trimmedTitle) return { vi: "Vui lòng nhập tên công việc / sự kiện.", en: "Enter a task or event name." };
+    if (trimmedTitle.length > 255) return { vi: "Tên công việc không được vượt quá 255 ký tự.", en: "The task name must be 255 characters or fewer." };
+    if (note.trim().length > 5000) return { vi: "Ghi chú không được vượt quá 5.000 ký tự.", en: "Notes must be 5,000 characters or fewer." };
+    if (locationName.trim().length > 255) return { vi: "Tên địa điểm không được vượt quá 255 ký tự.", en: "The location name must be 255 characters or fewer." };
     return null;
   };
 
@@ -300,7 +313,7 @@ export default function TaskModal({
       onClose();
     } catch (err) {
       setOffHoursWarning(null);
-      setSaveError(formatApiErrorMessage(err, 'Không thể lưu công việc. Vui lòng thử lại.'));
+      setSaveError({ vi: "Không thể lưu công việc. Vui lòng thử lại.", en: "Could not save the task. Please try again.", cause: err });
     } finally {
       setIsSaving(false);
     }
@@ -338,7 +351,7 @@ export default function TaskModal({
       const updated = await subtaskService.toggleSubtask(st.id);
       setSubtasks((prev) => prev.map((s) => (s.id === st.id ? updated : s)));
     } catch (err) {
-      setSaveError(formatApiErrorMessage(err, 'Không thể cập nhật trạng thái bước con.'));
+      setSaveError({ vi: "Không thể cập nhật trạng thái bước con.", en: "Could not update the subtask status.", cause: err });
     }
   };
 
@@ -347,7 +360,7 @@ export default function TaskModal({
     const trimmedSub = newSubtaskTitle.trim();
     if (!trimmedSub) return;
     if (trimmedSub.length > 255) {
-      setSaveError('Tiêu đề bước thực hiện không được vượt quá 255 ký tự.');
+      setSaveError({ vi: "Tiêu đề bước thực hiện không được vượt quá 255 ký tự.", en: "The subtask name must be 255 characters or fewer." });
       return;
     }
     const taskId = initialData?.id || initialData?.taskId;
@@ -373,7 +386,7 @@ export default function TaskModal({
       setSubtasks((prev) => [...prev, created]);
       setNewSubtaskTitle('');
     } catch (err) {
-      setSaveError(formatApiErrorMessage(err, 'Không thể thêm bước con.'));
+      setSaveError({ vi: "Không thể thêm bước con.", en: "Could not add the subtask.", cause: err });
     }
   };
 
@@ -387,7 +400,7 @@ export default function TaskModal({
       await subtaskService.deleteSubtask(subtaskId);
       setSubtasks((prev) => prev.filter((s) => s.id !== subtaskId));
     } catch (err) {
-      setSaveError(formatApiErrorMessage(err, 'Không thể xóa bước con.'));
+      setSaveError({ vi: "Không thể xóa bước con.", en: "Could not delete the subtask.", cause: err });
     }
   };
 
@@ -395,7 +408,7 @@ export default function TaskModal({
     if (isReadOnlyViewer) return;
     const taskId = initialData?.id || initialData?.taskId;
     if (!title.trim()) {
-      setSaveError('Vui lòng nhập tiêu đề công việc trước để AI phân rã các bước thực hiện.');
+      setSaveError({ vi: "Vui lòng nhập tiêu đề công việc trước để AI phân rã các bước thực hiện.", en: "Enter a task name before asking AI to break it down." });
       return;
     }
 
@@ -411,7 +424,7 @@ export default function TaskModal({
         setSubtasks((prev) => (taskId ? generated : [...prev, ...generated]));
       }
     } catch (err) {
-      setSaveError(formatApiErrorMessage(err, 'AI phân rã đang bận, vui lòng thử lại sau.'));
+      setSaveError({ vi: "AI phân rã đang bận, vui lòng thử lại sau.", en: "AI task breakdown is busy. Please try again later.", cause: err });
     } finally {
       setIsGeneratingSubtasks(false);
     }
@@ -429,13 +442,13 @@ export default function TaskModal({
         className={`task-modal-shell ${isClosing ? 'is-closing' : ''}`}
         role="dialog"
         aria-modal="true"
-        aria-label={initialData?.id ? 'Chỉnh sửa công việc' : 'Thêm công việc mới'}
+        aria-label={initialData?.id ? tr("Chỉnh sửa công việc", "Edit task") : tr("Thêm công việc mới", "Add a task")}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="task-modal-header">
           <div className="task-modal-header-left">
-            <h2>{initialData?.id ? 'Chỉnh sửa công việc' : 'Thêm công việc mới'}</h2>
+            <h2>{initialData?.id ? tr("Chỉnh sửa công việc", "Edit task") : tr("Thêm công việc mới", "Add a task")}</h2>
           </div>
           <div className="task-modal-header-actions">
             {initialData?.id && onOpenShare && (
@@ -443,16 +456,16 @@ export default function TaskModal({
                 type="button"
                 className="tm-header-share-btn"
                 onClick={() => onOpenShare(initialData.id, title || initialData.title)}
-                title="Chia sẻ & mời người tham gia lịch trình này"
+                title={tr("Chia sẻ & mời người tham gia lịch trình này", "Share and invite people to this schedule")}
               >
                 <Share2 size={14} />
-                <span>Chia sẻ</span>
+                <span>{tr("Chia sẻ", "Share")}</span>
                 {(initialData?.participantCount || 0) > 1 && (
                   <span className="tm-share-count-badge">{initialData.participantCount}</span>
                 )}
               </button>
             )}
-            <button type="button" className="task-modal-close-btn" onClick={onClose} title="Đóng" aria-label="Đóng">
+            <button type="button" className="task-modal-close-btn" onClick={onClose} title={tr("Đóng", "Close")} aria-label={tr("Đóng", "Close")}>
               <X size={17} />
             </button>
           </div>
@@ -466,14 +479,14 @@ export default function TaskModal({
                 <Trash2 size={20} />
               </div>
               <h3 style={{ fontSize: '0.98rem', fontWeight: 700, color: 'var(--text)', marginBottom: 6 }}>
-                Xác nhận xóa công việc?
+                {tr("Xác nhận xóa công việc?", "Delete this task?")}
               </h3>
               <p style={{ fontSize: '0.83rem', color: 'var(--text-3)', marginBottom: 18 }}>
-                Bạn có chắc chắn muốn xóa công việc "{title}" khỏi lịch không?
+                {tr(`Bạn có chắc chắn muốn xóa công việc "${title}" khỏi lịch không?`, `Are you sure you want to remove "${title}" from the schedule?`)}
               </p>
               <div style={{ display: 'flex', justifyContent: 'center', gap: 10 }}>
                 <button type="button" className="tm-btn-cancel" onClick={() => setIsConfirmingDelete(false)}>
-                  Hủy
+                  {tr("Hủy", "Cancel")}
                 </button>
                 <button
                   type="button"
@@ -484,7 +497,7 @@ export default function TaskModal({
                     onClose();
                   }}
                 >
-                  Xác nhận xóa
+                  {tr("Xác nhận xóa", "Confirm deletion")}
                 </button>
               </div>
             </div>
@@ -494,14 +507,15 @@ export default function TaskModal({
                 <AlertTriangle size={20} />
               </div>
               <h3 style={{ fontSize: '0.98rem', fontWeight: 700, color: 'var(--text)', marginBottom: 6 }}>
-                Cảnh báo khung giờ làm việc
+                {tr("Cảnh báo khung giờ làm việc", "Working hours warning")}
               </h3>
               <p style={{ fontSize: '0.83rem', color: 'var(--text-3)', marginBottom: 18 }}>
-                {offHoursWarning.reason} Bạn có muốn tiếp tục lưu vào khung giờ này không?
+                {offHoursWarning.reasonForLanguage(isEnglish)}{' '}
+                    {tr("Bạn có muốn tiếp tục lưu vào khung giờ này không?", "Do you want to save it in this time slot anyway?")}
               </p>
               <div style={{ display: 'flex', justifyContent: 'center', gap: 10 }}>
                 <button type="button" className="tm-btn-cancel" onClick={() => setOffHoursWarning(null)}>
-                  Chỉnh lại giờ
+                  {tr("Chỉnh lại giờ", "Adjust time")}
                 </button>
                 <button
                   type="button"
@@ -509,7 +523,7 @@ export default function TaskModal({
                   style={{ background: '#D97706', color: '#fff' }}
                   onClick={doSaveTask}
                 >
-                  Đồng ý lưu ngoài giờ
+                  {tr("Đồng ý lưu ngoài giờ", "Save outside working hours")}
                 </button>
               </div>
             </div>
@@ -528,9 +542,9 @@ export default function TaskModal({
                 <div className={`tm-shared-banner ${initialData?.sharePermission === 'EDITOR' ? 'is-editor' : 'is-viewer'}`}>
                   <Users size={14} />
                   <span>
-                    Được chia sẻ bởi <strong>{initialData.sharedByName || initialData.sharedByEmail || 'Người dùng'}</strong>
+                    {tr("Được chia sẻ bởi", "Shared by")} <strong>{initialData.sharedByName || initialData.sharedByEmail || tr("Người dùng", "User")}</strong>
                     {' · '}
-                    {initialData?.sharePermission === 'EDITOR' ? 'Quyền chỉnh sửa' : 'Chỉ xem (không thể sửa đổi)'}
+                    {initialData?.sharePermission === 'EDITOR' ? tr("Quyền chỉnh sửa", "Can edit") : tr("Chỉ xem (không thể sửa đổi)", "View only (cannot edit)")}
                   </span>
                 </div>
               )}
@@ -552,13 +566,13 @@ export default function TaskModal({
                   }}
                 >
                   <AlertTriangle size={14} style={{ flexShrink: 0 }} />
-                  <span style={{ flex: 1 }}>{saveError}</span>
+                  <span style={{ flex: 1 }}>{formatApiErrorMessage(saveError.cause, tr(saveError.vi, saveError.en))}</span>
                 </div>
               )}
               {/* 1. Tên công việc * */}
               <div className="tm-field-group">
                 <div className="tm-label-row">
-                  <label className="tm-label" htmlFor="tm-title">Tên công việc *</label>
+                  <label className="tm-label" htmlFor="tm-title">{tr("Tên công việc *", "Task name *")}</label>
                 </div>
                 <input
                   id="tm-title"
@@ -566,7 +580,7 @@ export default function TaskModal({
                   required
                   maxLength={255}
                   className="tm-title-input"
-                  placeholder="VD: Họp sprint, Đi siêu thị, Ôn thi..."
+                  placeholder={tr("VD: Họp sprint, Đi siêu thị, Ôn thi...", "E.g. sprint meeting, grocery shopping, study for an exam...")}
                   value={title}
                   onChange={(e) => {
                     setTitle(e.target.value);
@@ -578,14 +592,14 @@ export default function TaskModal({
               {/* 2. Ghi chú / Mô tả (đặt ngay dưới tên công việc như Android) */}
               <div className="tm-field-group">
                 <div className="tm-label-row">
-                  <label className="tm-label" htmlFor="tm-note">Ghi chú / Mô tả</label>
+                  <label className="tm-label" htmlFor="tm-note">{tr("Ghi chú / Mô tả", "Notes / Description")}</label>
                 </div>
                 <textarea
                   id="tm-note"
                   rows={2}
                   maxLength={5000}
                   className="tm-note-textarea"
-                  placeholder="Chi tiết công việc, tài liệu cần chuẩn bị..."
+                  placeholder={tr("Chi tiết công việc, tài liệu cần chuẩn bị...", "Task details, materials to prepare...")}
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                 />
@@ -595,16 +609,17 @@ export default function TaskModal({
               <div className="task-modal-date-row">
                 <div className="tm-field-group">
                   <div className="tm-label-row">
-                    <label className="tm-label" htmlFor="task-date">Ngày</label>
+                    <label className="tm-label" htmlFor="task-date">{tr("Ngày", "Date")}</label>
                   </div>
                   <DateInput value={date} onChange={setDate} id="task-date" required />
                 </div>
 
                 <div className="tm-field-group">
                   <div className="tm-label-row">
-                    <span className="tm-label">Từ</span>
+                    <label className="tm-label" htmlFor="task-start-time">{tr("Từ", "From")}</label>
                   </div>
                   <Time24Input
+                    id="task-start-time"
                     value={startTime}
                     maxTime="23:55"
                     onChange={(val) => {
@@ -613,14 +628,15 @@ export default function TaskModal({
                       setEndTime((curEnd) => ensureValidEndTime(safeStart, curEnd, 60));
                     }}
                   />
-                  {hasInvalidTimeRange && <p role="alert" className="tm-error-msg">Phải trước giờ kết thúc</p>}
+                  {hasInvalidTimeRange && <p role="alert" className="tm-error-msg">{tr("Phải trước giờ kết thúc", "Must be before the end time")}</p>}
                 </div>
 
                 <div className="tm-field-group">
                   <div className="tm-label-row">
-                    <span className="tm-label">Đến</span>
+                    <label className="tm-label" htmlFor="task-end-time">{tr("Đến", "To")}</label>
                   </div>
                   <Time24Input
+                    id="task-end-time"
                     value={endTime}
                     minTime={startTime}
                     align="right"
@@ -628,14 +644,14 @@ export default function TaskModal({
                       if (isValidTimeRange(startTime, val)) setEndTime(val);
                     }}
                   />
-                  {hasInvalidTimeRange && <p role="alert" className="tm-error-msg">Phải sau giờ bắt đầu</p>}
+                  {hasInvalidTimeRange && <p role="alert" className="tm-error-msg">{tr("Phải sau giờ bắt đầu", "Must be after the start time")}</p>}
                 </div>
               </div>
 
               {/* 4. Phân loại (horizontal compact chips đồng bộ Android) */}
               <div className="tm-field-group">
                 <div className="tm-label-row">
-                  <span className="tm-label">Phân loại</span>
+                  <span className="tm-label">{tr("Phân loại", "Category")}</span>
                 </div>
                 <div className="task-modal-categories">
                   {categories.map((cat) => {
@@ -662,7 +678,7 @@ export default function TaskModal({
                         }
                       >
                         <span className="tm-cat-dot" style={{ background: cat.colorCode }} />
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{cat.name}</span>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{localizeBuiltInCategory(cat.name, isEnglish)}</span>
                       </button>
                     );
                   })}
@@ -673,33 +689,35 @@ export default function TaskModal({
               <div className="task-modal-classify-row">
                 <div className="tm-field-group">
                   <div className="tm-label-row">
-                    <span className="tm-label">Độ ưu tiên</span>
+                    <span className="tm-label">{tr("Độ ưu tiên", "Priority")}</span>
                   </div>
                   <HoverSelect
                     className="form-select"
+                    aria-label={tr("Độ ưu tiên", "Priority")}
                     value={priority}
                     onChange={(e) => setPriority(e.target.value as Priority)}
                   >
-                    <option value="LOW">Thấp</option>
-                    <option value="MEDIUM">Trung bình</option>
-                    <option value="HIGH">Cao</option>
-                    <option value="URGENT">Khẩn cấp</option>
+                    <option value="LOW">{tr("Thấp", "Low")}</option>
+                    <option value="MEDIUM">{tr("Trung bình", "Medium")}</option>
+                    <option value="HIGH">{tr("Cao", "High")}</option>
+                    <option value="URGENT">{tr("Khẩn cấp", "Urgent")}</option>
                   </HoverSelect>
                 </div>
 
                 <div className="tm-field-group">
                   <div className="tm-label-row">
-                    <span className="tm-label">Trạng thái</span>
+                    <span className="tm-label">{tr("Trạng thái", "Status")}</span>
                   </div>
                   <HoverSelect
                     className="form-select"
+                    aria-label={tr("Trạng thái", "Status")}
                     value={status}
                     onChange={(e) => setStatus(e.target.value as TaskStatus)}
                   >
-                    <option value="TODO">Cần làm</option>
-                    <option value="IN_PROGRESS">Đang làm</option>
-                    <option value="OVERDUE">Quá hạn</option>
-                    <option value="COMPLETED">Hoàn thành</option>
+                    <option value="TODO">{tr("Cần làm", "To do")}</option>
+                    <option value="IN_PROGRESS">{tr("Đang làm", "In progress")}</option>
+                    <option value="OVERDUE">{tr("Quá hạn", "Overdue")}</option>
+                    <option value="COMPLETED">{tr("Hoàn thành", "Completed")}</option>
                   </HoverSelect>
                 </div>
               </div>
@@ -708,10 +726,10 @@ export default function TaskModal({
               <div className="tm-details-row">
                 <div className="tm-field-group">
                   <div className="tm-label-row">
-                    <span className="tm-label">Ma trận Eisenhower</span>
+                    <span className="tm-label">{tr("Ma trận Eisenhower", "Eisenhower matrix")}</span>
                     {!isQuadrantManual ? (
-                      <span className="tm-auto-pill" title={`Tự phân loại: ${eisenhowerAuto.reason}`}>
-                        Tự động
+                      <span className="tm-auto-pill" title={tr(`Tự phân loại: ${eisenhowerAuto.reason}`, `Auto classification: ${autoReason}`)}>
+                        {tr("Tự động", "Automatic")}
                       </span>
                     ) : (
                       <button
@@ -721,31 +739,32 @@ export default function TaskModal({
                           setIsQuadrantManual(false);
                           setEisenhowerQuadrant(eisenhowerAuto.quadrant);
                         }}
-                        title={`Áp dụng gợi ý tự động (${eisenhowerAuto.reason})`}
+                        title={tr(`Áp dụng gợi ý tự động (${eisenhowerAuto.reason})`, `Apply automatic suggestion (${autoReason})`)}
                       >
                         <RotateCcw size={10} />
-                        <span>Tự động</span>
+                        <span>{tr("Tự động", "Automatic")}</span>
                       </button>
                     )}
                   </div>
                   <HoverSelect
                     className="form-select"
+                    aria-label={tr("Ma trận Eisenhower", "Eisenhower matrix")}
                     value={eisenhowerQuadrant}
                     onChange={(e) => {
                       setIsQuadrantManual(true);
                       setEisenhowerQuadrant(e.target.value as EisenhowerQuadrant);
                     }}
                   >
-                    <option value="DO_FIRST">Q1: Khẩn cấp & Quan trọng</option>
-                    <option value="SCHEDULE">Q2: Lên lịch (Quan trọng)</option>
-                    <option value="DELEGATE">Q3: Ủy quyền / Xử lý nhanh</option>
-                    <option value="DONT_DO">Q4: Có thể loại bỏ</option>
+                    <option value="DO_FIRST">{tr("Q1: Khẩn cấp & Quan trọng", "Q1: Urgent and important")}</option>
+                    <option value="SCHEDULE">{tr("Q2: Lên lịch (Quan trọng)", "Q2: Schedule (important)")}</option>
+                    <option value="DELEGATE">{tr("Q3: Ủy quyền / Xử lý nhanh", "Q3: Delegate / handle quickly")}</option>
+                    <option value="DONT_DO">{tr("Q4: Có thể loại bỏ", "Q4: Consider dropping")}</option>
                   </HoverSelect>
                 </div>
 
                 <div className="tm-field-group">
                   <div className="tm-label-row">
-                    <span className="tm-label">Địa điểm</span>
+                    <span className="tm-label">{tr("Địa điểm", "Location")}</span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                       {locationName.trim() && (
                         <button
@@ -757,7 +776,7 @@ export default function TaskModal({
                               `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(locationName.trim())}`;
                             window.open(url, '_blank', 'noopener,noreferrer');
                           }}
-                          title="Mở trên Google Maps"
+                          title={tr("Mở trên Google Maps", "Open in Google Maps")}
                         >
                           Maps <ExternalLink size={10} />
                         </button>
@@ -767,15 +786,15 @@ export default function TaskModal({
                         className="tm-mini-action is-nearby"
                         onClick={(e) => {
                           if (!title.trim()) {
-                            setSaveError('Hãy nhập tên công việc trước để tìm địa điểm gần bạn nhất!');
+                            setSaveError({ vi: "Hãy nhập tên công việc trước để tìm địa điểm gần bạn nhất!", en: "Enter a task name before searching for places near you." });
                             return;
                           }
                           setSaveError(null);
                           setNearbyAnchorRect(e.currentTarget.getBoundingClientRect());
                         }}
-                        title="Tìm địa điểm gần vị trí hiện tại"
+                        title={tr("Tìm địa điểm gần vị trí hiện tại", "Find places near your current location")}
                       >
-                        <MapPin size={10} /> Gợi ý gần đây
+                        <MapPin size={10} /> {tr("Gợi ý gần đây", "Nearby suggestions")}
                       </button>
                     </div>
                   </div>
@@ -783,7 +802,7 @@ export default function TaskModal({
                     <input
                       type="text"
                       maxLength={255}
-                      placeholder="Nhập địa điểm..."
+                      placeholder={tr("Nhập địa điểm...", "Enter a location...")}
                       value={locationName}
                       onChange={(e) => {
                         setLocationName(e.target.value);
@@ -802,7 +821,7 @@ export default function TaskModal({
                           setLongitude(undefined);
                           setMapUrl(undefined);
                         }}
-                        title="Xóa địa điểm"
+                        title={tr("Xóa địa điểm", "Clear location")}
                         style={{
                           position: 'absolute',
                           right: 8,
@@ -833,13 +852,13 @@ export default function TaskModal({
                         style={{ color: isRecurring ? 'var(--primary)' : 'var(--text-muted)', flexShrink: 0 }}
                       />
                       <div className="tm-switch-text">
-                        <span className="tm-switch-title">Lặp lại / Thói quen định kỳ</span>
+                        <span className="tm-switch-title">{tr("Lặp lại / Thói quen định kỳ", "Repeat / Recurring habit")}</span>
                         {(isRecurring || (initialData?.streakCount || 0) >= 2) && (
                           <span className="tm-switch-sub is-streak">
                             <Flame size={11} fill="currentColor" />
                             {(initialData?.streakCount || 0) > 0
-                              ? `Chuỗi Streak: ${initialData!.streakCount} ngày`
-                              : 'Tự tạo lịch lặp & theo dõi chuỗi ngày'}
+                              ? tr(`Chuỗi Streak: ${initialData!.streakCount} ngày`, `Streak: ${initialData!.streakCount} ${initialData!.streakCount === 1 ? 'day' : 'days'}`)
+                              : tr("Tự tạo lịch lặp & theo dõi chuỗi ngày", "Create recurring events and track your streak")}
                           </span>
                         )}
                       </div>
@@ -848,7 +867,7 @@ export default function TaskModal({
                       type="button"
                       role="switch"
                       aria-checked={isRecurring}
-                      aria-label="Lặp lại / Thói quen định kỳ"
+                      aria-label={tr("Lặp lại / Thói quen định kỳ", "Repeat / Recurring habit")}
                       className={`tm-toggle-pill${isRecurring ? ' is-on' : ''}`}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -862,10 +881,10 @@ export default function TaskModal({
                   {isRecurring && (
                     <div className="tm-freq-grid">
                       {([
-                        { id: 'DAILY' as const, label: 'Hằng ngày' },
-                        { id: 'WEEKDAYS' as const, label: 'T2 – T6' },
-                        { id: 'WEEKLY' as const, label: 'Hàng tuần' },
-                        { id: 'MONTHLY' as const, label: 'Hàng tháng' },
+                        { id: 'DAILY' as const, label: tr("Hằng ngày", "Daily") },
+                        { id: 'WEEKDAYS' as const, label: tr("T2 – T6", "Mon–Fri") },
+                        { id: 'WEEKLY' as const, label: tr("Hàng tuần", "Weekly") },
+                        { id: 'MONTHLY' as const, label: tr("Hàng tháng", "Monthly") },
                       ]).map((r) => (
                         <button
                           key={r.id}
@@ -900,10 +919,10 @@ export default function TaskModal({
                         color={isLocked ? 'var(--warning-text)' : 'var(--text-muted)'}
                       />
                       <div className="tm-switch-text">
-                        <span className="tm-switch-title">Khóa công việc riêng tư</span>
+                        <span className="tm-switch-title">{tr("Khóa công việc riêng tư", "Lock private task")}</span>
                         {isLocked && (
                           <span className="tm-switch-sub is-warn">
-                            Ẩn tiêu đề, yêu cầu mật khẩu để mở
+                            {tr("Ẩn tiêu đề, yêu cầu mật khẩu để mở", "Hide the title and require a password to unlock")}
                           </span>
                         )}
                       </div>
@@ -912,7 +931,7 @@ export default function TaskModal({
                       type="button"
                       role="switch"
                       aria-checked={isLocked}
-                      aria-label="Khóa công việc riêng tư"
+                      aria-label={tr("Khóa công việc riêng tư", "Lock private task")}
                       className={`tm-toggle-pill is-warn-tone${isLocked ? ' is-on' : ''}`}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -937,8 +956,8 @@ export default function TaskModal({
                 <div className="tm-checklist-head">
                   <span className="tm-subtask-heading">
                     {subtasks.length > 0
-                      ? `Việc nhỏ (${completedSubtasksCount}/${subtasks.length})`
-                      : 'Việc nhỏ (Subtasks)'}
+                      ? tr(`Việc nhỏ (${completedSubtasksCount}/${subtasks.length})`, `Subtasks (${completedSubtasksCount}/${subtasks.length})`)
+                      : tr("Việc nhỏ (Subtasks)", "Subtasks")}
                   </span>
                   {!isReadOnlyViewer && (
                     <button
@@ -950,12 +969,12 @@ export default function TaskModal({
                       {isGeneratingSubtasks ? (
                         <>
                           <Loader2 size={13} className="spin-animate" />
-                          <span>Đang chia nhỏ...</span>
+                          <span>{tr("Đang chia nhỏ...", "Breaking down task...")}</span>
                         </>
                       ) : (
                         <>
                           <Sparkles size={13} />
-                          <span>AI Chia nhỏ</span>
+                          <span>{tr("AI Chia nhỏ", "Break down with AI")}</span>
                         </>
                       )}
                     </button>
@@ -990,7 +1009,7 @@ export default function TaskModal({
                               whiteSpace: 'nowrap',
                             }}
                           >
-                            {st.title} {st.durationMinutes ? `(${st.durationMinutes}p)` : ''}
+                            {st.title} {st.durationMinutes ? tr(`(${st.durationMinutes}p)`, `(${st.durationMinutes} min)`) : ''}
                           </span>
                         </div>
                         {!isReadOnlyViewer && (
@@ -998,7 +1017,7 @@ export default function TaskModal({
                             type="button"
                             onClick={() => handleDeleteSubtask(st.id)}
                             style={{ color: 'var(--text-muted)', padding: 2, display: 'flex' }}
-                            aria-label="Xóa việc con"
+                            aria-label={tr("Xóa việc con", "Delete subtask")}
                           >
                             <X size={13} />
                           </button>
@@ -1013,7 +1032,8 @@ export default function TaskModal({
                     <input
                       type="text"
                       maxLength={255}
-                      placeholder="Thêm bước thực hiện mới..."
+                      aria-label={tr("Tên bước thực hiện mới", "New subtask name")}
+                      placeholder={tr("Thêm bước thực hiện mới...", "Add a new subtask...")}
                       value={newSubtaskTitle}
                       onChange={(e) => setNewSubtaskTitle(e.target.value)}
                       onKeyDown={(e) => {
@@ -1025,7 +1045,7 @@ export default function TaskModal({
                     />
                     <button type="button" className="tm-add-subtask-btn" onClick={handleAddSubtask}>
                       <Plus size={15} />
-                      <span>Thêm</span>
+                      <span>{tr("Thêm", "Add")}</span>
                     </button>
                   </div>
                 )}
@@ -1037,7 +1057,7 @@ export default function TaskModal({
                 {initialData?.id && !initialData?.isShared && onDelete ? (
                   <button type="button" className="tm-btn-delete" onClick={() => setIsConfirmingDelete(true)} disabled={isSaving}>
                     <Trash2 size={14} />
-                    <span>Xóa việc</span>
+                    <span>{tr("Xóa việc", "Delete task")}</span>
                   </button>
                 ) : initialData?.id && initialData?.isShared && onLeaveSharedTask ? (
                   <button
@@ -1050,7 +1070,7 @@ export default function TaskModal({
                     }}
                   >
                     <LogOut size={14} />
-                    <span>Rời lịch trình</span>
+                    <span>{tr("Rời lịch trình", "Leave schedule")}</span>
                   </button>
                 ) : (
                   <div />
@@ -1058,11 +1078,11 @@ export default function TaskModal({
 
                 <div style={{ display: 'flex', gap: 8 }}>
                   <button type="button" className="tm-btn-cancel" onClick={onClose} disabled={isSaving}>
-                    {initialData?.isShared && initialData?.sharePermission !== 'EDITOR' ? 'Đóng' : 'Hủy bỏ'}
+                    {initialData?.isShared && initialData?.sharePermission !== 'EDITOR' ? tr("Đóng", "Close") : tr("Hủy bỏ", "Cancel")}
                   </button>
                   {(!initialData?.isShared || initialData?.sharePermission === 'EDITOR') && (
                     <button type="submit" className="tm-btn-submit" disabled={hasInvalidTimeRange || isSaving}>
-                      {isSaving ? 'Đang lưu...' : initialData?.id ? 'Lưu thay đổi' : 'Thêm công việc'}
+                      {isSaving ? tr("Đang lưu...", "Saving...") : initialData?.id ? tr("Lưu thay đổi", "Save changes") : tr("Thêm công việc", "Add task")}
                     </button>
                   )}
                 </div>

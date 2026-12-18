@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { useLanguage } from '../i18n/LanguageContext';
 import { Shield, ShieldAlert, ShieldCheck, X, Check, Lock, Home, Users } from 'lucide-react';
 import { WorkspaceItem } from '../services/workspaceService';
 import { TeamWorkspaceSummary, teamWorkspaceService } from '../services/teamWorkspaceService';
@@ -7,6 +8,8 @@ import { aiPrivacyService } from '../services/aiPrivacyService';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 import { formatApiErrorMessage } from '../utils/apiErrorHandler';
 import './AiPrivacyModal.css';
+
+const EMPTY_TEAM_WORKSPACES: TeamWorkspaceSummary[] = [];
 
 interface AiPrivacyModalProps {
   isOpen: boolean;
@@ -26,11 +29,16 @@ export default function AiPrivacyModal({
   scope = 'PERSONAL',
   workspaces,
   activeWorkspace,
-  teamWorkspaces = [],
+  teamWorkspaces = EMPTY_TEAM_WORKSPACES,
   activeTeamWorkspace = null,
   onTeamWorkspaceUpdated,
   onShowToast,
 }: AiPrivacyModalProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
+  const isEnglishRef = useRef(isEnglish);
+  isEnglishRef.current = isEnglish;
+  const trCurrent = (vi: string, en: string) => isEnglishRef.current ? en : vi;
   const isTeamMode = scope === 'TEAM';
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 200);
   const [allowedIds, setAllowedIds] = useState<number[]>([]);
@@ -69,7 +77,6 @@ export default function AiPrivacyModal({
 
   const handleTogglePersonal = async (wsId: number) => {
     const ws = workspaces.find((w) => w.id === wsId);
-    const wsName = ws ? ws.name : `Không gian #${wsId}`;
     const prevIds = allowedIds;
     const optimisticNext = allowedIds.includes(wsId)
       ? allowedIds.filter((id) => id !== wsId)
@@ -79,20 +86,21 @@ export default function AiPrivacyModal({
     try {
       const isNowAllowed = await aiPrivacyService.toggleWorkspace(wsId, workspaces);
       if (ws) ws.aiAllowed = isNowAllowed;
+      const wsName = ws ? ws.name : trCurrent(`Không gian #${wsId}`, `Workspace #${wsId}`);
       onShowToast?.(
         isNowAllowed
-          ? `Đã cho phép AI truy cập "${wsName}"`
-          : `Đã khóa quyền AI tại "${wsName}"`
+          ? trCurrent(`Đã cho phép AI truy cập "${wsName}"`, `AI access enabled for "${wsName}"`)
+          : trCurrent(`Đã khóa quyền AI tại "${wsName}"`, `AI access disabled for "${wsName}"`)
       );
     } catch {
       setAllowedIds(prevIds);
-      onShowToast?.('Không thể cập nhật quyền AI lúc này. Vui lòng thử lại.');
+      onShowToast?.(trCurrent('Không thể cập nhật quyền AI lúc này. Vui lòng thử lại.', "Could not update AI permissions. Please try again."));
     }
   };
 
   const handleToggleTeam = async (ws: TeamWorkspaceSummary) => {
     if (!canManageTeam(ws)) {
-      onShowToast?.('Chỉ Trưởng nhóm hoặc Phó nhóm mới có thể thay đổi quyền AI của nhóm này.');
+      onShowToast?.(trCurrent('Chỉ Trưởng nhóm hoặc Phó nhóm mới có thể thay đổi quyền AI của nhóm này.', "Only the team owner or an admin can change AI permissions for this team."));
       return;
     }
     if (busyIds.includes(ws.id)) return;
@@ -109,12 +117,12 @@ export default function AiPrivacyModal({
       onTeamWorkspaceUpdated?.(updated);
       onShowToast?.(
         nextAllowed
-          ? `Đã cho phép AI truy cập nhóm "${ws.name}"`
-          : `Đã khóa quyền AI tại nhóm "${ws.name}"`
+          ? trCurrent(`Đã cho phép AI truy cập nhóm "${ws.name}"`, `AI access enabled for team "${ws.name}"`)
+          : trCurrent(`Đã khóa quyền AI tại nhóm "${ws.name}"`, `AI access disabled for team "${ws.name}"`)
       );
     } catch (err: any) {
       setAllowedIds(prevIds);
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể cập nhật quyền AI của nhóm.'));
+      onShowToast?.(formatApiErrorMessage(err, trCurrent('Không thể cập nhật quyền AI của nhóm.', "Could not update team AI permissions.")));
     } finally {
       setBusyIds((prev) => prev.filter((id) => id !== ws.id));
     }
@@ -131,10 +139,10 @@ export default function AiPrivacyModal({
           manageable.map((w) => teamWorkspaceService.updateAiPermission(w.id, true))
         );
         results.forEach((u) => onTeamWorkspaceUpdated?.(u));
-        onShowToast?.('Đã cho phép AI truy cập các không gian nhóm bạn quản lý.');
+        onShowToast?.(trCurrent('Đã cho phép AI truy cập các không gian nhóm bạn quản lý.', "AI access enabled for the team workspaces you manage."));
       } catch (err: any) {
         setAllowedIds(prevIds);
-        onShowToast?.(formatApiErrorMessage(err, 'Không thể lưu quyền AI của nhóm.'));
+        onShowToast?.(formatApiErrorMessage(err, trCurrent('Không thể lưu quyền AI của nhóm.', "Could not save team AI permissions.")));
       }
       return;
     }
@@ -145,10 +153,10 @@ export default function AiPrivacyModal({
     try {
       await aiPrivacyService.allowAll(workspaces);
       workspaces.forEach((w) => { w.aiAllowed = true; });
-      onShowToast?.('Đã cho phép AI truy cập tất cả không gian.');
+      onShowToast?.(trCurrent('Đã cho phép AI truy cập tất cả không gian.', "AI access enabled for all workspaces."));
     } catch {
       setAllowedIds(prevIds);
-      onShowToast?.('Không thể lưu quyền AI. Vui lòng thử lại.');
+      onShowToast?.(trCurrent('Không thể lưu quyền AI. Vui lòng thử lại.', "Could not save AI permissions. Please try again."));
     }
   };
 
@@ -157,7 +165,7 @@ export default function AiPrivacyModal({
       const keepId = activeTeamWorkspace?.id;
       const manageable = teamWorkspaces.filter((w) => canManageTeam(w));
       if (manageable.length === 0) {
-        onShowToast?.('Chỉ Trưởng nhóm hoặc Phó nhóm mới có thể thay đổi quyền AI.');
+        onShowToast?.(trCurrent('Chỉ Trưởng nhóm hoặc Phó nhóm mới có thể thay đổi quyền AI.', "Only team owners and admins can change AI permissions."));
         return;
       }
       const prevIds = allowedIds;
@@ -172,12 +180,12 @@ export default function AiPrivacyModal({
         results.forEach((u) => onTeamWorkspaceUpdated?.(u));
         onShowToast?.(
           activeTeamWorkspace && canManageTeam(activeTeamWorkspace)
-            ? `Chỉ giữ quyền AI tại nhóm "${activeTeamWorkspace.name}".`
-            : 'Đã khóa quyền AI trên các nhóm bạn quản lý.'
+            ? trCurrent(`Chỉ giữ quyền AI tại nhóm "${activeTeamWorkspace.name}".`, `AI access kept only for team "${activeTeamWorkspace.name}".`)
+            : trCurrent('Đã khóa quyền AI trên các nhóm bạn quản lý.', "AI access disabled for the teams you manage.")
         );
       } catch (err: any) {
         setAllowedIds(prevIds);
-        onShowToast?.(formatApiErrorMessage(err, 'Không thể lưu quyền AI của nhóm.'));
+        onShowToast?.(formatApiErrorMessage(err, trCurrent('Không thể lưu quyền AI của nhóm.', "Could not save team AI permissions.")));
       }
       return;
     }
@@ -190,12 +198,12 @@ export default function AiPrivacyModal({
       workspaces.forEach((w) => { w.aiAllowed = targetIds.includes(w.id); });
       onShowToast?.(
         activeWorkspace
-          ? `Chỉ cho phép AI tại "${activeWorkspace.name}".`
-          : 'Đã khóa quyền AI ở tất cả không gian.'
+          ? trCurrent(`Chỉ cho phép AI tại "${activeWorkspace.name}".`, `AI access enabled only for "${activeWorkspace.name}".`)
+          : trCurrent('Đã khóa quyền AI ở tất cả không gian.', "AI access disabled for all workspaces.")
       );
     } catch {
       setAllowedIds(prevIds);
-      onShowToast?.('Không thể lưu quyền AI. Vui lòng thử lại.');
+      onShowToast?.(trCurrent('Không thể lưu quyền AI. Vui lòng thử lại.', "Could not save AI permissions. Please try again."));
     }
   };
 
@@ -214,7 +222,7 @@ export default function AiPrivacyModal({
         className={`apm-shell${isClosing ? ' is-closing' : ''}`}
         role="dialog"
         aria-modal="true"
-        aria-label={isTeamMode ? 'Quyền AI truy cập Không gian nhóm' : 'Quyền AI truy cập Không gian'}
+        aria-label={isTeamMode ? tr('Quyền AI truy cập Không gian nhóm', "AI access to team workspaces") : tr('Quyền AI truy cập Không gian', "Workspace AI permissions")}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="apm-header">
@@ -224,16 +232,16 @@ export default function AiPrivacyModal({
             </div>
             <div style={{ minWidth: 0 }}>
               <h3 className="apm-title">
-                {isTeamMode ? 'Quyền AI truy cập Đội nhóm' : 'Quyền AI truy cập Không gian'}
+                {isTeamMode ? tr('Quyền AI truy cập Đội nhóm', "Team AI permissions") : tr('Quyền AI truy cập Không gian', "Workspace AI permissions")}
               </h3>
               <p className="apm-subtitle">
                 {isTeamMode
-                  ? 'Kiểm soát quyền Trợ lý AI đọc công việc và hỗ trợ phân công trong từng nhóm'
-                  : 'Kiểm soát dữ liệu mà Trợ lý AI được đọc và xếp lịch'}
+                  ? tr('Kiểm soát quyền Trợ lý AI đọc công việc và hỗ trợ phân công trong từng nhóm', "Control whether the AI assistant can read tasks and suggest assignments in each team")
+                  : tr('Kiểm soát dữ liệu mà Trợ lý AI được đọc và xếp lịch', "Control which data the AI assistant can read and schedule")}
               </p>
             </div>
           </div>
-          <button type="button" className="apm-close-btn" onClick={onClose} title="Đóng" aria-label="Đóng">
+          <button type="button" className="apm-close-btn" onClick={onClose} title={tr("Đóng", "Close")} aria-label={tr("Đóng", "Close")}>
             <X size={17} />
           </button>
         </div>
@@ -244,11 +252,11 @@ export default function AiPrivacyModal({
             <span>
               {isTeamMode ? (
                 <>
-                  Nhóm bị <strong>khóa quyền</strong> sẽ được cách ly hoàn toàn: Trợ lý AI không đọc công việc và không tạo đầu việc trong nhóm đó.
+                  {tr("Nhóm bị", "Teams with")} <strong>{tr("khóa quyền", "AI access disabled")}</strong> {tr("sẽ được cách ly hoàn toàn: Trợ lý AI không đọc công việc và không tạo đầu việc trong nhóm đó.", "are isolated: the AI assistant cannot read or create tasks in those teams.")}
                 </>
               ) : (
                 <>
-                  Không gian bị <strong>khóa quyền</strong> sẽ được cách ly hoàn toàn: AI không đọc công việc và không tự xếp lịch vào đó.
+                  {tr("Không gian bị", "Workspaces with")} <strong>{tr("khóa quyền", "AI access disabled")}</strong> {tr("sẽ được cách ly hoàn toàn: AI không đọc công việc và không tự xếp lịch vào đó.", "are isolated: AI cannot read tasks or automatically schedule anything there.")}
                 </>
               )}
             </span>
@@ -256,15 +264,17 @@ export default function AiPrivacyModal({
 
           <div className="apm-toolbar">
             <span className="apm-count">
-              Đang cho phép <strong>{allowedCount}/{itemsCount}</strong> {isTeamMode ? 'nhóm' : 'không gian'}
+              {tr("Đang cho phép", "AI access enabled for")} <strong>{allowedCount}/{itemsCount}</strong> {isTeamMode
+                 ? tr('nhóm', itemsCount === 1 ? 'team' : 'teams')
+                 : tr('không gian', itemsCount === 1 ? 'workspace' : 'workspaces')}
             </span>
             {hasAnyManageableTeam && itemsCount > 0 && (
               <div className="apm-quick-actions">
                 <button type="button" className="apm-quick-btn" onClick={handleAllowAll}>
-                  Cho phép tất cả
+                  {tr("Cho phép tất cả", "Allow all")}
                 </button>
                 <button type="button" className="apm-quick-btn" onClick={handleLockAllExceptCurrent}>
-                  Chỉ hiện tại
+                  {tr("Chỉ hiện tại", "Only current")}
                 </button>
               </div>
             )}
@@ -274,7 +284,7 @@ export default function AiPrivacyModal({
             {isTeamMode ? (
               teamWorkspaces.length === 0 ? (
                 <div style={{ padding: '18px 8px', textAlign: 'center', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                  Bạn chưa tham gia không gian nhóm nào.
+                  {tr("Bạn chưa tham gia không gian nhóm nào.", "You haven't joined a team workspace yet.")}
                 </div>
               ) : (
                 teamWorkspaces.map((ws) => {
@@ -293,18 +303,18 @@ export default function AiPrivacyModal({
                             <span className="apm-ws-name" title={`${ws.name} (${ws.projectKey})`}>
                               {ws.name}
                             </span>
-                            {isCurrent && <span className="apm-current-tag">Đang chọn</span>}
+                            {isCurrent && <span className="apm-current-tag">{tr("Đang chọn", "Current")}</span>}
                           </div>
                           <div className="apm-ws-status">
                             {isAllowed ? (
                               <>
                                 <ShieldCheck size={12} />
-                                <span>Cho phép AI hỗ trợ nhóm{!canManage ? ' · Thành viên' : ''}</span>
+                                <span>{tr("Cho phép AI hỗ trợ nhóm", "AI can assist this team")}{!canManage ? tr(' · Thành viên', " · Member") : ''}</span>
                               </>
                             ) : (
                               <>
                                 <ShieldAlert size={12} />
-                                <span>Đã khóa với AI{!canManage ? ' · Chỉ Trưởng/Phó nhóm' : ''}</span>
+                                <span>{tr("Đã khóa với AI", "AI access disabled")}{!canManage ? tr(' · Chỉ Trưởng/Phó nhóm', " · Owner or admin only") : ''}</span>
                               </>
                             )}
                           </div>
@@ -319,12 +329,13 @@ export default function AiPrivacyModal({
                         style={{ opacity: canManage ? 1 : 0.55, cursor: canManage ? 'pointer' : 'not-allowed' }}
                         className={`apm-switch${isAllowed ? ' is-on' : ''}`}
                         onClick={() => handleToggleTeam(ws)}
+                        aria-label={tr(`Quyền AI: ${ws.name}`, `AI access: ${ws.name}`)}
                         title={
                           !canManage
-                            ? 'Chỉ Trưởng nhóm hoặc Phó nhóm mới có thể thay đổi quyền AI'
+                            ? tr('Chỉ Trưởng nhóm hoặc Phó nhóm mới có thể thay đổi quyền AI', "Only team owners and admins can change AI permissions")
                             : isAllowed
-                              ? 'Khóa quyền AI của nhóm'
-                              : 'Cho phép AI truy cập nhóm'
+                              ? tr('Khóa quyền AI của nhóm', "Disable AI access for this team")
+                              : tr('Cho phép AI truy cập nhóm', "Enable AI access for this team")
                         }
                       >
                         <span className="apm-switch-thumb">
@@ -353,18 +364,18 @@ export default function AiPrivacyModal({
                       <div className="apm-ws-info">
                         <div className="apm-ws-name-row">
                           <span className="apm-ws-name" title={ws.name}>{ws.name}</span>
-                          {isCurrent && <span className="apm-current-tag">Đang chọn</span>}
+                          {isCurrent && <span className="apm-current-tag">{tr("Đang chọn", "Current")}</span>}
                         </div>
                         <div className="apm-ws-status">
                           {isAllowed ? (
                             <>
                               <ShieldCheck size={12} />
-                              <span>Cho phép đọc & lên lịch</span>
+                              <span>{tr("Cho phép đọc & lên lịch", "AI can read and schedule tasks")}</span>
                             </>
                           ) : (
                             <>
                               <ShieldAlert size={12} />
-                              <span>Đã khóa với AI</span>
+                              <span>{tr("Đã khóa với AI", "AI access disabled")}</span>
                             </>
                           )}
                         </div>
@@ -377,7 +388,8 @@ export default function AiPrivacyModal({
                       aria-checked={isAllowed}
                       className={`apm-switch${isAllowed ? ' is-on' : ''}`}
                       onClick={() => handleTogglePersonal(ws.id)}
-                      title={isAllowed ? 'Khóa quyền AI' : 'Cho phép AI truy cập'}
+                      aria-label={tr(`Quyền AI: ${ws.name}`, `AI access: ${ws.name}`)}
+                      title={isAllowed ? tr('Khóa quyền AI', "Disable AI access") : tr('Cho phép AI truy cập', "Enable AI access")}
                     >
                       <span className="apm-switch-thumb">
                         {isAllowed ? (
@@ -396,7 +408,7 @@ export default function AiPrivacyModal({
 
         <div className="apm-footer">
           <button type="button" className="apm-done-btn" onClick={onClose}>
-            Hoàn tất
+            {tr("Hoàn tất", "Done")}
           </button>
         </div>
       </div>

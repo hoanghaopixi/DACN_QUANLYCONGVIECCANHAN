@@ -1,3 +1,4 @@
+import { isEnglishActive } from '../i18n/locale';
 import { EisenhowerQuadrant, Priority } from '../types';
 
 export interface EisenhowerInput {
@@ -105,14 +106,15 @@ export function classifyEisenhower(input: EisenhowerInput): EisenhowerResult {
   const isUrgent = urgencyScore >= 5;
   const isImportant = importanceScore >= 5;
 
+  const isEnglish = isEnglishActive();
   if (isUrgent && isImportant) {
-    return { quadrant: 'DO_FIRST', isUrgent, isImportant, reason: 'Q1 · Quan trọng & gấp' };
+    return { quadrant: 'DO_FIRST', isUrgent, isImportant, reason: isEnglish ? 'Q1 · Important & urgent' : 'Q1 · Quan trọng & gấp' };
   }
   if (isImportant) {
-    return { quadrant: 'SCHEDULE', isUrgent, isImportant, reason: 'Q2 · Quan trọng, nên lên lịch' };
+    return { quadrant: 'SCHEDULE', isUrgent, isImportant, reason: isEnglish ? 'Q2 · Important; schedule it' : 'Q2 · Quan trọng, nên lên lịch' };
   }
   if (isUrgent) {
-    return { quadrant: 'DELEGATE', isUrgent, isImportant, reason: 'Q3 · Gấp, ít quan trọng' };
+    return { quadrant: 'DELEGATE', isUrgent, isImportant, reason: isEnglish ? 'Q3 · Urgent, less important' : 'Q3 · Gấp, ít quan trọng' };
   }
-  return { quadrant: 'DONT_DO', isUrgent, isImportant, reason: 'Q4 · Không gấp, ít quan trọng' };
+  return { quadrant: 'DONT_DO', isUrgent, isImportant, reason: isEnglish ? 'Q4 · Not urgent, less important' : 'Q4 · Không gấp, ít quan trọng' };
 }

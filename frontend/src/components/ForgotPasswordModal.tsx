@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useLanguage } from '../i18n/LanguageContext';
+import { authErrorFeedback, authFeedback, authText, type AuthFeedback } from '../utils/authValidation';
+import React, { useState, useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Mail, KeyRound, Lock, ArrowRight, CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
 import { authService } from '../services/authService';
@@ -17,6 +19,9 @@ export default function ForgotPasswordModal({
   onClose,
   onSuccessReturnToLogin,
 }: ForgotPasswordModalProps) {
+  const { isEnglish } = useLanguage();
+  const inputId = useId();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 200);
 
   // Step 1: 'email', Step 2: 'otp_and_reset', Step 3: 'success'
@@ -26,7 +31,8 @@ export default function ForgotPasswordModal({
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [errorFeedback, setError] = useState<AuthFeedback | null>(null);
+  const error = errorFeedback?.();
   const [countdown, setCountdown] = useState(0);
   const backdropMouseDownRef = useRef(false);
 
@@ -37,7 +43,7 @@ export default function ForgotPasswordModal({
       setOtp('');
       setNewPassword('');
       setConfirmPassword('');
-      setError('');
+      setError(null);
       setCountdown(0);
       backdropMouseDownRef.current = false;
       return;
@@ -70,14 +76,14 @@ export default function ForgotPasswordModal({
 
   const handleSendOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    setError(null);
     const trimmedEmail = email.trim();
     if (!trimmedEmail) {
-      setError('Vui lòng nhập email đăng ký tài khoản');
+      setError(() => authFeedback('Vui lòng nhập email đăng ký tài khoản', 'Enter the email address associated with your account.'));
       return;
     }
     if (!/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(trimmedEmail)) {
-      setError('Định dạng email không hợp lệ (ví dụ: yourname@gmail.com)');
+      setError(() => authFeedback('Định dạng email không hợp lệ (ví dụ: yourname@gmail.com)', 'Enter a valid email address (e.g., yourname@gmail.com).'));
       return;
     }
 
@@ -88,11 +94,10 @@ export default function ForgotPasswordModal({
         setCountdown(60);
         setStep('otp_and_reset');
       } else {
-        setError(res.message || 'Không thể gửi mã OTP. Vui lòng thử lại sau.');
+        setError(() => authFeedback('Không thể gửi mã OTP. Vui lòng thử lại sau.', 'Could not send the verification code. Please try again later.', res.message));
       }
     } catch (err: any) {
-      const msg = formatApiErrorMessage(err, 'Gửi OTP thất bại. Vui lòng kiểm tra lại email.');
-      setError(msg);
+      setError(() => authErrorFeedback(err, formatApiErrorMessage, authFeedback('Gửi OTP thất bại. Vui lòng kiểm tra lại email.', 'Could not send the verification code. Check your email address and try again.')));
     } finally {
       setIsLoading(false);
     }
@@ -100,7 +105,7 @@ export default function ForgotPasswordModal({
 
   const handleResendOtp = async () => {
     if (countdown > 0 || isLoading) return;
-    setError('');
+    setError(null);
     try {
       setIsLoading(true);
       const res = await authService.forgotPassword(email.trim());
@@ -108,8 +113,7 @@ export default function ForgotPasswordModal({
         setCountdown(60);
       }
     } catch (err: any) {
-      const msg = formatApiErrorMessage(err, 'Không thể gửi lại mã OTP.');
-      setError(msg);
+      setError(() => authErrorFeedback(err, formatApiErrorMessage, authFeedback('Không thể gửi lại mã OTP.', 'Could not resend the verification code.')));
     } finally {
       setIsLoading(false);
     }
@@ -117,23 +121,23 @@ export default function ForgotPasswordModal({
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    setError(null);
     const trimmedOtp = otp.trim();
     if (!trimmedOtp || trimmedOtp.length < 6) {
-      setError('Vui lòng nhập đủ 6 chữ số mã OTP đã gửi qua Gmail');
+      setError(() => authFeedback('Vui lòng nhập đủ 6 chữ số mã OTP đã gửi qua Gmail', 'Enter all 6 digits of the code sent to your Gmail inbox.'));
       return;
     }
     if (!newPassword || newPassword.length < 8) {
-      setError('Mật khẩu mới phải có tối thiểu 8 ký tự');
+      setError(() => authFeedback('Mật khẩu mới phải có tối thiểu 8 ký tự', 'Your new password must be at least 8 characters long.'));
       return;
     }
     const pwdCheck = validatePassword(newPassword);
     if (!pwdCheck.isValid) {
-      setError(pwdCheck.message || 'Mật khẩu mới không hợp lệ');
+      setError(() => () => pwdCheck.message || authText('Mật khẩu mới không hợp lệ', 'The new password is invalid.'));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setError('Mật khẩu nhập lại không trùng khớp');
+      setError(() => authFeedback('Mật khẩu nhập lại không trùng khớp', 'The passwords do not match.'));
       return;
     }
 
@@ -147,11 +151,10 @@ export default function ForgotPasswordModal({
       if (res.success) {
         setStep('success');
       } else {
-        setError(res.message || 'Đặt lại mật khẩu không thành công.');
+        setError(() => authFeedback('Đặt lại mật khẩu không thành công.', 'Could not reset your password.', res.message));
       }
     } catch (err: any) {
-      const msg = formatApiErrorMessage(err, 'Mã OTP không đúng hoặc đã hết hạn.');
-      setError(msg);
+      setError(() => authErrorFeedback(err, formatApiErrorMessage, authFeedback('Mã OTP không đúng hoặc đã hết hạn.', 'The verification code is incorrect or has expired.')));
     } finally {
       setIsLoading(false);
     }
@@ -233,16 +236,17 @@ export default function ForgotPasswordModal({
             </div>
             <div>
               <h3 style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--text)', margin: 0 }}>
-                {step === 'success' ? 'Hoàn tất' : 'Khôi phục mật khẩu'}
+                {step === 'success' ? tr('Hoàn tất', 'Done') : tr('Khôi phục mật khẩu', 'Reset your password')}
               </h3>
               <p style={{ fontSize: '0.76rem', color: 'var(--text-3)', margin: '2px 0 0' }}>
-                Xác thực mã OTP gửi về hòm thư Gmail của bạn
+                {tr('Xác thực mã OTP gửi về hòm thư Gmail của bạn', 'Verify the code sent to your Gmail inbox')}
               </p>
             </div>
           </div>
 
           <button
             onClick={onClose}
+            aria-label={tr('Đóng', 'Close')}
             style={{
               width: 32,
               height: 32,
@@ -287,7 +291,7 @@ export default function ForgotPasswordModal({
           {step === 'email' && (
             <form onSubmit={handleSendOtp} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div>
-                <label
+                <label htmlFor={`${inputId}-email`}
                   style={{
                     display: 'block',
                     fontSize: '0.82rem',
@@ -296,7 +300,7 @@ export default function ForgotPasswordModal({
                     marginBottom: 6,
                   }}
                 >
-                  Email tài khoản
+                  {tr('Email tài khoản', 'Account email')}
                 </label>
                 <div style={{ position: 'relative' }}>
                   <Mail
@@ -310,6 +314,7 @@ export default function ForgotPasswordModal({
                     }}
                   />
                   <input
+                    id={`${inputId}-email`}
                     type="email"
                     required
                     placeholder="name@example.com"
@@ -328,7 +333,7 @@ export default function ForgotPasswordModal({
                   />
                 </div>
                 <p style={{ fontSize: '0.74rem', color: 'var(--text-3)', margin: '6px 0 0' }}>
-                  Mã xác thực gồm 6 chữ số sẽ được gửi đến email này (hiệu lực trong 5 phút).
+                  {tr('Mã xác thực gồm 6 chữ số sẽ được gửi đến email này (hiệu lực trong 5 phút).', 'A 6-digit verification code will be sent to this address. It expires in 5 minutes.')}
                 </p>
               </div>
 
@@ -352,7 +357,7 @@ export default function ForgotPasswordModal({
                   gap: 8,
                 }}
               >
-                {isLoading ? 'Đang gửi mã...' : 'Gửi mã OTP qua Gmail'}
+                {isLoading ? tr('Đang gửi mã...', 'Sending code...') : tr('Gửi mã OTP qua Gmail', 'Send code via Gmail')}
                 <ArrowRight size={16} />
               </button>
             </form>
@@ -373,7 +378,7 @@ export default function ForgotPasswordModal({
                   alignItems: 'center',
                 }}
               >
-                <span>Mã đã gửi tới: <strong>{email}</strong></span>
+                <span>{tr('Mã đã gửi tới:', 'Code sent to:')}{' '}<strong>{email}</strong></span>
                 <button
                   type="button"
                   onClick={handleResendOtp}
@@ -391,12 +396,12 @@ export default function ForgotPasswordModal({
                   }}
                 >
                   <RefreshCw size={12} />
-                  {countdown > 0 ? `Gửi lại (${countdown}s)` : 'Gửi lại mã'}
+                  {countdown > 0 ? tr(`Gửi lại (${countdown}s)`, `Resend (${countdown}s)`) : tr('Gửi lại mã', 'Resend code')}
                 </button>
               </div>
 
               <div>
-                <label
+                <label htmlFor={`${inputId}-otp`}
                   style={{
                     display: 'block',
                     fontSize: '0.8rem',
@@ -405,13 +410,14 @@ export default function ForgotPasswordModal({
                     marginBottom: 6,
                   }}
                 >
-                  Mã OTP 6 chữ số
+                  {tr('Mã OTP 6 chữ số', '6-digit verification code')}
                 </label>
                 <input
+                  id={`${inputId}-otp`}
                   type="text"
                   maxLength={6}
                   required
-                  placeholder="Nhập 6 số..."
+                  placeholder={tr('Nhập 6 số...', 'Enter 6 digits...')}
                   value={otp}
                   onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
                   style={{
@@ -431,7 +437,7 @@ export default function ForgotPasswordModal({
               </div>
 
               <div>
-                <label
+                <label htmlFor={`${inputId}-password`}
                   style={{
                     display: 'block',
                     fontSize: '0.8rem',
@@ -440,7 +446,7 @@ export default function ForgotPasswordModal({
                     marginBottom: 6,
                   }}
                 >
-                  Mật khẩu mới
+                  {tr('Mật khẩu mới', 'New password')}
                 </label>
                 <div style={{ position: 'relative' }}>
                   <Lock
@@ -454,9 +460,10 @@ export default function ForgotPasswordModal({
                     }}
                   />
                   <input
+                    id={`${inputId}-password`}
                     type="password"
                     required
-                    placeholder="Tối thiểu 8 ký tự..."
+                    placeholder={tr('Tối thiểu 8 ký tự...', 'At least 8 characters...')}
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     style={{
@@ -474,7 +481,7 @@ export default function ForgotPasswordModal({
               </div>
 
               <div>
-                <label
+                <label htmlFor={`${inputId}-confirm`}
                   style={{
                     display: 'block',
                     fontSize: '0.8rem',
@@ -483,7 +490,7 @@ export default function ForgotPasswordModal({
                     marginBottom: 6,
                   }}
                 >
-                  Xác nhận lại mật khẩu mới
+                  {tr('Xác nhận lại mật khẩu mới', 'Confirm new password')}
                 </label>
                 <div style={{ position: 'relative' }}>
                   <Lock
@@ -497,9 +504,10 @@ export default function ForgotPasswordModal({
                     }}
                   />
                   <input
+                    id={`${inputId}-confirm`}
                     type="password"
                     required
-                    placeholder="Nhập lại mật khẩu mới..."
+                    placeholder={tr('Nhập lại mật khẩu mới...', 'Re-enter your new password...')}
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     style={{
@@ -532,7 +540,7 @@ export default function ForgotPasswordModal({
                     cursor: 'pointer',
                   }}
                 >
-                  Quay lại
+                  {tr('Quay lại', 'Back')}
                 </button>
                 <button
                   type="submit"
@@ -550,7 +558,7 @@ export default function ForgotPasswordModal({
                     opacity: isLoading ? 0.7 : 1,
                   }}
                 >
-                  {isLoading ? 'Đang cập nhật...' : 'Đặt lại mật khẩu'}
+                  {isLoading ? tr('Đang cập nhật...', 'Updating...') : tr('Đặt lại mật khẩu', 'Reset password')}
                 </button>
               </div>
             </form>
@@ -575,10 +583,10 @@ export default function ForgotPasswordModal({
                 <CheckCircle2 size={30} />
               </div>
               <h4 style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text)', margin: '0 0 6px' }}>
-                Đổi mật khẩu thành công!
+                {tr('Đổi mật khẩu thành công!', 'Password changed successfully!')}
               </h4>
               <p style={{ fontSize: '0.84rem', color: 'var(--text-3)', margin: '0 0 20px', lineHeight: 1.5 }}>
-                Mật khẩu mới của bạn đã được cập nhật an toàn. Bây giờ bạn có thể đăng nhập bằng mật khẩu mới.
+                {tr('Mật khẩu mới của bạn đã được cập nhật an toàn. Bây giờ bạn có thể đăng nhập bằng mật khẩu mới.', 'Your password has been updated. You can now sign in with your new password.')}
               </p>
               <button
                 type="button"
@@ -600,7 +608,7 @@ export default function ForgotPasswordModal({
                   cursor: 'pointer',
                 }}
               >
-                Đăng nhập ngay
+                {tr('Đăng nhập ngay', 'Sign in')}
               </button>
             </div>
           )}

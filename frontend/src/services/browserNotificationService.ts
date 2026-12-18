@@ -1,4 +1,6 @@
-import { NotificationItem } from './notificationService';
+import type { NotificationItem } from './notificationService';
+import { isEnglishActive } from '../i18n/locale';
+import { localizeNotificationText } from '../i18n/notificationText';
 import { TimeBlock } from '../types';
 
 export type BrowserNotifPermission = NotificationPermission | 'unsupported';
@@ -194,9 +196,10 @@ export const browserNotificationService = {
         continue;
       }
       if (pushed < 3) {
+        const text = localizeNotificationText(item, isEnglishActive());
         await this.sendOsNotification({
-          title: `SmartTask · ${item.title}`,
-          body: item.message,
+          title: `SmartTask · ${text.title}`,
+          body: text.message,
           tag: `smarttask-notif-${item.id}`,
           taskId: item.taskId,
         });

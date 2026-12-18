@@ -9,6 +9,7 @@ import { authService } from '../services/authService';
 import { realtimeService } from '../services/realtimeService';
 import { formatDateDDMMYYYY } from '../utils/dateTimeFormat';
 import { useLanguage } from '../i18n/LanguageContext';
+import { localizeNotificationText } from '../i18n/notificationText';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 import './NotificationDropdown.css';
 
@@ -224,7 +225,7 @@ export default function NotificationDropdown({
       className={`notif-panel${isExiting ? ' is-exiting' : ''}`}
       onClick={(e) => e.stopPropagation()}
       role="dialog"
-      aria-label="Thông báo"
+      aria-label={isEnglish ? 'Notifications panel' : 'Bảng thông báo'}
     >
       {/* Header */}
       <div className="notif-header">
@@ -254,8 +255,8 @@ export default function NotificationDropdown({
             className="notif-icon-btn"
             onClick={() => void fetchNotifications('evaluate')}
             disabled={isEvaluating}
-            title="Quét & cập nhật thông báo theo lịch trình mới nhất"
-            aria-label="Quét lại thông báo"
+            title={isEnglish ? 'Check for schedule notifications' : 'Quét & cập nhật thông báo theo lịch trình mới nhất'}
+            aria-label={isEnglish ? 'Scan for notifications' : 'Quét lại thông báo'}
           >
             <RefreshCw size={14} className={isEvaluating ? 'auth-spin' : undefined} />
           </button>
@@ -265,8 +266,8 @@ export default function NotificationDropdown({
               type="button"
               className="notif-icon-btn is-danger"
               onClick={handleClearAll}
-              title="Xóa tất cả thông báo"
-              aria-label="Xóa tất cả thông báo"
+              title={isEnglish ? 'Delete all notifications' : 'Xóa tất cả thông báo'}
+              aria-label={isEnglish ? 'Delete all notifications' : 'Xóa tất cả thông báo'}
             >
               <Trash2 size={14} />
             </button>
@@ -276,8 +277,8 @@ export default function NotificationDropdown({
             type="button"
             className="notif-icon-btn"
             onClick={onClose}
-            title="Đóng bảng thông báo"
-            aria-label="Đóng"
+            title={isEnglish ? 'Close notifications' : 'Đóng bảng thông báo'}
+            aria-label={isEnglish ? 'Close notifications panel' : 'Đóng bảng thông báo'}
           >
             <X size={15} />
           </button>
@@ -325,12 +326,13 @@ export default function NotificationDropdown({
           visibleNotifications.map((item) => {
             const kind = getKindMeta(item.type, t);
             const isLockedNotice = item.taskId != null && Boolean(lockedTaskIds?.has(item.taskId));
-            const cleanTitle = isLockedNotice
-              ? (isEnglish ? 'Locked schedule reminder' : 'Nhắc nhở lịch trình đã khóa')
-              : stripLeadingEmojis(item.title);
-            const cleanMessage = isLockedNotice
-              ? (isEnglish ? 'Unlock this schedule to inspect its details.' : 'Mở khóa lịch trình để xem nội dung chi tiết.')
-              : stripLeadingEmojis(item.message);
+            const text = isLockedNotice ? null : localizeNotificationText(item, isEnglish);
+            const cleanTitle = text
+              ? stripLeadingEmojis(text.title)
+              : (isEnglish ? 'Locked schedule reminder' : 'Nhắc nhở lịch trình đã khóa');
+            const cleanMessage = text
+              ? stripLeadingEmojis(text.message)
+              : (isEnglish ? 'Unlock this schedule to inspect its details.' : 'Mở khóa lịch trình để xem nội dung chi tiết.');
 
             return (
               <div

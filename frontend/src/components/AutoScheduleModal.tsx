@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { useLanguage } from '../i18n/LanguageContext';
 import {
   X, Sparkles, CheckCircle2,
   Loader2, Zap
@@ -9,6 +10,62 @@ import { autoScheduleService } from '../services/autoScheduleService';
 import { aiPrivacyService } from '../services/aiPrivacyService';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 import { formatApiErrorMessage } from '../utils/apiErrorHandler';
+
+// The optimizer returns fixed server copy, not Gemini text. Adapt only known
+// templates at display time; leave any unfamiliar response unchanged.
+const timeOfDay: Record<string, string> = {
+  'buổi sáng': 'morning', 'buổi chiều': 'afternoon', 'buổi tối': 'evening', 'cả ngày': 'all day',
+};
+
+function englishScheduleSummary(message: string, date: string) {
+  const weekend = /^Cuối tuần \(\d{2}\/\d{2}\/\d{4}\): đã xếp (\d+) hoạt động cá nhân, sức khỏe hoặc giải trí theo khoảng nghỉ (\d+) phút; còn (\d+) việc chưa có khung phù hợp\.$/.exec(message);
+  if (weekend) {
+    const [, scheduled, buffer, remaining] = weekend;
+    return `Weekend (${date}): Scheduled ${scheduled} personal, health, or leisure ${scheduled === '1' ? 'activity' : 'activities'} with a ${buffer}-minute buffer. No suitable slot was found for ${remaining} ${remaining === '1' ? 'task' : 'tasks'}.`;
+  }
+  if (/^Ngày \d{2}\/\d{2}\/\d{4} không nằm trong ngày làm việc đã cài đặt\. Lịch cố định được giữ nguyên; không xếp thêm việc linh hoạt\.$/.test(message)) {
+    return `${date} is not one of your working days. Fixed entries are unchanged and no flexible tasks were added.`;
+  }
+  const workday = /^Đã xếp (\d+) việc cho ngày \d{2}\/\d{2}\/\d{4} theo hạn chót, mức ưu tiên và ma trận Eisenhower; việc cần tập trung được ưu tiên vào khung hiệu suất cao \((buổi sáng|buổi chiều|buổi tối|cả ngày)\)\. Đã chừa (\d+) phút giữa các phiên; còn (\d+) việc chưa có khung phù hợp\.$/.exec(message);
+  if (workday) {
+    const [, scheduled, peak, buffer, remaining] = workday;
+    return `Scheduled ${scheduled} ${scheduled === '1' ? 'task' : 'tasks'} for ${date} by deadline, priority, and Eisenhower quadrant. Focus tasks favor your peak hours (${timeOfDay[peak]}). A ${buffer}-minute buffer separates sessions. No suitable slot was found for ${remaining} ${remaining === '1' ? 'task' : 'tasks'}.`;
+  }
+  return message;
+}
+
+const optimizerSentences = new Map([
+  ['Giữ nguyên khung giờ cố định đã chọn.', 'Kept the selected fixed time slot.'],
+  ['Đã tự động dời khung giờ cố định bị trùng sang khoảng trống khả dụng (theo thiết lập Quyền AI).', 'Moved the conflicting fixed entry to an open slot, as allowed by AI permissions.'],
+  ['Ưu tiên đầu ngày cho việc khẩn cấp và quan trọng (Q1).', 'Prioritized this urgent and important task early in the day (Q1).'],
+  ['Xếp việc Q3 sau các nhiệm vụ ưu tiên cao.', 'Scheduled this Q3 task after higher-priority tasks.'],
+  ['Xếp việc Q4 sau khi đã phân bổ các nhiệm vụ ưu tiên hơn.', 'Scheduled this Q4 task after higher-priority tasks.'],
+  ['Xếp theo mức ưu tiên và khung giờ còn trống.', 'Scheduled by priority and available time.'],
+  ['Mức ưu tiên khẩn cấp.', 'Urgent priority.'],
+  ['Mức ưu tiên cao.', 'High priority.'],
+  ['Không còn khung trống trước hạn chót, đã xếp vào khung sớm nhất có thể.', 'No slot was available before the deadline, so the earliest available slot was used.'],
+  ['Đảm bảo hoàn thành trước hạn chót trong ngày.', 'Scheduled to finish before the deadline that day.'],
+  ['Ưu tiên khung giờ hiệu suất cao đã cài đặt.', 'Prioritized your configured peak hours.'],
+]);
+
+function englishSlotRationale(message: string) {
+  if (!message) return message;
+  const sentences = message.split(/(?<=\.) /);
+  const translated = sentences.map((sentence) => {
+    const fixed = optimizerSentences.get(sentence);
+    if (fixed) return fixed;
+    const priority = /^Dành khung (buổi sáng|buổi chiều|buổi tối) cho việc quan trọng cần lên lịch \(Q2\)\.$/.exec(sentence);
+    if (priority) return `Reserved a ${timeOfDay[priority[1]]} slot for this important task (Q2).`;
+    const session = /^Tự động chia nhỏ công việc dài \(Phiên (\d+), (\d+) phút\)\.$/.exec(sentence);
+    if (session) return `Split this long task into sessions (session ${session[1]}, ${session[2]} min).`;
+    const learned = /^Khớp thói quen lịch sử AI \(~(\d{2}:00)\)\.$/.exec(sentence);
+    if (learned) return `Matches your scheduling history (around ${learned[1]}).`;
+    const deadline = /^Hạn chót: (\d{2})\/(\d{2})\/(\d{4}) (\d{2}:\d{2})\.$/.exec(sentence);
+    if (deadline) return `Deadline: ${deadline[2]}/${deadline[1]}/${deadline[3]} at ${deadline[4]}.`;
+    return sentence;
+  });
+  return translated.join(' ');
+}
 
 interface AutoScheduleModalProps {
   isOpen: boolean;
@@ -25,6 +82,11 @@ export default function AutoScheduleModal({
   onApplied,
   onShowToast,
 }: AutoScheduleModalProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
+  const isEnglishRef = useRef(isEnglish);
+  isEnglishRef.current = isEnglish;
+  const trCurrent = (vi: string, en: string) => isEnglishRef.current ? en : vi;
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 220);
 
   const getTodayStr = () => {
@@ -104,7 +166,7 @@ export default function AutoScheduleModal({
 
   const handleGeneratePreview = async () => {
     if (!isWorkspaceAllowed) {
-      onShowToast('Không gian này đang bị khóa quyền riêng tư để bảo vệ dữ liệu bí mật.');
+      onShowToast(trCurrent('Không gian này đang bị khóa quyền riêng tư để bảo vệ dữ liệu bí mật.', "AI access is disabled for this workspace to protect private data."));
       return;
     }
     setIsLoading(true);
@@ -119,13 +181,13 @@ export default function AutoScheduleModal({
       setPreviewResult(res);
       setPreviewContext(context);
       if (res.proposals.length === 0) {
-        onShowToast('Không có công việc nào cần xếp lịch hoặc không còn khoảng trống phù hợp!');
+        onShowToast(trCurrent('Không có công việc nào cần xếp lịch hoặc không còn khoảng trống phù hợp!', "There are no tasks to schedule or no suitable time slots left."));
       } else {
-        onShowToast(`Đã tìm thấy ${res.proposals.length} vị trí sắp xếp tối ưu!`);
+        onShowToast(trCurrent(`Đã tìm thấy ${res.proposals.length} vị trí sắp xếp tối ưu!`, `Found ${res.proposals.length} suitable time ${res.proposals.length === 1 ? 'slot' : 'slots'}!`));
       }
     } catch (err) {
       console.error('Lỗi khi chạy tự động xếp lịch:', err);
-      onShowToast(formatApiErrorMessage(err, 'Lỗi khi gọi trợ lý AI xếp lịch!'));
+      onShowToast(formatApiErrorMessage(err, trCurrent('Lỗi khi gọi trợ lý AI xếp lịch!', "Could not generate an AI schedule preview.")));
     } finally {
       setIsLoading(false);
     }
@@ -144,19 +206,23 @@ export default function AutoScheduleModal({
       if (!appliedResult.applied || !appliedResult.scheduledCount) {
         setPreviewResult(null);
         setPreviewContext(null);
-        onShowToast('Lịch đã thay đổi nên kế hoạch cũ không còn áp dụng được. Hãy tạo bản xem trước mới nhé.');
+        onShowToast(trCurrent('Lịch đã thay đổi nên kế hoạch cũ không còn áp dụng được. Hãy tạo bản xem trước mới nhé.', "Your calendar changed, so this plan no longer applies. Generate a new preview."));
         return;
       }
-      onShowToast(`🎉 Đã áp dụng ${appliedResult.scheduledCount || 0} công việc vào lịch trình thành công!`);
+      onShowToast(trCurrent(`🎉 Đã áp dụng ${appliedResult.scheduledCount || 0} công việc vào lịch trình thành công!`, `🎉 Scheduled ${appliedResult.scheduledCount || 0} ${appliedResult.scheduledCount === 1 ? 'task' : 'tasks'} successfully!`));
       onApplied();
       onClose();
     } catch (err) {
       console.error('Lỗi khi áp dụng lịch trình:', err);
-      onShowToast(formatApiErrorMessage(err, 'Không thể áp dụng lịch trình lúc này. Vui lòng thử lại!'));
+      onShowToast(formatApiErrorMessage(err, trCurrent('Không thể áp dụng lịch trình lúc này. Vui lòng thử lại!', "Could not apply the schedule. Please try again.")));
     } finally {
       setIsApplying(false);
     }
   };
+
+  const displayDate = (date: string) => isEnglish
+    ? new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+    : date;
 
   const formatSlotTime = (startStr: string, endStr: string) => {
     const s = new Date(startStr);
@@ -194,6 +260,9 @@ export default function AutoScheduleModal({
         onMouseDown={() => {
           backdropMouseDownRef.current = false;
         }}
+        role="dialog"
+        aria-modal="true"
+        aria-label={tr('Tự động xếp lịch thông minh 1 chạm', 'One-click AI scheduling')}
         onClick={(e) => e.stopPropagation()}
         style={{
           background: 'var(--surface)',
@@ -239,10 +308,10 @@ export default function AutoScheduleModal({
             </div>
             <div>
               <h2 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--text)' }}>
-                Tự động xếp lịch thông minh 1 chạm
+                {tr("Tự động xếp lịch thông minh 1 chạm", "One-click AI scheduling")}
               </h2>
               <p style={{ fontSize: '0.78rem', color: 'var(--text-3)' }}>
-                AI phân tích thời gian trống và xếp việc theo Ma trận Eisenhower & Giờ làm việc.
+                {tr("AI phân tích thời gian trống và xếp việc theo Ma trận Eisenhower & Giờ làm việc.", "AI finds open time slots and schedules tasks based on the Eisenhower Matrix and your working hours.")}
               </p>
             </div>
           </div>
@@ -250,6 +319,7 @@ export default function AutoScheduleModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label={tr('Đóng', 'Close')}
             style={{
               padding: 6,
               borderRadius: 8,
@@ -268,7 +338,7 @@ export default function AutoScheduleModal({
           {/* Target Date Selector */}
           <div style={{ marginBottom: 18 }}>
             <label style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text)', display: 'block', marginBottom: 8 }}>
-              CHỌN NGÀY CẦN XẾP LỊCH:
+              {tr("CHỌN NGÀY CẦN XẾP LỊCH:", "SELECT A DAY TO SCHEDULE:")}
             </label>
             <div style={{ display: 'flex', gap: 10 }}>
               <button
@@ -286,7 +356,7 @@ export default function AutoScheduleModal({
                   cursor: 'pointer',
                 }}
               >
-                📅 Hôm nay ({getTodayStr()})
+                {tr("📅 Hôm nay (", "📅 Today (")}{displayDate(getTodayStr())})
               </button>
               <button
                 type="button"
@@ -303,7 +373,7 @@ export default function AutoScheduleModal({
                   cursor: 'pointer',
                 }}
               >
-                🚀 Ngày mai ({getTomorrowStr()})
+                {tr("🚀 Ngày mai (", "🚀 Tomorrow (")}{displayDate(getTomorrowStr())})
               </button>
             </div>
           </div>
@@ -334,12 +404,12 @@ export default function AutoScheduleModal({
               {isLoading ? (
                 <>
                   <Loader2 size={18} className="spin-animate" />
-                  <span>AI đang tìm khoảng trống & tối ưu ma trận...</span>
+                  <span>{tr("AI đang tìm khoảng trống & tối ưu ma trận...", "AI is finding open time slots and prioritizing tasks...")}</span>
                 </>
               ) : (
                 <>
                   <Sparkles size={18} />
-                  <span>Phân tích & Tự động tạo lịch trình</span>
+                  <span>{tr("Phân tích & Tự động tạo lịch trình", "Generate AI schedule")}</span>
                 </>
               )}
             </button>
@@ -364,25 +434,28 @@ export default function AutoScheduleModal({
               >
                 <Sparkles size={18} style={{ flexShrink: 0, marginTop: 2, color: 'var(--primary)' }} />
                 <div>
-                  <div style={{ fontWeight: 700, marginBottom: 2 }}>Kế hoạch xếp lịch của AI:</div>
-                  <div>{previewResult.aiStrategySummary}</div>
+                  <div style={{ fontWeight: 700, marginBottom: 2 }}>{tr("Kế hoạch xếp lịch của AI:", "AI scheduling plan:")}</div>
+                  <div>{isEnglish ? englishScheduleSummary(previewResult.aiStrategySummary, displayDate(previewResult.targetDate)) : previewResult.aiStrategySummary}</div>
                 </div>
               </div>
 
               <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text)', marginBottom: 8, display: 'flex', justifyContent: 'space-between' }}>
-                <span>DANH SÁCH {previewResult.proposals.length} CÔNG VIỆC ĐƯỢC XẾP:</span>
+                <span>{tr(
+                  `DANH SÁCH ${previewResult.proposals.length} CÔNG VIỆC ĐƯỢC XẾP:`,
+                  `${previewResult.proposals.length} ${previewResult.proposals.length === 1 ? 'TASK' : 'TASKS'} TO SCHEDULE:`,
+                )}</span>
                 <button
                   type="button"
                   onClick={handleGeneratePreview}
                   style={{ color: 'var(--primary)', cursor: 'pointer', fontSize: '0.78rem' }}
                 >
-                  Xếp lại
+                  {tr("Xếp lại", "Regenerate")}
                 </button>
               </div>
 
               {previewResult.proposals.length === 0 ? (
                 <div style={{ textAlign: 'center', padding: '24px 0', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
-                  Không còn công việc chờ xử lý trong danh sách.
+                  {tr("Không còn công việc chờ xử lý trong danh sách.", "No pending tasks to schedule.")}
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 300, overflowY: 'auto', paddingRight: 4 }}>
@@ -414,7 +487,7 @@ export default function AutoScheduleModal({
                             border: '1px solid var(--border)',
                           }}
                         >
-                          ⏰ {formatSlotTime(p.startTime, p.endTime)} ({p.durationMinutes}p)
+                          ⏰ {formatSlotTime(p.startTime, p.endTime)} ({p.durationMinutes}{tr('p', ' min')})
                         </div>
                       </div>
 
@@ -431,9 +504,15 @@ export default function AutoScheduleModal({
                             fontSize: '0.7rem',
                           }}
                         >
-                          {p.eisenhowerQuadrant === 'DO_FIRST' ? 'Q1: Làm ngay' : 'Q2: Lên lịch'}
+                          {p.eisenhowerQuadrant === 'DO_FIRST'
+                            ? tr('Q1: Làm ngay', 'Q1: Do first')
+                            : isEnglish && p.eisenhowerQuadrant === 'DELEGATE'
+                              ? 'Q3: Delegate'
+                              : isEnglish && p.eisenhowerQuadrant === 'DONT_DO'
+                                ? 'Q4: Do not do'
+                                : tr('Q2: Lên lịch', 'Q2: Schedule')}
                         </span>
-                        <span>• {p.slotRationale}</span>
+                        <span>• {isEnglish ? englishSlotRationale(p.slotRationale) : p.slotRationale}</span>
                       </div>
                     </div>
                   ))}
@@ -469,7 +548,7 @@ export default function AutoScheduleModal({
               cursor: 'pointer',
             }}
           >
-            Đóng
+            {tr("Đóng", "Close")}
           </button>
 
           {previewResult && previewResult.proposals.length > 0 && (
@@ -495,12 +574,12 @@ export default function AutoScheduleModal({
               {isApplying ? (
                 <>
                   <Loader2 size={16} className="spin-animate" />
-                  <span>Đang ghi vào lịch trình...</span>
+                  <span>{tr("Đang ghi vào lịch trình...", "Saving to your calendar...")}</span>
                 </>
               ) : (
                 <>
                   <CheckCircle2 size={16} />
-                  <span>Xác nhận áp dụng vào Lịch trình</span>
+                  <span>{tr("Xác nhận áp dụng vào Lịch trình", "Confirm and apply schedule")}</span>
                 </>
               )}
             </button>

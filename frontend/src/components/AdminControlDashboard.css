@@ -190,7 +190,7 @@
   opacity: 0.82;
 }
 
-.admin-nav-btn:hover {
+.admin-nav-btn:hover:not(.active) {
   background: var(--primary-bg);
   color: var(--primary-dark);
 }
@@ -199,19 +199,23 @@
   transform: scale(0.98);
 }
 
-.admin-nav-btn:hover svg {
+.admin-nav-btn:hover:not(.active) svg {
   opacity: 1;
 }
 
-.admin-nav-btn.active {
-  background: var(--primary);
-  color: var(--on-primary, #fff);
-  font-weight: 600;
-}
-
-.admin-nav-btn.active svg {
-  opacity: 1;
+.admin-nav-btn.active,
+.admin-nav-btn.active:hover {
+  background: #345954;
+  border-color: #345954;
   color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(31, 70, 64, 0.22);
+}
+
+.admin-nav-btn.active svg,
+.admin-nav-btn.active:hover svg {
+  opacity: 1;
+  color: inherit;
 }
 
 .admin-nav-label {
@@ -1409,8 +1413,23 @@
   color: #A7CCC5;
 }
 
-[data-theme='dark'] .admin-nav-btn:hover {
-  color: #E8EEF4;
+[data-theme='dark'] .admin-nav-btn:hover:not(.active) {
+  background: rgba(91, 157, 148, 0.24);
+  border-color: rgba(145, 205, 195, 0.36);
+  color: #F8FAFC;
+}
+
+[data-theme='dark'] .admin-nav-btn.active,
+[data-theme='dark'] .admin-nav-btn.active:hover {
+  background: #3F7770;
+  border-color: #69A39A;
+  color: #FFFFFF;
+  box-shadow: 0 2px 12px rgba(71, 151, 140, 0.28);
+}
+
+[data-theme='dark'] .admin-nav-btn.active svg,
+[data-theme='dark'] .admin-nav-btn.active:hover svg {
+  color: #F8FAFC;
 }
 
 [data-theme='dark'] .admin-btn:hover:not(:disabled) {

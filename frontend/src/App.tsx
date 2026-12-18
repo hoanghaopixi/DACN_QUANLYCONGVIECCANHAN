@@ -105,10 +105,17 @@ import { buildByIdMap } from './utils/lookupMaps';
 import { formatDateDDMMYYYY } from './utils/dateTimeFormat';
 import { setStoredTimezone } from './utils/timezones';
 import { useLanguage } from './i18n/LanguageContext';
+import { isEnglishActive } from './i18n/locale';
 import { runViewTransition } from './utils/viewTransition';
 import { formatApiErrorMessage } from './utils/apiErrorHandler';
 import { useSafeMediaBlob } from './utils/safeMedia';
 import { useModalAnimation } from './hooks/useModalAnimation';
+
+const viWeekdays = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
+const enWeekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const formatEnglishDate = (date: Date) => date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+// Resolve feedback at delivery time without restarting effects on language changes.
+const trNow = (vi: string, en: string) => isEnglishActive() ? en : vi;
 
 export default function App() {
   // Discard all account-bound React state (including unlocked items and pending
@@ -127,6 +134,7 @@ function SessionApp({ initial, message, resetView }: {
   resetView: (message?: string) => void;
 }) {
   const { t, isEnglish, setLanguage } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   // ── Theme State (Light / Dark) ──
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     return (localStorage.getItem('smarttask_theme') as 'light' | 'dark') || 'light';
@@ -166,8 +174,8 @@ function SessionApp({ initial, message, resetView }: {
       localStorage.removeItem('smarttask_settings_full');
     } catch {}
     locationService.clearCachedCoords();
-    resetView(expired ? '' : (isEnglish ? 'Signed out successfully.' : 'Đã đăng xuất thành công.'));
-  }, [isEnglish, resetView]);
+    resetView(expired ? '' : trNow('Đã đăng xuất thành công.', 'Signed out successfully.'));
+  }, [resetView]);
 
   useEffect(() => {
     const handleExpiredSession = () => endSession(true);
@@ -450,13 +458,13 @@ function SessionApp({ initial, message, resetView }: {
       scheduleShareService.previewShareLink(scheduleCode)
         .then((preview) => setDeepLinkSchedulePreview(preview))
         .catch((err) => {
-          showToast(formatApiErrorMessage(err, 'Liên kết chia sẻ lịch trình không tồn tại hoặc đã bị tắt.'));
+          showToast(formatApiErrorMessage(err, trNow('Liên kết chia sẻ lịch trình không tồn tại hoặc đã bị tắt.', "This schedule sharing link does not exist or has been disabled.")));
         });
     } else if (teamCode) {
       teamWorkspaceService.previewJoinByCode(teamCode)
         .then((preview) => setDeepLinkTeamPreview({ code: teamCode, preview }))
         .catch((err) => {
-          showToast(formatApiErrorMessage(err, 'Liên kết hoặc mã mời nhóm không tồn tại hoặc đã bị tắt.'));
+          showToast(formatApiErrorMessage(err, trNow('Liên kết hoặc mã mời nhóm không tồn tại hoặc đã bị tắt.', "This team invitation link or code does not exist or has been disabled.")));
         });
     }
   }, [currentUser, showToast]);
@@ -649,7 +657,7 @@ function SessionApp({ initial, message, resetView }: {
       if (seq !== portalSeqRef.current) return;
       setActiveNav('admin');
       setPortalTransition('admin-entering');
-      showToast('Đã mở trang quản trị hệ thống.');
+      showToast(trNow('Đã mở trang quản trị hệ thống.', "Opened the admin portal."));
       portalTimerRef.current = window.setTimeout(() => {
         if (seq !== portalSeqRef.current) return;
         portalTimerRef.current = null;
@@ -676,7 +684,7 @@ function SessionApp({ initial, message, resetView }: {
           : fallbackTarget);
       setActiveNav(target);
       setPortalTransition('app-entering');
-      showToast('Đã quay về ứng dụng SmartTask.');
+      showToast(trNow('Đã quay về ứng dụng SmartTask.', "Returned to SmartTask."));
       portalTimerRef.current = window.setTimeout(() => {
         if (seq !== portalSeqRef.current) return;
         portalTimerRef.current = null;
@@ -774,17 +782,17 @@ function SessionApp({ initial, message, resetView }: {
   const handleTogglePrivacyLock = () => {
     setIsPrivacyUnlocked(false);
     setUnlockedScheduleIds(new Set());
-    showToast('Đã khóa lại tất cả lịch trình bí mật!');
+    showToast(trNow('Đã khóa lại tất cả lịch trình bí mật!', "All private events have been locked again."));
   };
 
   const handleUnlockSuccess = () => {
     setIsPrivacyUnlocked(true);
-    showToast('Đã xác thực mật khẩu! Toàn bộ lịch trình bí mật đã được hiển thị.');
+    showToast(trNow('Đã xác thực mật khẩu! Toàn bộ lịch trình bí mật đã được hiển thị.', "Password verified. All private events are now visible."));
   };
 
   const handleUnlockSingleSchedule = (scheduleId: number) => {
     setUnlockedScheduleIds((prev) => new Set(prev).add(scheduleId));
-    showToast('Đã mở khóa lịch trình này!');
+    showToast(trNow('Đã mở khóa lịch trình này!', "Event unlocked."));
   };
 
   const handleLockSingleSchedule = (scheduleId: number) => {
@@ -803,7 +811,7 @@ function SessionApp({ initial, message, resetView }: {
         return next;
       });
     }
-    showToast('Đã khóa lại lịch trình này vào chế độ riêng tư!');
+    showToast(trNow('Đã khóa lại lịch trình này vào chế độ riêng tư!', "This event has been locked again."));
   };
 
 
@@ -892,12 +900,12 @@ function SessionApp({ initial, message, resetView }: {
   useEffect(() => {
     if (!currentUser) return;
     const runCheck = () => {
-      void browserNotificationService.checkUpcomingBlocks(timeBlocks, isEnglish);
+      void browserNotificationService.checkUpcomingBlocks(timeBlocks, isEnglishActive());
     };
     runCheck();
     const timer = window.setInterval(runCheck, 30000);
     return () => window.clearInterval(timer);
-  }, [currentUser, timeBlocks, isEnglish]);
+  }, [currentUser, timeBlocks]);
 
   useEffect(() => {
     const focusById = (taskId?: number) => {
@@ -1042,7 +1050,7 @@ function SessionApp({ initial, message, resetView }: {
     const active = authService.getCurrentUser();
     if (!active || active.token !== user.token || active.email !== user.email) return;
     setCurrentUser(active);
-    showToast(`Chào mừng ${active.fullName} đã đăng nhập!`);
+    showToast(trNow(`Chào mừng ${active.fullName} đã đăng nhập!`, `Welcome, ${active.fullName}!`));
   };
 
   const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -1075,7 +1083,6 @@ function SessionApp({ initial, message, resetView }: {
   });
 
   // ── Date Navigation & Range Label ──
-  const dayNames = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
 
   const getMonday = (d: Date) => {
     const date = new Date(d);
@@ -1091,11 +1098,12 @@ function SessionApp({ initial, message, resetView }: {
     const month = currentDate.getMonth() + 1;
 
     if (viewMode === 'day') {
-      const dayName = dayNames[currentDate.getDay()];
-      return `${dayName}, ${formatDateDDMMYYYY(currentDate)}`;
+      const dayName = (isEnglish ? enWeekdays : viWeekdays)[currentDate.getDay()];
+      return `${dayName}, ${isEnglish ? formatEnglishDate(currentDate) : formatDateDDMMYYYY(currentDate)}`;
     }
 
     if (viewMode === 'month') {
+      if (isEnglish) return currentDate.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
       return `Tháng ${String(month).padStart(2, '0')}/${year}`;
     }
 
@@ -1104,10 +1112,12 @@ function SessionApp({ initial, message, resetView }: {
     const sunday = new Date(monday);
     sunday.setDate(monday.getDate() + 6);
 
+    if (isEnglish) return `${formatEnglishDate(monday)} – ${formatEnglishDate(sunday)}`;
     return `${formatDateDDMMYYYY(monday)} – ${formatDateDDMMYYYY(sunday)}`;
-  }, [currentDate, viewMode]);
+  }, [currentDate, viewMode, isEnglish]);
 
   const activeDays = useMemo(() => {
+    const dayNames = isEnglish ? enWeekdays : viWeekdays;
     const now = new Date();
     const realTodayYMD = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
@@ -1136,7 +1146,7 @@ function SessionApp({ initial, message, resetView }: {
         isToday: ymd === realTodayYMD,
       };
     });
-  }, [currentDate, viewMode]);
+  }, [currentDate, viewMode, isEnglish]);
 
   // ── Compute Accurate Real-time Week Stats for the Currently Viewed Week ──
   const computedWeekStats = useMemo<UserStats>(() => {
@@ -1177,19 +1187,19 @@ function SessionApp({ initial, message, resetView }: {
     const focusHours = Math.round(rawHours * 10) / 10;
 
     // Determine dynamic focus label
-    let focusLabel = 'Học tập & Công việc';
+    let focusLabel = isEnglish ? 'Study & Work' : 'Học tập & Công việc';
     if (totalTasksThisWeek === 0) {
-      focusLabel = 'Chưa có lịch tuần này';
+      focusLabel = isEnglish ? 'Nothing scheduled this week' : 'Chưa có lịch tuần này';
     } else {
       const topCatEntries = Object.entries(categoryMinutes).sort((a, b) => b[1] - a[1]);
       if (topCatEntries.length > 0) {
         const catMap: Record<string, string> = {
-          WORK: 'Công việc',
-          STUDY: 'Học tập',
-          PERSONAL: 'Cá nhân',
-          HEALTH: 'Sức khỏe',
-          ENTERTAINMENT: 'Giải trí',
-          BREAK: 'Nghỉ ngơi',
+          WORK: isEnglish ? 'Work' : 'Công việc',
+          STUDY: isEnglish ? 'Study' : 'Học tập',
+          PERSONAL: isEnglish ? 'Personal' : 'Cá nhân',
+          HEALTH: isEnglish ? 'Health' : 'Sức khỏe',
+          ENTERTAINMENT: isEnglish ? 'Entertainment' : 'Giải trí',
+          BREAK: isEnglish ? 'Break' : 'Nghỉ ngơi',
         };
         const catNames = topCatEntries
           .slice(0, 2)
@@ -1266,7 +1276,7 @@ function SessionApp({ initial, message, resetView }: {
       freeSlots: freeSlotCount,
       freeHours,
     };
-  }, [currentDate, timeBlocks]);
+  }, [currentDate, timeBlocks, isEnglish]);
 
   const handlePrevDate = () => {
     setCurrentDate((prev) => {
@@ -1298,7 +1308,7 @@ function SessionApp({ initial, message, resetView }: {
 
   const handleToday = () => {
     setCurrentDate(new Date());
-    showToast('Đã chuyển đến ngày hôm nay');
+    showToast(trNow('Đã chuyển đến ngày hôm nay', "Jumped to today."));
   };
 
   // Handle adding task from slot click
@@ -1348,26 +1358,26 @@ function SessionApp({ initial, message, resetView }: {
           name: data.name,
           colorCode: data.colorCode,
         });
-        showToast(`Đã cập nhật nhóm "${data.name}"!`);
+        showToast(trNow(`Đã cập nhật nhóm "${data.name}"!`, `Updated the category "${data.name}".`));
       } else {
         await categoryService.createCategory({
           name: data.name,
           colorCode: data.colorCode,
           workspaceId: activeWorkspace?.id,
         });
-        showToast(`Đã thêm nhóm mới "${data.name}"!`);
+        showToast(trNow(`Đã thêm nhóm mới "${data.name}"!`, `Added the category "${data.name}".`));
       }
       await loadData(activeWorkspace?.id);
     } catch (err) {
       console.error('Lỗi khi lưu nhóm:', err);
-      showToast('Không thể lưu danh mục lúc này. Vui lòng thử lại!');
+      showToast(trNow('Không thể lưu danh mục lúc này. Vui lòng thử lại!', "Could not save the category. Please try again."));
     }
   };
 
   const handleDeleteCategory = async (id: number) => {
     try {
       await categoryService.deleteCategory(id);
-      showToast('Đã xóa nhóm công việc thành công!');
+      showToast(trNow('Đã xóa nhóm công việc thành công!', "Category deleted."));
       if (selectedCategory) {
         const cat = categoriesById.get(id);
         if (cat && selectedCategory === cat.name) {
@@ -1377,7 +1387,7 @@ function SessionApp({ initial, message, resetView }: {
       await loadData(activeWorkspace?.id);
     } catch (err: any) {
       console.error('Lỗi khi xóa nhóm:', err);
-      const serverMsg = formatApiErrorMessage(err, 'Không thể xóa nhóm này vì đang có công việc đang sử dụng!');
+      const serverMsg = formatApiErrorMessage(err, trNow('Không thể xóa nhóm này vì đang có công việc đang sử dụng!', "Could not delete this category because it is in use."));
       showToast(serverMsg);
       throw err;
     }
@@ -1391,13 +1401,13 @@ function SessionApp({ initial, message, resetView }: {
   const handleSelectSearchTask = (taskId: number) => {
     const task = timeBlocksById.get(taskId);
     if (!task) {
-      showToast(`Không tìm thấy công việc #${taskId}`);
+      showToast(trNow(`Không tìm thấy công việc #${taskId}`, `Task #${taskId} was not found.`));
       return;
     }
 
     const taskDate = new Date(task.startTime);
     if (!Number.isFinite(taskDate.getTime())) {
-      showToast('Công việc này chưa có ngày hợp lệ để mở trên lịch.');
+      showToast(trNow('Công việc này chưa có ngày hợp lệ để mở trên lịch.', "This task does not have a valid date to display on the calendar."));
       return;
     }
 
@@ -1423,19 +1433,19 @@ function SessionApp({ initial, message, resetView }: {
           ...taskData,
           workspaceId: taskData.workspaceId ?? activeWorkspace?.id,
         });
-        showToast('Đã cập nhật công việc!');
+        showToast(trNow('Đã cập nhật công việc!', "Task updated."));
       } else {
         savedTask = await taskService.createTask({
           ...taskData,
           workspaceId: activeWorkspace?.id,
         });
-        showToast('Đã thêm công việc mới!');
+        showToast(trNow('Đã thêm công việc mới!', "Task added."));
       }
       await loadData(activeWorkspace?.id);
       return savedTask;
     } catch (err) {
       console.error('Lỗi khi lưu công việc vào cơ sở dữ liệu:', err);
-      showToast('Không thể lưu công việc lúc này. Vui lòng thử lại.');
+      showToast(trNow('Không thể lưu công việc lúc này. Vui lòng thử lại.', "Could not save the task. Please try again."));
       throw err;
     }
   };
@@ -1451,7 +1461,7 @@ function SessionApp({ initial, message, resetView }: {
       // 2. Persist in database
       await taskService.deleteTask(id);
       if (!isCurrentWorkspace()) return;
-      showToast('Đã xóa công việc khỏi lịch!');
+      showToast(trNow('Đã xóa công việc khỏi lịch!', "Task removed from the calendar."));
       await loadData();
     } catch (err) {
       if (!isCurrentWorkspace()) return;
@@ -1460,7 +1470,7 @@ function SessionApp({ initial, message, resetView }: {
           : [...prev.slice(0, index), removed, ...prev.slice(index)]);
       }
       console.error('Lỗi khi xóa công việc khỏi cơ sở dữ liệu:', err);
-      showToast('Không thể xóa công việc lúc này. Vui lòng thử lại.');
+      showToast(trNow('Không thể xóa công việc lúc này. Vui lòng thử lại.', "Could not delete the task. Please try again."));
       await loadData(activeWorkspace?.id);
     }
   };
@@ -1474,7 +1484,7 @@ function SessionApp({ initial, message, resetView }: {
     } catch (err) {
       if (isCurrentWorkspace()) {
         console.error('Lỗi khi cập nhật trạng thái công việc:', err);
-        showToast('Lỗi khi cập nhật trạng thái công việc');
+        showToast(trNow('Lỗi khi cập nhật trạng thái công việc', "Could not update the task status."));
         await loadData();
       }
       return false;
@@ -1490,8 +1500,6 @@ function SessionApp({ initial, message, resetView }: {
     );
 
     const s = new Date(newStartTime);
-    const dayNames = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
-    const timeLabel = `${dayNames[s.getDay()]} lúc ${s.getHours().toString().padStart(2, '0')}:${s.getMinutes().toString().padStart(2, '0')}`;
 
     try {
       // 2. Persist in PostgreSQL via API
@@ -1506,7 +1514,10 @@ function SessionApp({ initial, message, resetView }: {
         workspaceId: currentTask?.workspaceId ?? activeWorkspace?.id,
       });
       if (!isCurrentWorkspace()) return;
-      showToast(`Đã dời công việc sang ${timeLabel} thành công!`);
+      const english = isEnglishActive();
+      const day = (english ? enWeekdays : viWeekdays)[s.getDay()];
+      const timeLabel = `${day} ${english ? 'at' : 'lúc'} ${s.getHours().toString().padStart(2, '0')}:${s.getMinutes().toString().padStart(2, '0')}`;
+      showToast(trNow(`Đã dời công việc sang ${timeLabel} thành công!`, `Task rescheduled to ${timeLabel}.`));
       await loadData();
     } catch (err) {
       if (!isCurrentWorkspace()) return;
@@ -1516,7 +1527,7 @@ function SessionApp({ initial, message, resetView }: {
             ? { ...b, startTime: currentTask.startTime, endTime: currentTask.endTime } : b));
       }
       console.error('Lỗi khi dời giờ công việc:', err);
-      showToast('Không thể cập nhật thời gian lúc này. Vui lòng thử lại!');
+      showToast(trNow('Không thể cập nhật thời gian lúc này. Vui lòng thử lại!', "Could not update the scheduled time. Please try again."));
       await loadData(activeWorkspace?.id);
     }
   };
@@ -1526,7 +1537,7 @@ function SessionApp({ initial, message, resetView }: {
     const nextStatus = task.status === 'COMPLETED' ? 'TODO' : 'COMPLETED';
     try {
       if (!await updateStatus(task.id, nextStatus, task.title)) return;
-      if (isCurrentWorkspace()) showToast(nextStatus === 'COMPLETED' ? 'Đã đánh dấu hoàn thành công việc!' : 'Đã chuyển trạng thái sang Cần làm');
+      if (isCurrentWorkspace()) showToast(nextStatus === 'COMPLETED' ? trNow('Đã đánh dấu hoàn thành công việc!', "Task marked complete.") : trNow('Đã chuyển trạng thái sang Cần làm', 'Task moved back to To Do.'));
 
       // Nếu là thói quen định kỳ (recurring habit), tự động ghi nhận check-in vào CSDL nhatkythoiquen
       if (task.isRecurring && nextStatus === 'COMPLETED') {
@@ -1534,9 +1545,9 @@ function SessionApp({ initial, message, resetView }: {
           await habitService.checkIn({
             taskId: task.id,
             status: 'COMPLETED',
-            note: 'Hoàn thành từ danh sách thói quen hàng ngày',
+            note: trNow('Hoàn thành từ danh sách thói quen hàng ngày', "Completed from the daily habits list"),
           });
-          if (isCurrentWorkspace()) showToast(`Đã ghi nhận check-in chuỗi thói quen "${task.title}"!`);
+          if (isCurrentWorkspace()) showToast(trNow(`Đã ghi nhận check-in chuỗi thói quen "${task.title}"!`, `Check-in recorded for "${task.title}".`));
         } catch (habitErr) {
           console.warn('Lỗi ghi nhận check-in thói quen:', habitErr);
         }
@@ -1546,7 +1557,7 @@ function SessionApp({ initial, message, resetView }: {
     } catch (err) {
       if (!isCurrentWorkspace()) return;
       console.error('Lỗi khi cập nhật trạng thái:', err);
-      showToast('Lỗi khi cập nhật trạng thái công việc');
+      showToast(trNow('Lỗi khi cập nhật trạng thái công việc', "Could not update the task status."));
       await loadData();
     }
   };
@@ -1561,10 +1572,10 @@ function SessionApp({ initial, message, resetView }: {
 
       if (workspaceScope === 'TEAM') {
         if (!activeTeamWorkspace) {
-          showToast('Hãy tạo hoặc tham gia một không gian nhóm trước.');
+          showToast(trNow('Hãy tạo hoặc tham gia một không gian nhóm trước.', "Create or join a team workspace first."));
           return;
         }
-        const title = newTask.title || 'Công việc nhóm mới';
+        const title = newTask.title || trNow('Công việc nhóm mới', "New team task");
         const description = newTask.note || (newTask as any).description || undefined;
         const textForType = `${title} ${description || ''}`;
         const inferredType = /(họp|meeting|standup|sync|review|demo)/i.test(textForType)
@@ -1602,12 +1613,12 @@ function SessionApp({ initial, message, resetView }: {
         });
         setTeamRefreshNonce((n) => n + 1);
         await loadTeamWorkspaces();
-        showToast(`Trợ lý AI đã thêm ${created.issueKey} vào nhóm "${activeTeamWorkspace.name}"!`);
+        showToast(trNow(`Trợ lý AI đã thêm ${created.issueKey} vào nhóm "${activeTeamWorkspace.name}"!`, `The AI Assistant added ${created.issueKey} to "${activeTeamWorkspace.name}".`));
         return created;
       }
 
       const created = await taskService.createTask({
-        title: newTask.title || 'Công việc mới',
+        title: newTask.title || trNow('Công việc mới', "New task"),
         note: newTask.note || (newTask as any).description,
         description: newTask.note || (newTask as any).description,
         startTime,
@@ -1618,17 +1629,17 @@ function SessionApp({ initial, message, resetView }: {
         isAutoScheduled: true,
         workspaceId: activeWorkspace?.id,
       });
-      showToast('Trợ lý AI đã thêm công việc vào lịch thành công!');
+      showToast(trNow('Trợ lý AI đã thêm công việc vào lịch thành công!', "The AI Assistant added the task to your calendar."));
       await loadData(activeWorkspace?.id);
       return created;
     } catch (err) {
       console.error('Lỗi xếp lịch AI:', err);
-      showToast(formatApiErrorMessage(err, 'Lỗi khi lưu công việc từ Trợ lý AI'));
+      showToast(formatApiErrorMessage(err, trNow('Lỗi khi lưu công việc từ Trợ lý AI', "Could not save the task from the AI Assistant.")));
       throw err;
     }
   };
 
-  const displayName = currentUser ? currentUser.fullName : 'Khách';
+  const displayName = currentUser ? currentUser.fullName : tr('Khách', "Guest");
 
   // Prevent inner calendar-transition-wrapper from double-animating when the outer view-transition-container just mounted
   const calendarViewKey = `${viewMode}-${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}-${String(currentDate.getDate()).padStart(2, '0')}`;
@@ -1660,7 +1671,7 @@ function SessionApp({ initial, message, resetView }: {
       data-theme={theme}
       role="status"
       aria-live="polite"
-      aria-label="Đang tải SmartTask"
+      aria-label={tr("Đang tải SmartTask", "Loading SmartTask")}
     >
       <div className="app-splash-content">
         <div className="app-splash-logo">
@@ -1668,7 +1679,7 @@ function SessionApp({ initial, message, resetView }: {
         </div>
         <div className="app-splash-text-wrap">
           <Loader2 size={18} className="app-splash-spinner animate-spin" />
-          <p className="app-splash-text">Đang tải SmartTask... Vui lòng chờ...</p>
+          <p className="app-splash-text">{tr("Đang tải SmartTask... Vui lòng chờ...", "Loading SmartTask… Please wait…")}</p>
         </div>
       </div>
     </div>
@@ -1677,7 +1688,7 @@ function SessionApp({ initial, message, resetView }: {
   const lazyViewFallback = (
     <div className="lazy-view-fallback" role="status" aria-live="polite">
       <Loader2 size={20} className="animate-spin" />
-      <span>Đang tải giao diện...</span>
+      <span>{tr("Đang tải giao diện...", "Loading view…")}</span>
     </div>
   );
 
@@ -1729,7 +1740,7 @@ function SessionApp({ initial, message, resetView }: {
         }}
         onMouseEnter={(e) => (e.currentTarget.style.color = '#fff')}
         onMouseLeave={(e) => (e.currentTarget.style.color = 'rgba(255, 255, 255, 0.7)')}
-        title="Đóng thông báo"
+        title={tr("Đóng thông báo", "Dismiss notification")}
       >
         <X size={15} />
       </button>
@@ -1904,7 +1915,7 @@ function SessionApp({ initial, message, resetView }: {
                     type="button"
                     onClick={() => setDismissedAnnouncement(publicSystemStatus.globalAnnouncement)}
                     style={{ opacity: 0.75, cursor: 'pointer', display: 'inline-flex', padding: 2 }}
-                    title="Ẩn thông báo"
+                    title={tr("Ẩn thông báo", "Hide announcement")}
                   >
                     <X size={14} />
                   </button>
@@ -1929,8 +1940,8 @@ function SessionApp({ initial, message, resetView }: {
               onOpenAuthModal={() => navigateTo('settings')}
               workspaceName={
                 workspaceScope === 'TEAM'
-                  ? (activeTeamWorkspace ? `${activeTeamWorkspace.projectKey} · ${activeTeamWorkspace.name}` : 'Không gian nhóm')
-                  : (activeWorkspace?.name || 'Không gian cá nhân')
+                  ? (activeTeamWorkspace ? `${activeTeamWorkspace.projectKey} · ${activeTeamWorkspace.name}` : tr('Không gian nhóm', 'Team workspace'))
+                  : (activeWorkspace?.name || tr('Không gian cá nhân', "Personal workspace"))
               }
               activeNavTitle={
                 workspaceScope === 'TEAM'
@@ -1938,7 +1949,7 @@ function SessionApp({ initial, message, resetView }: {
                       activeNav === 'team-schedule' ? t('nav.teamCalendar') :
                       activeNav === 'team-list' ? t('nav.teamBacklog') :
                       activeNav === 'team-members' ? t('nav.teamSettings') :
-                      activeNav === 'team-analytics' ? 'Tóm tắt hiệu suất' :
+                      activeNav === 'team-analytics' ? tr('Tóm tắt hiệu suất', "Performance Summary") :
                       t('nav.teamBoard')
                     )
                   : (
@@ -1986,7 +1997,7 @@ function SessionApp({ initial, message, resetView }: {
                     return;
                   }
                 } catch {}
-                if (stillSelected()) showToast(`Đã chọn thông báo liên quan đến công việc #${taskId}`);
+                if (stillSelected()) showToast(trNow(`Đã chọn thông báo liên quan đến công việc #${taskId}`, `Selected the notification for task #${taskId}.`));
               }}
             />
 
@@ -2132,10 +2143,10 @@ function SessionApp({ initial, message, resetView }: {
                                 isLocked: false,
                                 workspaceId: activeWorkspace?.id,
                               });
-                              showToast('Đã nhân bản công việc!');
+                              showToast(trNow('Đã nhân bản công việc!', "Task duplicated."));
                               await loadData(activeWorkspace?.id);
                             } catch (err) {
-                              showToast(formatApiErrorMessage(err, 'Không thể nhân bản công việc.'));
+                              showToast(formatApiErrorMessage(err, trNow('Không thể nhân bản công việc.', "Could not duplicate the task.")));
                             }
                           }}
                           onReload={() => loadData(activeWorkspace?.id)}
@@ -2151,7 +2162,7 @@ function SessionApp({ initial, message, resetView }: {
                               await taskService.updateTask(id, { isLocked: locked });
                               await loadData(activeWorkspace?.id);
                             } catch (err) {
-                              showToast(formatApiErrorMessage(err, 'Không thể cập nhật khóa riêng tư.'));
+                              showToast(formatApiErrorMessage(err, trNow('Không thể cập nhật khóa riêng tư.', "Could not update the privacy lock.")));
                             }
                           }}
                           isPrivacyUnlocked={isPrivacyUnlocked}
@@ -2204,9 +2215,9 @@ function SessionApp({ initial, message, resetView }: {
                     try {
                       localStorage.setItem('smarttask_ai_panel_width_v2', '268');
                     } catch {}
-                    showToast('Đã đặt lại kích thước Trợ lý AI về 268px');
+                    showToast(trNow('Đã đặt lại kích thước Trợ lý AI về 268px', "Reset the AI Assistant width to 268 px."));
                   }}
-                  title="Kéo để đổi cỡ Trợ lý AI (190px – 300px, nhấp đúp để đặt lại 268px)"
+                  title={tr("Kéo để đổi cỡ Trợ lý AI (190px – 300px, nhấp đúp để đặt lại 268px)", "Drag to resize the AI Assistant (190–300 px); double-click to reset to 268 px")}
                 >
                   <div className="resizer-handle-pill" />
                 </div>
@@ -2222,7 +2233,7 @@ function SessionApp({ initial, message, resetView }: {
                   try {
                     localStorage.setItem('smarttask_ai_panel_width_v2', '268');
                   } catch {}
-                  showToast('Đã đặt lại kích thước Trợ lý AI về 268px');
+                  showToast(trNow('Đã đặt lại kích thước Trợ lý AI về 268px', "Reset the AI Assistant width to 268 px."));
                 }}
                 currentDate={currentDate}
                 scope={workspaceScope}
@@ -2274,9 +2285,9 @@ function SessionApp({ initial, message, resetView }: {
           try {
             await scheduleShareService.leaveSharedTask(taskId);
             await Promise.all([loadData(activeWorkspace?.id), loadPendingInvitationsCount()]);
-            showToast('Đã rời khỏi lịch trình được chia sẻ.');
+            showToast(trNow('Đã rời khỏi lịch trình được chia sẻ.', "You left the shared schedule."));
           } catch (err) {
-            showToast(formatApiErrorMessage(err, 'Không thể rời khỏi lịch trình.'));
+            showToast(formatApiErrorMessage(err, trNow('Không thể rời khỏi lịch trình.', "Could not leave the schedule.")));
           }
         }}
         categories={categories}
@@ -2341,9 +2352,9 @@ function SessionApp({ initial, message, resetView }: {
             <div className="settings-modal-header">
               <div className="settings-modal-title-group">
                 <Link2 size={18} style={{ color: 'var(--primary)' }} />
-                <h3 className="settings-modal-title">Lời mời tham gia lịch trình</h3>
+                <h3 className="settings-modal-title">{tr("Lời mời tham gia lịch trình", "Schedule invitation")}</h3>
               </div>
-              <button type="button" className="close-btn" onClick={() => setDeepLinkSchedulePreview(null)} title="Đóng">
+              <button type="button" className="close-btn" onClick={() => setDeepLinkSchedulePreview(null)} title={tr("Đóng", "Close")}>
                 <X size={18} />
               </button>
             </div>
@@ -2358,21 +2369,21 @@ function SessionApp({ initial, message, resetView }: {
               )}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: '0.82rem', color: 'var(--text-3)' }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <Users size={14} /> Người chia sẻ: <strong>{cachedDeepLinkSchedule.ownerName}</strong> ({cachedDeepLinkSchedule.participantCount} thành viên)
+                  <Users size={14} /> {tr("Người chia sẻ:", "Shared by:")} <strong>{cachedDeepLinkSchedule.ownerName}</strong> ({cachedDeepLinkSchedule.participantCount} {tr('thành viên', cachedDeepLinkSchedule.participantCount === 1 ? 'member' : 'members')})
                 </span>
                 {cachedDeepLinkSchedule.startTime && (
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <Clock size={14} /> {new Date(cachedDeepLinkSchedule.startTime).toLocaleString('vi-VN')}
+                    <Clock size={14} /> {new Date(cachedDeepLinkSchedule.startTime).toLocaleString(isEnglish ? 'en-GB' : 'vi-VN')}
                   </span>
                 )}
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <Calendar size={14} /> Quyền tham gia: <strong>{cachedDeepLinkSchedule.shareLinkPermission === 'EDITOR' ? 'Có thể sửa' : 'Chỉ xem'}</strong>
+                  <Calendar size={14} /> {tr("Quyền tham gia:", "Access:")} <strong>{cachedDeepLinkSchedule.shareLinkPermission === 'EDITOR' ? tr('Có thể sửa', "Can edit") : tr('Chỉ xem', 'View only')}</strong>
                 </span>
               </div>
             </div>
             <div className="settings-modal-footer">
               <button type="button" className="btn-modal-cancel" onClick={() => setDeepLinkSchedulePreview(null)}>
-                Đóng
+                {tr("Đóng", "Close")}
               </button>
               <button
                 type="button"
@@ -2391,16 +2402,16 @@ function SessionApp({ initial, message, resetView }: {
                     }
                     setFocusedCalendarTaskId(joined.taskId);
                     await Promise.all([loadData(activeWorkspace?.id), loadPendingInvitationsCount()]);
-                    showToast(`Đã tham gia lịch trình "${joined.taskTitle}"!`);
+                    showToast(trNow(`Đã tham gia lịch trình "${joined.taskTitle}"!`, `You joined the schedule "${joined.taskTitle}".`));
                   } catch (err) {
-                    showToast(formatApiErrorMessage(err, 'Không thể tham gia lịch trình.'));
+                    showToast(formatApiErrorMessage(err, trNow('Không thể tham gia lịch trình.', "Could not join the schedule.")));
                   } finally {
                     setIsJoiningDeepLink(false);
                   }
                 }}
               >
                 {isJoiningDeepLink ? <Loader2 size={14} /> : <Check size={15} />}
-                <span>{cachedDeepLinkSchedule.alreadyJoined ? 'Bạn đã tham gia lịch này' : 'Tham gia lịch trình'}</span>
+                <span>{cachedDeepLinkSchedule.alreadyJoined ? tr('Bạn đã tham gia lịch này', "You already joined this schedule") : tr('Tham gia lịch trình', 'Join schedule')}</span>
               </button>
             </div>
           </div>
@@ -2421,9 +2432,9 @@ function SessionApp({ initial, message, resetView }: {
             <div className="settings-modal-header">
               <div className="settings-modal-title-group">
                 <Users size={18} style={{ color: 'var(--primary)' }} />
-                <h3 className="settings-modal-title">Tham gia không gian nhóm</h3>
+                <h3 className="settings-modal-title">{tr("Tham gia không gian nhóm", "Join team workspace")}</h3>
               </div>
-              <button type="button" className="close-btn" onClick={() => setDeepLinkTeamPreview(null)} title="Đóng">
+              <button type="button" className="close-btn" onClick={() => setDeepLinkTeamPreview(null)} title={tr("Đóng", "Close")}>
                 <X size={18} />
               </button>
             </div>
@@ -2438,7 +2449,7 @@ function SessionApp({ initial, message, resetView }: {
               }}
             >
               <p style={{ margin: 0, fontSize: '0.9rem', color: 'var(--text)', lineHeight: 1.5 }}>
-                <strong>{cachedDeepLinkTeam.preview.ownerName || 'Trưởng nhóm'}</strong> đã mời bạn vào không gian này. Bạn có muốn tham gia không?
+                <strong>{cachedDeepLinkTeam.preview.ownerName || tr('Trưởng nhóm', "Team lead")}</strong> {tr("đã mời bạn vào không gian này. Bạn có muốn tham gia không?", "invited you to this workspace. Would you like to join?")}
               </p>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <span className="workspace-key-pill">{cachedDeepLinkTeam.preview.projectKey}</span>
@@ -2450,12 +2461,12 @@ function SessionApp({ initial, message, resetView }: {
                 </p>
               )}
               <div style={{ fontSize: '0.84rem', color: 'var(--text-3)', fontStyle: 'italic' }}>
-                Nhóm hiện đang có {cachedDeepLinkTeam.preview.memberCount} thành viên.
+                {tr(`Nhóm hiện đang có ${cachedDeepLinkTeam.preview.memberCount} thành viên.`, `This team has ${cachedDeepLinkTeam.preview.memberCount} ${cachedDeepLinkTeam.preview.memberCount === 1 ? 'member' : 'members'}.`)}
               </div>
             </div>
             <div className="settings-modal-footer">
               <button type="button" className="btn-modal-cancel" onClick={() => setDeepLinkTeamPreview(null)}>
-                Đóng
+                {tr("Đóng", "Close")}
               </button>
               <button
                 type="button"
@@ -2473,16 +2484,16 @@ function SessionApp({ initial, message, resetView }: {
                     setActiveTeamWorkspace(joined);
                     setActiveNav('team-board');
                     await loadTeamWorkspaces();
-                    showToast(`Đã tham gia không gian nhóm "${joined.name}"!`);
+                    showToast(trNow(`Đã tham gia không gian nhóm "${joined.name}"!`, `You joined the team workspace "${joined.name}".`));
                   } catch (err) {
-                    showToast(formatApiErrorMessage(err, 'Không thể tham gia không gian nhóm.'));
+                    showToast(formatApiErrorMessage(err, trNow('Không thể tham gia không gian nhóm.', "Could not join the team workspace.")));
                   } finally {
                     setIsJoiningDeepLink(false);
                   }
                 }}
               >
                 {isJoiningDeepLink ? <Loader2 size={14} /> : <Check size={15} />}
-                <span>{cachedDeepLinkTeam.preview.alreadyMember ? 'Bạn đã là thành viên' : 'Tham gia nhóm ngay'}</span>
+                <span>{cachedDeepLinkTeam.preview.alreadyMember ? tr('Bạn đã là thành viên', "You are already a member") : tr('Tham gia nhóm ngay', 'Join team')}</span>
               </button>
             </div>
           </div>
@@ -2530,13 +2541,13 @@ function SessionApp({ initial, message, resetView }: {
             <div className="settings-modal-header">
               <div className="settings-modal-title-group">
                 <AlertTriangle size={20} style={{ color: '#F59E0B' }} />
-                <h3 className="settings-modal-title">Bạn có thay đổi chưa lưu</h3>
+                <h3 className="settings-modal-title">{tr("Bạn có thay đổi chưa lưu", "You have unsaved changes")}</h3>
               </div>
               <button
                 type="button"
                 className="close-btn"
                 onClick={() => setShowUnsavedExitModal(false)}
-                title="Đóng"
+                title={tr("Đóng", "Close")}
               >
                 <X size={18} />
               </button>
@@ -2544,7 +2555,7 @@ function SessionApp({ initial, message, resetView }: {
 
             <div className="settings-modal-body">
               <p className="settings-modal-desc">
-                Bạn vừa thay đổi cài đặt hoặc cấu hình khung giờ mà chưa lưu lại. Bạn có muốn lưu các thiết lập này trước khi rời đi không?
+                {tr("Bạn vừa thay đổi cài đặt hoặc cấu hình khung giờ mà chưa lưu lại. Bạn có muốn lưu các thiết lập này trước khi rời đi không?", "You changed your settings or time slots without saving. Would you like to save them before leaving?")}
               </p>
             </div>
 
@@ -2557,7 +2568,7 @@ function SessionApp({ initial, message, resetView }: {
                   setPendingNav(null);
                 }}
               >
-                Ở lại
+                {tr("Ở lại", "Stay")}
               </button>
               <button
                 type="button"
@@ -2577,7 +2588,7 @@ function SessionApp({ initial, message, resetView }: {
                   }
                 }}
               >
-                Không lưu (Bỏ qua)
+                {tr("Không lưu (Bỏ qua)", "Discard changes")}
               </button>
               <button
                 type="button"
@@ -2601,7 +2612,7 @@ function SessionApp({ initial, message, resetView }: {
                 }}
               >
                 <Check size={15} />
-                <span>Lưu thiết lập</span>
+                <span>{tr("Lưu thiết lập", "Save settings")}</span>
               </button>
             </div>
           </div>
@@ -2619,7 +2630,7 @@ function SessionApp({ initial, message, resetView }: {
           if (targetId !== null) {
             await taskService.updateTask(targetId, { isLocked: true });
             await loadData(activeWorkspace?.id);
-            showToast('Đã tạo tài khoản SmartTask và khóa lịch trình!');
+            showToast(trNow('Đã tạo tài khoản SmartTask và khóa lịch trình!', "Your SmartTask account was created and the event was locked."));
           }
         }}
       />

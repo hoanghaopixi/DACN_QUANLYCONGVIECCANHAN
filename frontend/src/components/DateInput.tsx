@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useLanguage } from '../i18n/LanguageContext';
 import { Calendar } from 'lucide-react';
 import { formatDateDDMMYYYY, parseDateDDMMYYYY } from '../utils/dateTimeFormat';
 import './DateInput.css';
@@ -22,8 +23,10 @@ export default function DateInput({
   required = false,
   disabled = false,
   maxDate,
-  ariaLabel = 'Ngày (DD/MM/YYYY)',
+  ariaLabel,
 }: DateInputProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const pickerRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState(() => formatDateDDMMYYYY(value));
 
@@ -71,10 +74,10 @@ export default function DateInput({
         type="text"
         inputMode="numeric"
         autoComplete="off"
-        aria-label={ariaLabel}
+        aria-label={ariaLabel ?? tr('Ngày (DD/MM/YYYY)', 'Date (DD/MM/YYYY)')}
         aria-describedby={`${id || 'date'}-format-hint`}
         pattern="\d{2}/\d{2}/\d{4}"
-        title="Nhập ngày theo định dạng DD/MM/YYYY"
+        title={tr('Nhập ngày theo định dạng DD/MM/YYYY', 'Enter a date in DD/MM/YYYY format')}
         placeholder="DD/MM/YYYY"
         value={text}
         onChange={(event) => handleTextChange(event.target.value)}
@@ -87,8 +90,8 @@ export default function DateInput({
         type="button"
         className="date-input-calendar-button"
         onClick={openPicker}
-        title="Chọn ngày"
-        aria-label="Mở lịch chọn ngày"
+        title={tr('Chọn ngày', 'Choose date')}
+        aria-label={tr('Mở lịch chọn ngày', 'Open date picker')}
         disabled={disabled}
       >
         <Calendar size={16} />
@@ -105,7 +108,7 @@ export default function DateInput({
         aria-hidden="true"
         className="date-input-native-picker"
       />
-      <span id={`${id || 'date'}-format-hint`} className="date-input-sr-only">Định dạng ngày: ngày/tháng/năm</span>
+      <span id={`${id || 'date'}-format-hint`} className="date-input-sr-only">{tr('Định dạng ngày: ngày/tháng/năm', 'Date format: day/month/year')}</span>
     </div>
   );
 }

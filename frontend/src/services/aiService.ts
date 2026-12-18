@@ -1,9 +1,11 @@
 import api from './api';
+import { isEnglishActive } from '../i18n/locale';
 
 export interface AiParseTaskRequest {
   prompt: string;
   currentDateTime?: string;
   workspaceId?: number;
+  language?: string;
 }
 
 export interface AiParseTaskResponse {
@@ -113,6 +115,7 @@ export const aiService = {
       noteId: params?.noteId ?? null,
       workspaceId: params?.workspaceId ?? null,
       prompt: params?.prompt?.trim() || null,
+      language: isEnglishActive() ? 'en' : 'vi',
     });
     return response.data;
   },
@@ -125,6 +128,7 @@ export const aiService = {
       prompt,
       currentDateTime: currentDateTime || new Date().toISOString(),
       workspaceId,
+      language: isEnglishActive() ? 'en' : 'vi',
     };
     const response = await api.post<AiParseTaskResponse>('/ai/parse-task', payload);
     return response.data;
@@ -156,6 +160,7 @@ export const aiService = {
     const response = await api.post<TeamAiAssistResponse>(`/ai/team/${workspaceId}/assist`, {
       prompt,
       autoAssign,
+      language: isEnglishActive() ? 'en' : 'vi',
     });
     return response.data;
   },

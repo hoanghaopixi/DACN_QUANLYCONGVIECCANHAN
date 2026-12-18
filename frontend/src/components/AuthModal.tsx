@@ -1,11 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useLanguage } from '../i18n/LanguageContext';
+import { authErrorFeedback, authFeedback, authText, type AuthFeedback } from '../utils/authValidation';
+import { useState, useEffect, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Lock, Mail, User, Eye, EyeOff, KeyRound, RefreshCw, CheckCircle2, ArrowLeft } from 'lucide-react';
 import { authService } from '../services/authService';
-import { validateLoginForm, validateRegisterForm, formatAuthErrorMessage } from '../utils/authValidation';
+import { validateLoginForm, validateRegisterForm } from '../utils/authValidation';
 import ForgotPasswordModal from './ForgotPasswordModal';
 import BrandLogo from './BrandLogo';
-import { openGoogleLoginPopup } from '../services/googleAuth';
+import { isGooglePopupClosed, openGoogleLoginPopup } from '../services/googleAuth';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 
 const GoogleIcon = () => (
@@ -36,6 +38,9 @@ interface AuthModalProps {
 }
 
 export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModalProps) {
+  const { isEnglish } = useLanguage();
+  const inputId = useId();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 200);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
@@ -43,9 +48,11 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
   const [fullName, setFullName] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessageFeedback, setErrorMessage] = useState<AuthFeedback | null>(null);
+  const errorMessage = errorMessageFeedback?.();
   const [errorField, setErrorField] = useState<'email' | 'password' | 'fullName' | 'confirmPassword' | 'otp' | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [successMessageFeedback, setSuccessMessage] = useState<AuthFeedback | null>(null);
+  const successMessage = successMessageFeedback?.();
   const [isLoading, setIsLoading] = useState(false);
   const [isForgotPasswordOpen, setIsForgotPasswordOpen] = useState(false);
 
@@ -95,10 +102,9 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
         email: email.trim(),
       });
       setResendCountdown(60);
-      setSuccessMessage(res.message || '✓ Đã gửi lại mã OTP mới đến ' + email.trim() + '. Vui lòng kiểm tra hộp thư!');
+      setSuccessMessage(() => authFeedback(`✓ Đã gửi lại mã OTP mới đến ${email.trim()}. Vui lòng kiểm tra hộp thư!`, `✓ A new verification code was sent to ${email.trim()}. Please check your inbox!`, res.message));
     } catch (err: any) {
-      const msg = formatAuthErrorMessage(err);
-      setErrorMessage(msg);
+      setErrorMessage(() => authErrorFeedback(err));
     } finally {
       setIsSendingRegisterOtp(false);
     }
@@ -114,7 +120,7 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
     if (mode === 'login') {
       const validation = validateLoginForm(email, password);
       if (!validation.isValid) {
-        setErrorMessage(validation.message || 'Thông tin đăng nhập không hợp lệ.');
+        setErrorMessage(() => () => validation.message || authText('Thông tin đăng nhập không hợp lệ.', 'Invalid sign-in information.'));
         setErrorField(validation.field || null);
         return;
       }
@@ -127,14 +133,13 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
           password: password,
         });
 
-        setSuccessMessage(`Đăng nhập thành công! Chào mừng ${response.fullName}`);
+        setSuccessMessage(() => authFeedback(`Đăng nhập thành công! Chào mừng ${response.fullName}`, `Signed in successfully! Welcome, ${response.fullName}`));
         setTimeout(() => {
           onLoginSuccess(response);
           onClose();
         }, 600);
       } catch (err: any) {
-        const msg = formatAuthErrorMessage(err);
-        setErrorMessage(msg);
+        setErrorMessage(() => authErrorFeedback(err));
 
         if (err.response?.status === 401) {
           setErrorField('password');
@@ -149,7 +154,7 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
       if (!isRegisterOtpStep) {
         const validation = validateRegisterForm(fullName, email, password, confirmPassword);
         if (!validation.isValid) {
-          setErrorMessage(validation.message || 'Thông tin đăng ký không hợp lệ.');
+          setErrorMessage(() => () => validation.message || authText('Thông tin đăng ký không hợp lệ.', 'Invalid registration information.'));
           setErrorField(validation.field || null);
           return;
         }
@@ -162,10 +167,9 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
           });
           setIsRegisterOtpStep(true);
           setResendCountdown(60);
-          setSuccessMessage(res.message || `Mã OTP đã được gửi đến ${email.trim()}. Vui lòng kiểm tra hộp thư!`);
+          setSuccessMessage(() => authFeedback(`Mã OTP đã được gửi đến ${email.trim()}. Vui lòng kiểm tra hộp thư!`, `A verification code was sent to ${email.trim()}. Please check your inbox!`, res.message));
         } catch (err: any) {
-          const msg = formatAuthErrorMessage(err);
-          setErrorMessage(msg);
+          setErrorMessage(() => authErrorFeedback(err));
           if (err.response?.status === 409) {
             setErrorField('email');
           }
@@ -176,7 +180,7 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
         // Bước 2: Nhập OTP và hoàn tất đăng ký
         const trimmedOtp = registerOtp.trim();
         if (!trimmedOtp || trimmedOtp.length < 6) {
-          setErrorMessage('Vui lòng nhập đủ 6 chữ số mã OTP xác thực');
+          setErrorMessage(() => authFeedback('Vui lòng nhập đủ 6 chữ số mã OTP xác thực', 'Please enter all 6 digits of the verification code.'));
           setErrorField('otp');
           return;
         }
@@ -190,14 +194,13 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
             otp: trimmedOtp,
           });
 
-          setSuccessMessage('Đăng ký tài khoản thành công! Tự động đăng nhập...');
+          setSuccessMessage(() => authFeedback('Đăng ký tài khoản thành công! Tự động đăng nhập...', 'Your account has been created! Signing you in...'));
           setTimeout(() => {
             onLoginSuccess(response);
             onClose();
           }, 800);
         } catch (err: any) {
-          const msg = formatAuthErrorMessage(err);
-          setErrorMessage(msg);
+          setErrorMessage(() => authErrorFeedback(err));
           setErrorField('otp');
         } finally {
           setIsLoading(false);
@@ -211,22 +214,16 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
     setErrorMessage(null);
     try {
       const response = await openGoogleLoginPopup();
-      setSuccessMessage(`Đăng nhập Google thành công! Chào mừng ${response.fullName}`);
+      setSuccessMessage(() => authFeedback(`Đăng nhập Google thành công! Chào mừng ${response.fullName}`, `Google sign-in successful! Welcome, ${response.fullName}`));
       setTimeout(() => {
         onLoginSuccess(response);
         onClose();
       }, 500);
     } catch (err: any) {
-      const msg = formatAuthErrorMessage(err);
-      if (
-        msg.includes('đã được đóng') ||
-        msg.includes('popup_closed') ||
-        msg.includes('closed') ||
-        msg.includes('user_closed_popup')
-      ) {
+      if (isGooglePopupClosed(err)) {
         // Người dùng chủ động tắt popup, reset trạng thái mà không báo lỗi đỏ
       } else {
-        setErrorMessage(msg);
+        setErrorMessage(() => authErrorFeedback(err));
       }
     } finally {
       setIsLoading(false);
@@ -299,21 +296,22 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
             <div>
               <h2 style={{ fontSize: '1.08rem', fontWeight: 700, color: 'var(--text)', margin: 0 }}>
                 {isRegisterOtpStep
-                  ? 'Xác thực mã OTP'
+                  ? tr('Xác thực mã OTP', 'Verify your code')
                   : mode === 'login'
-                  ? 'Đăng nhập'
-                  : 'Tạo tài khoản mới'}
+                  ? tr('Đăng nhập', 'Sign in')
+                  : tr('Tạo tài khoản mới', 'Create an account')}
               </h2>
               <p style={{ fontSize: '0.76rem', color: 'var(--text-3)', margin: '2px 0 0' }}>
                 {isRegisterOtpStep
-                  ? 'Nhập mã gồm 6 chữ số đã gửi về email'
-                  : 'Hệ thống Quản lý và Tự động Lập lịch Công việc'}
+                  ? tr('Nhập mã gồm 6 chữ số đã gửi về email', 'Enter the 6-digit code sent to your email')
+                  : tr('Hệ thống Quản lý và Tự động Lập lịch Công việc', 'Task Management and Automated Scheduling')}
               </p>
             </div>
           </div>
 
           <button
             onClick={onClose}
+            aria-label={tr('Đóng', 'Close')}
             style={{
               width: 32,
               height: 32,
@@ -356,7 +354,7 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
                 transition: 'all 0.2s',
               }}
             >
-              Đăng nhập
+              {tr('Đăng nhập', 'Sign in')}
             </button>
             <button
               type="button"
@@ -373,7 +371,7 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
                 transition: 'all 0.2s',
               }}
             >
-              Đăng ký
+              {tr('Đăng ký', 'Sign up')}
             </button>
           </div>
         ) : (
@@ -399,7 +397,7 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
               }}
             >
               <ArrowLeft size={14} />
-              <span>Quay lại chỉnh sửa thông tin</span>
+              <span>{tr('Quay lại chỉnh sửa thông tin', 'Back to edit details')}</span>
             </button>
           </div>
         )}
@@ -420,16 +418,17 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
                   lineHeight: 1.5,
                 }}
               >
-                Mã xác thực đã được gửi đến email <strong>{email}</strong>. Vui lòng nhập mã để hoàn tất đăng ký:
+                {tr('Mã xác thực đã được gửi đến email', 'A verification code was sent to')}{' '}<strong>{email}</strong>{tr('. Vui lòng nhập mã để hoàn tất đăng ký:', '. Enter the code to finish signing up:')}
               </div>
 
               <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                  Mã OTP (6 chữ số) *
+                <label htmlFor={`${inputId}-otp`} style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
+                  {tr('Mã OTP (6 chữ số) *', 'Verification code (6 digits) *')}
                 </label>
                 <div style={{ position: 'relative' }}>
                   <KeyRound size={16} style={{ position: 'absolute', left: 12, top: 14, color: 'var(--text-muted)' }} />
                   <input
+                    id={`${inputId}-otp`}
                     type="text"
                     inputMode="numeric"
                     pattern="[0-9]*"
@@ -461,16 +460,16 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
                   />
                 </div>
                 <p style={{ fontSize: '0.74rem', color: 'var(--text-3)', margin: '6px 0 0', textAlign: 'center' }}>
-                  Mã xác thực có hiệu lực trong vòng <strong>5 phút</strong>.
+                  {tr('Mã xác thực có hiệu lực trong vòng', 'This code expires in')}{' '}<strong>{tr('5 phút', '5 minutes')}</strong>.
                 </p>
               </div>
 
               {/* Resend button */}
               <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 6, fontSize: '0.8rem' }}>
-                <span style={{ color: 'var(--text-muted)' }}>Chưa nhận được mã?</span>
+                <span style={{ color: 'var(--text-muted)' }}>{tr('Chưa nhận được mã?', 'Didn’t receive a code?')}</span>
                 {resendCountdown > 0 ? (
                   <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>
-                    Gửi lại sau ({resendCountdown}s)
+                    {tr(`Gửi lại sau (${resendCountdown}s)`, `Resend in (${resendCountdown}s)`)}
                   </span>
                 ) : (
                   <button
@@ -490,7 +489,7 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
                     }}
                   >
                     <RefreshCw size={12} className={isSendingRegisterOtp ? 'spin' : ''} />
-                    <span>{isSendingRegisterOtp ? 'Đang gửi...' : 'Gửi lại mã'}</span>
+                    <span>{isSendingRegisterOtp ? tr('Đang gửi...', 'Sending...') : tr('Gửi lại mã', 'Resend code')}</span>
                   </button>
                 )}
               </div>
@@ -500,15 +499,16 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
               {/* Full Name for register */}
               {mode === 'register' && (
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                    Họ và tên *
+                  <label htmlFor={`${inputId}-name`} style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
+                    {tr('Họ và tên *', 'Full name *')}
                   </label>
                   <div style={{ position: 'relative' }}>
                     <User size={16} style={{ position: 'absolute', left: 12, top: 12, color: 'var(--text-muted)' }} />
                     <input
+                      id={`${inputId}-name`}
                       type="text"
                       required
-                      placeholder="VD: Nguyễn Văn A"
+                      placeholder={tr('VD: Nguyễn Văn A', 'e.g., Nguyễn Văn A')}
                       value={fullName}
                       onChange={(e) => {
                         setFullName(e.target.value);
@@ -533,12 +533,13 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
 
               {/* Email */}
               <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                  Địa chỉ Email *
+                <label htmlFor={`${inputId}-email`} style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
+                  {tr('Địa chỉ Email *', 'Email address *')}
                 </label>
                 <div style={{ position: 'relative' }}>
                   <Mail size={16} style={{ position: 'absolute', left: 12, top: 12, color: 'var(--text-muted)' }} />
                   <input
+                    id={`${inputId}-email`}
                     type="email"
                     required
                     placeholder="name@example.com"
@@ -566,24 +567,25 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
               {/* Password */}
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                  <label style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)' }}>
-                    Mật khẩu *
+                  <label htmlFor={`${inputId}-password`} style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)' }}>
+                    {tr('Mật khẩu *', 'Password *')}
                   </label>
                   {mode === 'login' && (
                     <span
                       onClick={() => setIsForgotPasswordOpen(true)}
                       style={{ fontSize: '0.74rem', color: 'var(--primary)', cursor: 'pointer', fontWeight: 600 }}
                     >
-                      Quên mật khẩu?
+                      {tr('Quên mật khẩu?', 'Forgot password?')}
                     </span>
                   )}
                 </div>
                 <div style={{ position: 'relative' }}>
                   <Lock size={16} style={{ position: 'absolute', left: 12, top: 12, color: 'var(--text-muted)' }} />
                   <input
+                    id={`${inputId}-password`}
                     type={showPassword ? 'text' : 'password'}
                     required
-                    placeholder={mode === 'login' ? 'Nhập mật khẩu...' : 'Tạo mật khẩu...'}
+                    placeholder={mode === 'login' ? tr('Nhập mật khẩu...', 'Enter your password...') : tr('Tạo mật khẩu...', 'Create a password...')}
                     value={password}
                     onChange={(e) => {
                       setPassword(e.target.value);
@@ -605,6 +607,7 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? tr('Ẩn mật khẩu', 'Hide password') : tr('Hiện mật khẩu', 'Show password')}
                     style={{
                       position: 'absolute',
                       right: 12,
@@ -623,15 +626,16 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
               {/* Confirm Password for register */}
               {mode === 'register' && (
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                    Xác nhận Mật khẩu *
+                  <label htmlFor={`${inputId}-confirm`} style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
+                    {tr('Xác nhận Mật khẩu *', 'Confirm password *')}
                   </label>
                   <div style={{ position: 'relative' }}>
                     <Lock size={16} style={{ position: 'absolute', left: 12, top: 12, color: 'var(--text-muted)' }} />
                     <input
+                      id={`${inputId}-confirm`}
                       type={showPassword ? 'text' : 'password'}
                       required
-                      placeholder="Nhập lại mật khẩu để xác nhận..."
+                      placeholder={tr('Nhập lại mật khẩu để xác nhận...', 'Re-enter your password to confirm...')}
                       value={confirmPassword}
                       onChange={(e) => {
                         setConfirmPassword(e.target.value);
@@ -716,16 +720,16 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
             }}
           >
             {isLoading || isSendingRegisterOtp ? (
-              <span>{isSendingRegisterOtp ? 'Đang gửi mã OTP...' : 'Đang xử lý...'}</span>
+              <span>{isSendingRegisterOtp ? tr('Đang gửi mã OTP...', 'Sending verification code...') : tr('Đang xử lý...', 'Working...')}</span>
             ) : isRegisterOtpStep ? (
               <>
-                <span>Xác nhận & Hoàn tất Đăng ký</span>
+                <span>{tr('Xác nhận & Hoàn tất Đăng ký', 'Verify and finish registration')}</span>
                 <CheckCircle2 size={16} />
               </>
             ) : mode === 'login' ? (
-              <span>Đăng nhập ngay</span>
+              <span>{tr('Đăng nhập ngay', 'Sign in')}</span>
             ) : (
-              <span>Tiếp tục xác thực OTP</span>
+              <span>{tr('Tiếp tục xác thực OTP', 'Continue to verification')}</span>
             )}
           </button>
 
@@ -735,7 +739,7 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
               <div style={{ display: 'flex', alignItems: 'center', margin: '2px 0', gap: 10 }}>
                 <div style={{ flex: 1, height: 1, background: 'var(--border-light)' }} />
                 <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-                  hoặc
+                  {tr('hoặc', 'or')}
                 </span>
                 <div style={{ flex: 1, height: 1, background: 'var(--border-light)' }} />
               </div>
@@ -763,7 +767,7 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }: AuthModal
                 }}
               >
                 <GoogleIcon />
-                <span>Đăng nhập với Google</span>
+                <span>{tr('Đăng nhập với Google', 'Sign in with Google')}</span>
               </button>
             </>
           )}

@@ -1,4 +1,6 @@
 import { useState, useRef, useEffect, useMemo } from 'react';
+import { useLanguage } from '../i18n/LanguageContext';
+import { isEnglishActive } from '../i18n/locale';
 import { RotateCw, MoreVertical, GripVertical, Trash2, Copy, Check, X, MapPin, Flame, Share2, Users } from 'lucide-react';
 import { TimeBlock, Category, TaskStatus, NearbyPlaceItem } from '../types';
 import { checkWorkHoursConstraint } from '../utils/workHoursConstraint';
@@ -14,6 +16,8 @@ import { formatApiErrorMessage } from '../utils/apiErrorHandler';
 import { authService } from '../services/authService';
 import GoogleAccountLinkModal from './GoogleAccountLinkModal';
 import ConfirmModal from './ConfirmModal';
+
+const translateToast = (vi: string, en: string) => isEnglishActive() ? en : vi;
 
 interface WeeklyCalendarProps {
   timeBlocks: (TimeBlock & { isRecurring?: boolean; subtext?: string; colorOverride?: string })[];
@@ -44,6 +48,30 @@ interface WeeklyCalendarProps {
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
 // 60px per hour = exact 1px per minute
 const HOUR_HEIGHT = 60;
+// Localize the validator's presentation text without changing its scheduling rules.
+function localizeOffHoursReason(reason: string): string {
+  const times = reason.match(/\b\d{2}:\d{2}\b/g) ?? [];
+  if (reason.startsWith('Lịch trình diễn ra vào sáng rất sớm') && times[0]) {
+    return `The schedule starts very early (before ${times[0]}).`;
+  }
+  if (reason.startsWith('Lịch trình diễn ra khá muộn') && times[0]) {
+    return `The schedule ends late (after ${times[0]}). Make sure to leave enough time to sleep.`;
+  }
+  if (reason.startsWith('Công việc kết thúc lúc') && times.length === 2) {
+    return `The task ends at ${times[0]}, after your usual working hours (${times[1]}).`;
+  }
+  if (reason.startsWith('Công việc bắt đầu lúc') && times.length === 2) {
+    return `The task starts at ${times[0]}, before your usual working hours (${times[1]}).`;
+  }
+  if (reason.includes('giờ nghỉ trưa') && times.length === 2) {
+    return `The schedule overlaps your lunch break (${times[0]} – ${times[1]}).`;
+  }
+  if (reason.startsWith('Hôm nay là ngày nghỉ cuối tuần')) {
+    return 'You do not usually work on this weekend day.';
+  }
+  return 'The selected time is outside your usual working hours.';
+}
+
 const TOTAL_GRID_HEIGHT = 24 * HOUR_HEIGHT + 24; // 1464px (24 hours * 60px + 24px end label spacer)
 
 const getBaseWeekDays = () => {
@@ -64,6 +92,18 @@ const getBaseWeekDays = () => {
   });
 };
 const DAYS_BASE = getBaseWeekDays();
+const WEEKDAY_SHORT_VI = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+const WEEKDAY_SHORT_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WEEKDAY_LONG_EN = new Intl.DateTimeFormat('en-GB', { weekday: 'long', timeZone: 'Asia/Ho_Chi_Minh' });
+
+const SUBTEXT_EN: Record<string, string> = {
+  '✓ Đã hoàn thành': '✓ Completed',
+  'Đã đánh dấu hoàn thành': 'Marked complete',
+  'Đã qua': 'Overdue',
+  '• Đang làm': '• In progress',
+  'Đang làm': 'In progress',
+  'Cần làm': 'To do',
+};
 
 interface PositionedBlock {
   block: any;
@@ -192,11 +232,16 @@ export default function WeeklyCalendar({
   onShareBlock,
   focusedTaskId,
 }: WeeklyCalendarProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const [hoveredBlockId, setHoveredBlockId] = useState<number | null>(null);
   const [hoveredBlockRect, setHoveredBlockRect] = useState<DOMRect | null>(null);
   const [draggingBlockId, setDraggingBlockId] = useState<number | null>(null);
   const [dragPreview, setDragPreview] = useState<{ dateStr: string; startMinutes: number; durationMs: number } | null>(null);
   const draggingMetaRef = useRef<{ id: number; durationMs: number } | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
+  const autoScrollVelRef = useRef<number>(0);
+  const dragHoverPointRef = useRef<{ clientY: number; dateStr: string; colEl: HTMLElement } | null>(null);
   const [activeLockedBlockId, setActiveLockedBlockId] = useState<number | null>(null);
   const [activeLockedBlockRect, setActiveLockedBlockRect] = useState<DOMRect | null>(null);
   const [pendingLockBlockForGoogleLink, setPendingLockBlockForGoogleLink] = useState<any | null>(null);
@@ -219,6 +264,7 @@ export default function WeeklyCalendar({
       setCachedOffHoursDrop(pendingOffHoursDrop);
     }
   }, [pendingOffHoursDrop]);
+  const offHoursDrop = pendingOffHoursDrop ?? cachedOffHoursDrop;
   const hoverLeaveTimerRef = useRef<number | null>(null);
 
   const clearHoverLeaveTimer = () => {
@@ -279,7 +325,7 @@ export default function WeeklyCalendar({
     }
   };
 
-  const performLockTask = async (block: any, customSuccessMsg?: string) => {
+  const performLockTask = async (block: any, customSuccessMsg?: readonly [string, string]) => {
     try {
       await taskService.updateTask(block.id, { isLocked: true });
       if (onLockSingle) {
@@ -291,11 +337,11 @@ export default function WeeklyCalendar({
         await onReload();
       }
       if (onShowToast) {
-        onShowToast(customSuccessMsg || 'Đã khóa lịch trình này vào chế độ riêng tư!');
+        onShowToast(customSuccessMsg ? translateToast(...customSuccessMsg) : translateToast('Đã khóa lịch trình này vào chế độ riêng tư!', 'This schedule is now private.'));
       }
     } catch (err: any) {
       if (onShowToast) {
-        onShowToast(formatApiErrorMessage(err, 'Lỗi khi khóa lịch trình!'));
+        onShowToast(formatApiErrorMessage(err, translateToast('Lỗi khi khóa lịch trình!', 'Could not lock this schedule.')));
       }
     }
   };
@@ -317,9 +363,83 @@ export default function WeeklyCalendar({
 
 
 
+  const computeSnappedStartMinutesForCol = (clientY: number, colEl: HTMLElement) => {
+    const rect = colEl.getBoundingClientRect();
+    const offsetY = Math.max(0, Math.min(1425, clientY - rect.top));
+    return Math.floor(offsetY / 15) * 15;
+  };
+
+  const stopDragAutoScroll = () => {
+    autoScrollVelRef.current = 0;
+    if (autoScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+  };
+
+  const stepDragAutoScroll = () => {
+    const scrollEl = scrollRef.current;
+    const vel = autoScrollVelRef.current;
+    if (!scrollEl || vel === 0 || !draggingMetaRef.current) {
+      autoScrollRafRef.current = null;
+      return;
+    }
+    const maxScrollTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+    const prevTop = scrollEl.scrollTop;
+    const nextTop = Math.max(0, Math.min(maxScrollTop, prevTop + vel));
+    if (nextTop === prevTop) {
+      autoScrollRafRef.current = null;
+      return;
+    }
+    scrollEl.scrollTop = nextTop;
+    if (dragHoverPointRef.current && dragHoverPointRef.current.colEl.isConnected) {
+      const { clientY, dateStr, colEl } = dragHoverPointRef.current;
+      const startMinutes = computeSnappedStartMinutesForCol(clientY, colEl);
+      const durationMs = draggingMetaRef.current?.durationMs || 3600000;
+      setDragPreview((prev) =>
+        prev && prev.dateStr === dateStr && prev.startMinutes === startMinutes
+          ? prev
+          : { dateStr, startMinutes, durationMs }
+      );
+    }
+    autoScrollRafRef.current = window.requestAnimationFrame(stepDragAutoScroll);
+  };
+
+  const updateDragAutoScroll = (clientY: number) => {
+    const scrollEl = scrollRef.current;
+    if (!scrollEl || !draggingMetaRef.current) {
+      stopDragAutoScroll();
+      return;
+    }
+    const maxScrollTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+    if (maxScrollTop <= 0) {
+      stopDragAutoScroll();
+      return;
+    }
+    const rect = scrollEl.getBoundingClientRect();
+    const hotZone = Math.min(72, Math.max(36, rect.height * 0.16));
+    let vel = 0;
+    if (clientY < rect.top + hotZone && scrollEl.scrollTop > 0) {
+      const ratio = Math.min(1, Math.max(0.18, (rect.top + hotZone - clientY) / hotZone));
+      vel = -Math.round(5 + 14 * ratio);
+    } else if (clientY > rect.bottom - hotZone && scrollEl.scrollTop < maxScrollTop) {
+      const ratio = Math.min(1, Math.max(0.18, (clientY - (rect.bottom - hotZone)) / hotZone));
+      vel = Math.round(5 + 14 * ratio);
+    }
+    autoScrollVelRef.current = vel;
+    if (vel !== 0 && autoScrollRafRef.current === null) {
+      autoScrollRafRef.current = window.requestAnimationFrame(stepDragAutoScroll);
+    } else if (vel === 0 && autoScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+  };
+
   // Global drag-end cleanup to ensure dragged card never stays faded
   useEffect(() => {
     const handleClearDrag = () => {
+      stopDragAutoScroll();
+      dragHoverPointRef.current = null;
       setDraggingBlockId(null);
       setDragPreview(null);
       draggingMetaRef.current = null;
@@ -328,6 +448,7 @@ export default function WeeklyCalendar({
     window.addEventListener('drop', handleClearDrag);
     window.addEventListener('mouseup', handleClearDrag);
     return () => {
+      stopDragAutoScroll();
       window.removeEventListener('dragend', handleClearDrag);
       window.removeEventListener('drop', handleClearDrag);
       window.removeEventListener('mouseup', handleClearDrag);
@@ -405,11 +526,11 @@ export default function WeeklyCalendar({
         // Không làm gián đoạn luồng lưu ghi chú nếu ghi nhận tần suất tạm lỗi
       }
 
-      onShowToast?.(`📝 Đã thêm "${place.name}" vào ghi chú lịch trình!`);
+      onShowToast?.(translateToast(`📝 Đã thêm "${place.name}" vào ghi chú lịch trình!`, `📝 Added "${place.name}" to the schedule note!`));
       await onReload?.();
     } catch (err) {
       console.error('Lỗi khi thêm địa điểm vào ghi chú:', err);
-      onShowToast?.('Không thể thêm địa điểm vào ghi chú');
+      onShowToast?.(formatApiErrorMessage(err, translateToast('Không thể thêm địa điểm vào ghi chú', 'Could not add the place to the note.')));
     }
   };
 
@@ -481,12 +602,12 @@ export default function WeeklyCalendar({
         await onDeleteTask(targetId);
       } else {
         await taskService.deleteTask(targetId);
-        onShowToast?.(`✓ Đã xóa công việc "${block.title}" khỏi lịch!`);
+        onShowToast?.(translateToast(`✓ Đã xóa công việc "${block.title}" khỏi lịch!`, `✓ Removed "${block.title}" from the calendar!`));
         await onReload?.();
       }
     } catch (err) {
       console.error('Lỗi khi xóa lịch trình:', err);
-      onShowToast?.('Không thể xóa công việc lúc này. Vui lòng thử lại.');
+      onShowToast?.(translateToast('Không thể xóa công việc lúc này. Vui lòng thử lại.', 'Could not remove the task. Please try again.'));
     }
   };
 
@@ -503,13 +624,13 @@ export default function WeeklyCalendar({
         await onReload?.();
       }
       if (newStatus === 'COMPLETED') {
-        onShowToast?.(`🎉 Đã hoàn tất công việc "${block.title}"!`);
+        onShowToast?.(translateToast(`🎉 Đã hoàn tất công việc "${block.title}"!`, `🎉 Completed "${block.title}"!`));
       } else {
-        onShowToast?.(`Đã chuyển công việc "${block.title}" về Cần làm`);
+        onShowToast?.(translateToast(`Đã chuyển công việc "${block.title}" về Cần làm`, `Moved "${block.title}" back to To do.`));
       }
     } catch (err) {
       console.error('Lỗi cập nhật trạng thái:', err);
-      onShowToast?.('Lỗi khi cập nhật trạng thái công việc');
+      onShowToast?.(translateToast('Lỗi khi cập nhật trạng thái công việc', 'Could not update the task status.'));
     }
   };
 
@@ -649,19 +770,19 @@ export default function WeeklyCalendar({
       }
 
       if (createdCount > 0) {
-        const dayLabels = selectedDaysOfWeek.map((d) => ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'][d]).join(', ');
-        onShowToast?.(`🎉 Đã nhân bản "${block.title}" sang [${dayLabels}] thành công (${createdCount} lịch mới)!`);
+        const dayLabels = selectedDaysOfWeek.map((d) => (isEnglishActive() ? WEEKDAY_SHORT_EN : WEEKDAY_SHORT_VI)[d]).join(', ');
+        onShowToast?.(translateToast(`🎉 Đã nhân bản "${block.title}" sang [${dayLabels}] thành công (${createdCount} lịch mới)!`, `🎉 Duplicated "${block.title}" on [${dayLabels}] (${createdCount} new ${createdCount === 1 ? "entry" : "entries"})!`));
         if (firstCreatedDate && onJumpToDate) {
           onJumpToDate(firstCreatedDate);
         }
       } else {
-        onShowToast?.(`Các khung giờ đã chọn cho "${block.title}" đã có sẵn lịch hoặc không hợp lệ.`);
+        onShowToast?.(translateToast(`Các khung giờ đã chọn cho "${block.title}" đã có sẵn lịch hoặc không hợp lệ.`, `The selected times for "${block.title}" are already scheduled or invalid.`));
       }
 
       await onReload?.();
     } catch (err) {
       console.error('Lỗi khi nhân bản công việc theo Thứ:', err);
-      onShowToast?.('Lỗi khi nhân bản công việc theo Thứ');
+      onShowToast?.(translateToast('Lỗi khi nhân bản công việc theo Thứ', 'Could not duplicate the task on the selected weekdays.'));
     } finally {
       setIsDuplicating(false);
     }
@@ -720,24 +841,24 @@ export default function WeeklyCalendar({
 
       if (createdCount > 0) {
         const dayNames = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
-        const targetDayName = dayNames[startBase.getDay()];
+        const targetDayName = (isEnglishActive() ? ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] : dayNames)[startBase.getDay()];
         if (weeksCount === 1) {
-          onShowToast?.(`🎉 Đã nhân bản "${block.title}" sang tuần sau (${targetDayName})!`);
+          onShowToast?.(translateToast(`🎉 Đã nhân bản "${block.title}" sang tuần sau (${targetDayName})!`, `🎉 Duplicated "${block.title}" for next ${targetDayName}!`));
         } else {
-          onShowToast?.(`🎉 Đã nhân bản "${block.title}" sang ${weeksCount} tuần tới (${targetDayName} hàng tuần)!`);
+          onShowToast?.(translateToast(`🎉 Đã nhân bản "${block.title}" sang ${weeksCount} tuần tới (${targetDayName} hàng tuần)!`, `🎉 Duplicated "${block.title}" for the next ${weeksCount} weeks (every ${targetDayName})!`));
         }
         // Chuyển view lịch sang tuần sau để người dùng nhìn thấy ngay
         if (firstTargetDate && onJumpToDate) {
           onJumpToDate(firstTargetDate);
         }
       } else {
-        onShowToast?.(`Công việc "${block.title}" đã có sẵn trong các tuần được chọn.`);
+        onShowToast?.(translateToast(`Công việc "${block.title}" đã có sẵn trong các tuần được chọn.`, `"${block.title}" is already scheduled in the selected weeks.`));
       }
 
       await onReload?.();
     } catch (err) {
       console.error('Lỗi khi nhân bản công việc theo tuần:', err);
-      onShowToast?.('Lỗi khi nhân bản công việc sang tuần sau');
+      onShowToast?.(translateToast('Lỗi khi nhân bản công việc sang tuần sau', 'Could not duplicate the task for the upcoming weeks.'));
     } finally {
       setIsDuplicating(false);
     }
@@ -801,22 +922,22 @@ export default function WeeklyCalendar({
 
       if (createdCount > 0) {
         if (daysCount === 1) {
-          onShowToast?.(`✓ Đã nhân bản "${block.title}" sang ngày mai!`);
+          onShowToast?.(translateToast(`✓ Đã nhân bản "${block.title}" sang ngày mai!`, `✓ Duplicated "${block.title}" for tomorrow!`));
         } else {
-          onShowToast?.(`✓ Đã nhân bản "${block.title}" cho ${createdCount} ngày tới${targetCrossDate ? ' (đã qua tuần sau)' : ''}!`);
+          onShowToast?.(translateToast(`✓ Đã nhân bản "${block.title}" cho ${createdCount} ngày tới${targetCrossDate ? ' (đã qua tuần sau)' : ''}!`, `✓ Duplicated "${block.title}" on ${createdCount} upcoming ${createdCount === 1 ? "day" : "days"}${targetCrossDate ? " (extends into next week)" : ""}!`));
         }
         // Nếu nhân bản nhiều ngày vượt qua tuần sau, tự chuyển view để xem
         if (targetCrossDate && onJumpToDate && daysCount >= 7) {
           onJumpToDate(targetCrossDate);
         }
       } else {
-        onShowToast?.(`Công việc "${block.title}" đã có sẵn trong các ngày được chọn.`);
+        onShowToast?.(translateToast(`Công việc "${block.title}" đã có sẵn trong các ngày được chọn.`, `"${block.title}" is already scheduled on the selected days.`));
       }
 
       await onReload?.();
     } catch (err) {
       console.error('Lỗi khi nhân bản công việc theo ngày:', err);
-      onShowToast?.('Lỗi khi nhân bản công việc');
+      onShowToast?.(translateToast('Lỗi khi nhân bản công việc', 'Could not duplicate the task.'));
     } finally {
       setIsDuplicating(false);
     }
@@ -824,8 +945,10 @@ export default function WeeklyCalendar({
 
   const now = new Date();
   const currentYMD = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  const DAYS = days && days.length > 0 ? days : DAYS_BASE.map((day) => ({
+  const DAYS_EN = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const DAYS = days && days.length > 0 ? days : DAYS_BASE.map((day, i) => ({
     ...day,
+    name: isEnglish ? DAYS_EN[i] : day.name,
     isToday: day.dateStr === currentYMD,
   }));
 
@@ -919,7 +1042,21 @@ export default function WeeklyCalendar({
   });
 
   return (
-    <div className="weekly-calendar">
+    <div
+      className="weekly-calendar"
+      onDragOver={(e) => {
+        if (!draggingMetaRef.current) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        updateDragAutoScroll(e.clientY);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          stopDragAutoScroll();
+          dragHoverPointRef.current = null;
+        }
+      }}
+    >
       {/* ── Days Header Wrapper (Khớp 100% cột dọc với bảng giờ bên dưới, bù chính xác bề rộng thanh cuộn scrollbar) ── */}
       <div
         className="calendar-header-wrapper"
@@ -943,7 +1080,7 @@ export default function WeeklyCalendar({
           <div className="time-gutter-header">GMT+7</div>
           {DAYS.map((day) => (
             <div key={day.dateStr} className={`day-header ${day.isToday ? 'today' : ''}`}>
-              <span className="day-name">{day.name}</span>
+              <span className="day-name">{isEnglish && !days?.length ? WEEKDAY_LONG_EN.format(new Date(`${day.dateStr}T00:00:00+07:00`)) : day.name}</span>
               <span className={`day-number ${day.isToday ? 'today-number' : ''}`}>
                 {day.dateNum}
               </span>
@@ -989,12 +1126,6 @@ export default function WeeklyCalendar({
                 return `${y}-${m}-${date}` === day.dateStr;
               });
 
-              const computeSnappedStartMinutes = (clientY: number, colEl: HTMLElement) => {
-                const rect = colEl.getBoundingClientRect();
-                const offsetY = Math.max(0, Math.min(1425, clientY - rect.top));
-                return Math.floor(offsetY / 15) * 15;
-              };
-
               return (
                 <div
                   key={day.dateStr}
@@ -1002,7 +1133,13 @@ export default function WeeklyCalendar({
                   onDragOver={(e) => {
                     e.preventDefault();
                     e.dataTransfer.dropEffect = 'move';
-                    const startMinutes = computeSnappedStartMinutes(e.clientY, e.currentTarget);
+                    dragHoverPointRef.current = {
+                      clientY: e.clientY,
+                      dateStr: day.dateStr,
+                      colEl: e.currentTarget,
+                    };
+                    updateDragAutoScroll(e.clientY);
+                    const startMinutes = computeSnappedStartMinutesForCol(e.clientY, e.currentTarget);
                     const durationMs = draggingMetaRef.current?.durationMs || 3600000;
                     setDragPreview((prev) =>
                       prev && prev.dateStr === day.dateStr && prev.startMinutes === startMinutes
@@ -1012,12 +1149,17 @@ export default function WeeklyCalendar({
                   }}
                   onDragLeave={(e) => {
                     if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                      if (dragHoverPointRef.current?.dateStr === day.dateStr) {
+                        dragHoverPointRef.current = null;
+                      }
                       setDragPreview((prev) => (prev?.dateStr === day.dateStr ? null : prev));
                     }
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
-                    const startMinutes = computeSnappedStartMinutes(e.clientY, e.currentTarget);
+                    stopDragAutoScroll();
+                    dragHoverPointRef.current = null;
+                    const startMinutes = computeSnappedStartMinutesForCol(e.clientY, e.currentTarget);
                     const fallbackMeta = draggingMetaRef.current;
                     setDragPreview(null);
                     setDraggingBlockId(null);
@@ -1044,7 +1186,7 @@ export default function WeeklyCalendar({
 
                       const targetBlock = timeBlocks.find((b) => b.id === id);
                       if (targetBlock?.isShared && targetBlock.sharePermission !== 'EDITOR') {
-                        onShowToast?.('Bạn đang có quyền Chỉ xem, không thể thay đổi giờ lịch trình này.');
+                        onShowToast?.(translateToast('Bạn đang có quyền Chỉ xem, không thể thay đổi giờ lịch trình này.', 'You have view-only access and cannot reschedule this item.'));
                         return;
                       }
                       const validation = checkWorkHoursConstraint(newStartIso, newEndIso, targetBlock?.categoryType || 'WORK');
@@ -1073,7 +1215,7 @@ export default function WeeklyCalendar({
                       key={hour}
                       className="hour-cell"
                       onClick={() => onAddAtSlot(dayIndex, hour)}
-                      title={`Nhấp để thêm công việc lúc ${hour}:00 · Hoặc thả công việc vào đây để dời giờ`}
+                      title={tr(`Nhấp để thêm công việc lúc ${hour}:00 · Hoặc thả công việc vào đây để dời giờ`, `Click to add a task at ${hour}:00 · Or drop a task here to reschedule`)}
                     />
                   ))}
 
@@ -1114,7 +1256,7 @@ export default function WeeklyCalendar({
                         display: 'flex',
                         alignItems: 'center',
                       }}
-                      title={`Thời gian hiện tại: ${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')} (GMT+7)`}
+                      title={tr(`Thời gian hiện tại: ${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')} (GMT+7)`, `Current time: ${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')} (GMT+7)`)}
                     >
                       <div
                         style={{
@@ -1145,7 +1287,8 @@ export default function WeeklyCalendar({
                       block.title,
                       block.note || block.description,
                       block.locationName,
-                      block.enableNearbySuggestion
+                      block.enableNearbySuggestion,
+                      isEnglish
                     );
 
                     const colWidthPercent = 100 / totalCols;
@@ -1340,7 +1483,7 @@ export default function WeeklyCalendar({
                             setHoveredBlockId(null);
                             setHoveredBlockRect(null);
                           }}
-                          title="Lịch trình riêng tư đã bị khóa. Nhấp để mở khóa lịch trình này!"
+                          title={tr('Lịch trình riêng tư đã bị khóa. Nhấp để mở khóa lịch trình này!', 'This private schedule is locked. Click to unlock it.')}
                         >
                           {/* Nội dung bên trong thẻ ĐÃ KHÓA: Thẻ hẹp (tuần 7 ngày) hoặc ngắn thì chỉ hiện Đã khóa + Thời gian */}
                           {(height < 100 || DAYS.length > 3 || totalCols > 1) ? (
@@ -1379,7 +1522,7 @@ export default function WeeklyCalendar({
                                 }}
                               >
                                 <EyeLockIcon locked={true} size={11} color="#EF4444" />
-                                <span>Đã khóa</span>
+                                <span>{tr('Đã khóa', 'Locked')}</span>
                               </span>
                               <span
                                 style={{
@@ -1431,7 +1574,7 @@ export default function WeeklyCalendar({
                                 }}
                               >
                                 <EyeLockIcon locked={true} size={11} color="#EF4444" />
-                                <span>Đã khóa</span>
+                                <span>{tr('Đã khóa', 'Locked')}</span>
                               </span>
                               <span
                                 style={{
@@ -1463,7 +1606,7 @@ export default function WeeklyCalendar({
                                   marginTop: 2,
                                 }}
                               >
-                                Vui lòng nhập mật khẩu để mở khóa lịch trình này!
+                                {tr('Vui lòng nhập mật khẩu để mở khóa lịch trình này!', 'Enter your password to unlock this schedule.')}
                               </div>
                             </div>
                           )}
@@ -1471,7 +1614,7 @@ export default function WeeklyCalendar({
                           {/* Hover Callout Tooltip - Mở từng lịch trình */}
                           {isHovered && !isLockPopoverOpen && (
                             <PrivacyCalloutTooltip
-                              title="Vui lòng nhập mật khẩu để mở khóa lịch trình này!"
+                              title={tr('Vui lòng nhập mật khẩu để mở khóa lịch trình này!', 'Enter your password to unlock this schedule.')}
                               targetRect={hoveredBlockRect}
                               placement={dynamicPlacement}
                               arrowAlign={dynamicArrowAlign}
@@ -1489,7 +1632,7 @@ export default function WeeklyCalendar({
                           {isLockPopoverOpen && (
                             <PrivacyCalloutPopover
                               isOpen={true}
-                              title="Vui lòng nhập mật khẩu để mở khóa lịch trình này!"
+                              title={tr('Vui lòng nhập mật khẩu để mở khóa lịch trình này!', 'Enter your password to unlock this schedule.')}
                               targetRect={activeLockedBlockRect}
                               placement={dynamicPlacement}
                               arrowAlign={dynamicArrowAlign}
@@ -1538,6 +1681,8 @@ export default function WeeklyCalendar({
                           });
                         }}
                         onDragEnd={() => {
+                          stopDragAutoScroll();
+                          dragHoverPointRef.current = null;
                           setDraggingBlockId(null);
                           setDragPreview(null);
                           draggingMetaRef.current = null;
@@ -1572,7 +1717,7 @@ export default function WeeklyCalendar({
                           e.stopPropagation();
                           onSelectBlock(block);
                         }}
-                        title={`${block.title} (${timeRangeStr})${block.note ? `\n💬 ${block.note}` : ''} · Kéo thả để dời giờ`}
+                        title={`${block.title} (${timeRangeStr})${block.note ? `\n💬 ${block.note}` : ''} · ${tr('Kéo thả để dời giờ', 'Drag to reschedule')}`}
                       >
                         {/* 1. Tên công việc & Icon ổ khóa bên cạnh dấu tick tròn */}
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
@@ -1587,7 +1732,7 @@ export default function WeeklyCalendar({
                                   handleLockTaskImmediately(e, block);
                                 }}
                                 className="event-card-lock-btn is-locked"
-                                title="Khóa lại để ẩn lịch trình này"
+                                title={tr('Khóa lại để ẩn lịch trình này', 'Relock to hide this schedule')}
                                 style={{
                                   display: 'inline-flex',
                                   alignItems: 'center',
@@ -1615,7 +1760,7 @@ export default function WeeklyCalendar({
 
                             {block.status === 'COMPLETED' && (
                               <span
-                                title="Đã hoàn thành"
+                                title={tr('Đã hoàn thành', 'Completed')}
                                 style={{
                                   display: 'inline-flex',
                                   alignItems: 'center',
@@ -1646,7 +1791,7 @@ export default function WeeklyCalendar({
                           )}
                           {(block.streakCount || 0) >= 2 && (
                             <span
-                              title={`Chuỗi ${block.streakCount} ngày liên tiếp (tự động nhận diện công việc cùng hoạt động, bỏ qua địa điểm và sai khác nhỏ)`}
+                              title={tr(`Chuỗi ${block.streakCount} ngày liên tiếp (tự động nhận diện công việc cùng hoạt động, bỏ qua địa điểm và sai khác nhỏ)`, `${block.streakCount}-day streak (similar activities are grouped regardless of location or minor differences)`)}
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -1669,8 +1814,8 @@ export default function WeeklyCalendar({
                             <span
                               title={
                                 block.isShared
-                                  ? `Được chia sẻ bởi ${block.sharedByName || block.sharedByEmail || 'người dùng'} (${block.sharePermission === 'EDITOR' ? 'Có thể sửa' : 'Chỉ xem'})`
-                                  : `Đang chia sẻ với ${(block.participantCount || 1) - 1} người`
+                                  ? tr(`Được chia sẻ bởi ${block.sharedByName || block.sharedByEmail || 'người dùng'} (${block.sharePermission === 'EDITOR' ? 'Có thể sửa' : 'Chỉ xem'})`, `Shared by ${block.sharedByName || block.sharedByEmail || 'a user'} (${block.sharePermission === 'EDITOR' ? 'Can edit' : 'View only'})`)
+                                  : tr(`Đang chia sẻ với ${(block.participantCount || 1) - 1} người`, `Shared with ${(block.participantCount || 1) - 1} ${(block.participantCount || 1) === 2 ? "person" : "people"}`)
                               }
                               style={{
                                 display: 'inline-flex',
@@ -1687,7 +1832,7 @@ export default function WeeklyCalendar({
                               }}
                             >
                               <Users size={9} />
-                              <span>{(block.participantCount || 0) > 1 ? block.participantCount : 'Chia sẻ'}</span>
+                              <span>{(block.participantCount || 0) > 1 ? block.participantCount : tr('Chia sẻ', 'Shared')}</span>
                             </span>
                           )}
                         </div>
@@ -1718,7 +1863,7 @@ export default function WeeklyCalendar({
                                 `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(block.locationName)}`;
                               window.open(targetUrl, '_blank', 'noopener,noreferrer');
                             }}
-                            title={`Mở "${block.locationName}" trên Google Maps`}
+                            title={tr(`Mở "${block.locationName}" trên Google Maps`, `Open "${block.locationName}" in Google Maps`)}
                           >
                             <MapPin size={10} style={{ flexShrink: 0 }} />
                             <span>{block.locationName}</span>
@@ -1739,7 +1884,7 @@ export default function WeeklyCalendar({
                             }`}
                             style={{ marginTop: 2 }}
                           >
-                            {block.subtext}
+                            {isEnglish ? SUBTEXT_EN[block.subtext] ?? block.subtext : block.subtext}
                           </div>
                         )}
 
@@ -1770,8 +1915,8 @@ export default function WeeklyCalendar({
                               }}
                               className="event-btn-action event-btn-delete"
                               style={{ flex: '0 0 28px', minWidth: 0, padding: '3px 4px', fontSize: '0.68rem' }}
-                              title="Xóa công việc khỏi lịch"
-                              aria-label="Xóa công việc"
+                              title={tr('Xóa công việc khỏi lịch', 'Remove task from calendar')}
+                              aria-label={tr('Xóa công việc', 'Remove task')}
                             >
                               <Trash2 size={11} style={{ flexShrink: 0 }} />
                             </button>
@@ -1789,8 +1934,8 @@ export default function WeeklyCalendar({
                               }}
                               className="event-btn-action event-btn-duplicate"
                               style={{ flex: '0 0 28px', minWidth: 0, padding: '3px 4px', fontSize: '0.68rem' }}
-                              title="Nhân bản công việc sang các ngày tiếp theo"
-                              aria-label="Nhân bản công việc"
+                              title={tr('Nhân bản công việc sang các ngày tiếp theo', 'Duplicate task on upcoming days')}
+                              aria-label={tr('Nhân bản công việc', 'Duplicate task')}
                             >
                               <Copy size={11} style={{ flexShrink: 0 }} />
                             </button>
@@ -1831,10 +1976,10 @@ export default function WeeklyCalendar({
                               }}
                               title={
                                 block.isLocked
-                                  ? (isScheduleUnlocked ? 'Khóa lại để ẩn lịch trình này' : 'Nhập mật khẩu để mở khóa lịch trình này')
-                                  : 'Khóa lịch trình này vào chế độ riêng tư'
+                                  ? (isScheduleUnlocked ? tr('Khóa lại để ẩn lịch trình này', 'Relock to hide this schedule') : tr('Nhập mật khẩu để mở khóa lịch trình này', 'Enter your password to unlock this schedule'))
+                                  : tr('Khóa lịch trình này vào chế độ riêng tư', 'Make this schedule private')
                               }
-                              aria-label={block.isLocked ? (isScheduleUnlocked ? 'Khóa lại' : 'Mở khóa') : 'Khóa riêng tư'}
+                              aria-label={block.isLocked ? (isScheduleUnlocked ? tr('Khóa lại', 'Relock') : tr('Mở khóa', 'Unlock')) : tr('Khóa riêng tư', 'Make private')}
                             >
                               <EyeLockIcon
                                 locked={block.isLocked ? !isScheduleUnlocked : false}
@@ -1861,8 +2006,8 @@ export default function WeeklyCalendar({
                                 padding: '3px 4px',
                                 fontSize: '0.68rem',
                               }}
-                              title="Chia sẻ & mời người khác vào lịch trình"
-                              aria-label="Chia sẻ lịch trình"
+                              title={tr('Chia sẻ & mời người khác vào lịch trình', 'Share this schedule and invite others')}
+                              aria-label={tr('Chia sẻ lịch trình', 'Share schedule')}
                             >
                               <Share2 size={11} style={{ flexShrink: 0 }} />
                             </button>
@@ -1884,8 +2029,8 @@ export default function WeeklyCalendar({
                               }
                               className={`event-btn-action event-btn-nearby ${isNearbyOpen ? 'is-active' : ''}`}
                               style={{ flex: '0 0 28px', minWidth: 0, padding: '3px 4px', fontSize: '0.68rem' }}
-                              title={`Gợi ý 10 địa điểm ${locEligibility.activityLabel || 'liên quan'} gần bạn nhất`}
-                              aria-label="Địa điểm gần đây"
+                              title={tr(`Gợi ý 10 địa điểm ${locEligibility.activityLabel || 'liên quan'} gần bạn nhất`, `Suggest 10 nearby places for this activity`)}
+                              aria-label={tr('Địa điểm gần đây', 'Nearby places')}
                             >
                               <MapPin size={11} style={{ flexShrink: 0 }} />
                             </button>
@@ -1912,13 +2057,13 @@ export default function WeeklyCalendar({
                                   color: block.status === 'COMPLETED' ? '#059669' : undefined,
                                   fontWeight: block.status === 'COMPLETED' ? 700 : undefined,
                                 }}
-                                title={block.status === 'COMPLETED' ? 'Đã xong (nhấn để hoàn tác)' : 'Đánh dấu hoàn tất công việc'}
-                                aria-label={block.status === 'COMPLETED' ? 'Đã xong' : 'Hoàn tất'}
+                                title={block.status === 'COMPLETED' ? tr('Đã xong (nhấn để hoàn tác)', 'Done (click to undo)') : tr('Đánh dấu hoàn tất công việc', 'Mark task as complete')}
+                                aria-label={block.status === 'COMPLETED' ? tr('Đã xong', 'Done') : tr('Hoàn tất', 'Complete')}
                               >
                                 <Check size={12} style={{ flexShrink: 0 }} />
                                 {!isTightActionBar && (
                                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    {block.status === 'COMPLETED' ? 'Đã xong' : 'Hoàn tất'}
+                                    {block.status === 'COMPLETED' ? tr('Đã xong', 'Done') : tr('Hoàn tất', 'Complete')}
                                   </span>
                                 )}
                               </button>
@@ -1944,7 +2089,7 @@ export default function WeeklyCalendar({
                                 <span className="dup-pop-icon">
                                   <Copy size={12} />
                                 </span>
-                                <span>Nhân bản lịch trình</span>
+                                <span>{tr('Nhân bản lịch trình', 'Duplicate schedule')}</span>
                               </div>
                               <button
                                 type="button"
@@ -1953,7 +2098,7 @@ export default function WeeklyCalendar({
                                   e.stopPropagation();
                                   closeDuplicatePopover();
                                 }}
-                                title="Đóng"
+                                title={tr('Đóng', 'Close')}
                               >
                                 <X size={14} />
                               </button>
@@ -1969,7 +2114,7 @@ export default function WeeklyCalendar({
                                   setDuplicateMode('days');
                                 }}
                               >
-                                Theo thứ
+                                {tr('Theo thứ', 'By weekday')}
                               </button>
                               <button
                                 type="button"
@@ -1980,7 +2125,7 @@ export default function WeeklyCalendar({
                                   setCustomUnitsCount(1);
                                 }}
                               >
-                                Theo tuần
+                                {tr('Theo tuần', 'By week')}
                               </button>
                               <button
                                 type="button"
@@ -1991,7 +2136,7 @@ export default function WeeklyCalendar({
                                   setCustomUnitsCount(1);
                                 }}
                               >
-                                Ngày mai
+                                {tr('Ngày mai', 'Tomorrow')}
                               </button>
                             </div>
 
@@ -2000,13 +2145,13 @@ export default function WeeklyCalendar({
                               <div className="dup-pop-section">
                                 {/* 1. Danh mục */}
                                 <div className="dup-pop-field">
-                                  <div className="dup-pop-label">Danh mục</div>
+                                  <div className="dup-pop-label">{tr('Danh mục', 'Category')}</div>
                                   <div className="dup-cat-list">
                                     {(categories && categories.length > 0 ? categories.slice(0, 5) : [
-                                      { id: 2, name: 'Công việc', type: 'WORK' as const, colorCode: '#74678D' },
-                                      { id: 1, name: 'Học tập', type: 'STUDY' as const, colorCode: '#527CA0' },
-                                      { id: 3, name: 'Sức khỏe', type: 'HEALTH' as const, colorCode: '#4F806B' },
-                                      { id: 4, name: 'Giải trí', type: 'ENTERTAINMENT' as const, colorCode: '#A47743' },
+                                      { id: 2, name: tr('Công việc', 'Work'), type: 'WORK' as const, colorCode: '#74678D' },
+                                      { id: 1, name: tr('Học tập', 'Study'), type: 'STUDY' as const, colorCode: '#527CA0' },
+                                      { id: 3, name: tr('Sức khỏe', 'Health'), type: 'HEALTH' as const, colorCode: '#4F806B' },
+                                      { id: 4, name: tr('Giải trí', 'Entertainment'), type: 'ENTERTAINMENT' as const, colorCode: '#A47743' },
                                     ]).map((cat: any) => {
                                       const catType = cat.type || cat.categoryType || cat.name;
                                       const isCatActive = duplicateCategoryType === catType || duplicateCategoryType === cat.name;
@@ -2035,7 +2180,7 @@ export default function WeeklyCalendar({
                                     const sortedDaysKey = [...selectedDaysOfWeek].sort((a, b) => a - b).join(',');
                                     return (
                                       <div className="dup-pop-label-row">
-                                        <span className="dup-pop-label">Chọn thứ</span>
+                                        <span className="dup-pop-label">{tr('Chọn thứ', 'Choose weekdays')}</span>
                                         <div className="dup-preset-group">
                                           <button
                                             type="button"
@@ -2044,9 +2189,9 @@ export default function WeeklyCalendar({
                                               e.stopPropagation();
                                               setSelectedDaysOfWeek([1, 3, 5]);
                                             }}
-                                            title="Thứ Hai, Thứ Tư, Thứ Sáu"
+                                            title={tr('Thứ Hai, Thứ Tư, Thứ Sáu', 'Monday, Wednesday, Friday')}
                                           >
-                                            2-4-6
+                                            {tr('2-4-6', 'M/W/F')}
                                           </button>
                                           <button
                                             type="button"
@@ -2055,9 +2200,9 @@ export default function WeeklyCalendar({
                                               e.stopPropagation();
                                               setSelectedDaysOfWeek([2, 4, 6]);
                                             }}
-                                            title="Thứ Ba, Thứ Năm, Thứ Bảy"
+                                            title={tr('Thứ Ba, Thứ Năm, Thứ Bảy', 'Tuesday, Thursday, Saturday')}
                                           >
-                                            3-5-7
+                                            {tr('3-5-7', 'Tu/Th/Sa')}
                                           </button>
                                           <button
                                             type="button"
@@ -2066,9 +2211,9 @@ export default function WeeklyCalendar({
                                               e.stopPropagation();
                                               setSelectedDaysOfWeek([1, 2, 3, 4, 5]);
                                             }}
-                                            title="Thứ Hai đến Thứ Sáu"
+                                            title={tr('Thứ Hai đến Thứ Sáu', 'Monday through Friday')}
                                           >
-                                            T2–T6
+                                            {tr('T2–T6', 'Mon–Fri')}
                                           </button>
                                         </div>
                                       </div>
@@ -2078,13 +2223,13 @@ export default function WeeklyCalendar({
                                   {/* 7 Days Button Row */}
                                   <div className="dup-days-grid">
                                     {[
-                                      { day: 1, label: 'T2' },
-                                      { day: 2, label: 'T3' },
-                                      { day: 3, label: 'T4' },
-                                      { day: 4, label: 'T5' },
-                                      { day: 5, label: 'T6' },
-                                      { day: 6, label: 'T7' },
-                                      { day: 0, label: 'CN' },
+                                      { day: 1, label: tr('T2', 'Mon') },
+                                      { day: 2, label: tr('T3', 'Tue') },
+                                      { day: 3, label: tr('T4', 'Wed') },
+                                      { day: 4, label: tr('T5', 'Thu') },
+                                      { day: 5, label: tr('T6', 'Fri') },
+                                      { day: 6, label: tr('T7', 'Sat') },
+                                      { day: 0, label: tr('CN', 'Sun') },
                                     ].map((item) => {
                                       const isDayActive = selectedDaysOfWeek.includes(item.day);
                                       return (
@@ -2116,7 +2261,7 @@ export default function WeeklyCalendar({
                                       setDuplicateTargetScope('next_week');
                                     }}
                                   >
-                                    Tuần tới
+                                    {tr('Tuần tới', 'Next week')}
                                   </button>
                                   <button
                                     type="button"
@@ -2126,7 +2271,7 @@ export default function WeeklyCalendar({
                                       setDuplicateTargetScope('this_week');
                                     }}
                                   >
-                                    Tuần này
+                                    {tr('Tuần này', 'This week')}
                                   </button>
                                   <button
                                     type="button"
@@ -2137,7 +2282,7 @@ export default function WeeklyCalendar({
                                       setCustomUnitsCount(2);
                                     }}
                                   >
-                                    2 tuần tới
+                                    {tr('2 tuần tới', 'Next 2 weeks')}
                                   </button>
                                 </div>
 
@@ -2154,10 +2299,10 @@ export default function WeeklyCalendar({
                                   <Copy size={13} />
                                   <span>
                                     {isDuplicating
-                                      ? 'Đang nhân bản...'
+                                      ? tr('Đang nhân bản...', 'Duplicating…')
                                       : selectedDaysOfWeek.length === 0
-                                        ? 'Chọn ít nhất 1 thứ'
-                                        : `Nhân bản sang ${selectedDaysOfWeek.length} thứ đã chọn`}
+                                        ? tr('Chọn ít nhất 1 thứ', 'Choose at least one weekday')
+                                        : tr(`Nhân bản sang ${selectedDaysOfWeek.length} thứ đã chọn`, `Duplicate on ${selectedDaysOfWeek.length} selected ${selectedDaysOfWeek.length === 1 ? "weekday" : "weekdays"}`)}
                                   </span>
                                 </button>
                               </div>
@@ -2166,9 +2311,9 @@ export default function WeeklyCalendar({
                                 {/* Quick Weekly Options */}
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                                   {[
-                                    { weeks: 1, label: '1 tuần', desc: 'Tuần sau (cùng thứ)' },
-                                    { weeks: 2, label: '2 tuần', desc: '2 tuần tới' },
-                                    { weeks: 4, label: '4 tuần', desc: 'Cả tháng tới' },
+                                    { weeks: 1, label: tr('1 tuần', '1 week'), desc: tr('Tuần sau (cùng thứ)', 'Next week (same weekday)') },
+                                    { weeks: 2, label: tr('2 tuần', '2 weeks'), desc: tr('2 tuần tới', 'Next 2 weeks') },
+                                    { weeks: 4, label: tr('4 tuần', '4 weeks'), desc: tr('Cả tháng tới', 'Next 4 weeks') },
                                   ].map((item) => (
                                     <button
                                       key={item.weeks}
@@ -2179,7 +2324,7 @@ export default function WeeklyCalendar({
                                       }}
                                       disabled={isDuplicating}
                                       className="duplicate-popover-item"
-                                      title={`Bấm để nhân bản công việc sang ${item.desc}`}
+                                      title={tr(`Bấm để nhân bản công việc sang ${item.desc}`, `Click to duplicate: ${item.desc}`)}
                                     >
                                       <span className="duplicate-popover-item-title">+ {item.label}</span>
                                       <span className="duplicate-popover-item-desc">{item.desc}</span>
@@ -2191,6 +2336,7 @@ export default function WeeklyCalendar({
                                 <div className="dup-custom-row" onClick={(e) => e.stopPropagation()}>
                                   <input
                                     type="number"
+                                    aria-label={tr('Số tuần để nhân bản', 'Number of weeks to duplicate')}
                                     min={1}
                                     max={12}
                                     value={customUnitsCount}
@@ -2204,7 +2350,7 @@ export default function WeeklyCalendar({
                                     }}
                                     className="dup-custom-input"
                                   />
-                                  <span style={{ fontSize: '0.73rem', color: 'var(--text-3)', fontWeight: 500, flex: 1 }}>tuần sau</span>
+                                  <span style={{ fontSize: '0.73rem', color: 'var(--text-3)', fontWeight: 500, flex: 1 }}>{tr('tuần sau', customUnitsCount === 1 ? 'week ahead' : 'weeks ahead')}</span>
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -2213,17 +2359,17 @@ export default function WeeklyCalendar({
                                     }}
                                     disabled={isDuplicating}
                                     className="dup-custom-add-btn"
-                                    title="Nhân bản sang các tuần tiếp theo"
+                                    title={tr('Nhân bản sang các tuần tiếp theo', 'Duplicate in upcoming weeks')}
                                   >
-                                    {isDuplicating ? '...' : 'Nhân bản'}
+                                    {isDuplicating ? '...' : tr('Nhân bản', 'Duplicate')}
                                   </button>
                                 </div>
                               </div>
                             ) : (
                               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                                 {[
-                                  { days: 1, label: 'Ngày mai', desc: '+1 ngày' },
-                                  { days: 2, label: 'Ngày mốt', desc: '+2 ngày' },
+                                  { days: 1, label: tr('Ngày mai', 'Tomorrow'), desc: tr('+1 ngày', '+1 day') },
+                                  { days: 2, label: tr('Ngày mốt', 'In 2 days'), desc: tr('+2 ngày', '+2 days') },
                                 ].map((item) => (
                                   <button
                                     key={item.days}
@@ -2234,7 +2380,7 @@ export default function WeeklyCalendar({
                                     }}
                                     disabled={isDuplicating}
                                     className="duplicate-popover-item"
-                                    title={`Bấm để nhân bản công việc cho ${item.label}`}
+                                    title={tr(`Bấm để nhân bản công việc cho ${item.label}`, `Click to duplicate: ${item.label}`)}
                                   >
                                     <span className="duplicate-popover-item-title">{item.label}</span>
                                     <span className="duplicate-popover-item-desc">{item.desc}</span>
@@ -2272,10 +2418,10 @@ export default function WeeklyCalendar({
       <div className="calendar-footer-bar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <GripVertical size={14} />
-          <span>Kéo thả để đổi giờ · Rê chuột lên thẻ để thao tác nhanh · Nhấp ô trống để thêm lịch</span>
+          <span>{tr('Kéo thả để đổi giờ · Rê chuột lên thẻ để thao tác nhanh · Nhấp ô trống để thêm lịch', 'Drag to reschedule · Hover over a card for quick actions · Click an empty slot to add an item')}</span>
         </div>
         <div>
-          <span>{filteredBlocks.length} lịch trình · Đã đồng bộ</span>
+          <span>{tr(`${filteredBlocks.length} lịch trình · Đã đồng bộ`, `${filteredBlocks.length} ${filteredBlocks.length === 1 ? 'entry' : 'entries'} · Synced`)}</span>
         </div>
       </div>
 
@@ -2305,7 +2451,7 @@ export default function WeeklyCalendar({
           const targetBlock = pendingLockBlockForGoogleLink;
           setPendingLockBlockForGoogleLink(null);
           if (targetBlock) {
-            await performLockTask(targetBlock, 'Đã liên kết tài khoản SmartTask và khóa lịch trình!');
+            await performLockTask(targetBlock, ['Đã liên kết tài khoản SmartTask và khóa lịch trình!', 'SmartTask account linked and schedule locked.']);
           }
         }}
       />
@@ -2313,14 +2459,16 @@ export default function WeeklyCalendar({
       {/* ── Xác nhận dời lịch ra ngoài khung giờ làm việc (thay window.confirm) ── */}
       <ConfirmModal
         isOpen={Boolean(pendingOffHoursDrop)}
-        title="Lịch trình ngoài giờ làm việc"
+        title={tr('Lịch trình ngoài giờ làm việc', 'Schedule outside working hours')}
         message={
-          (pendingOffHoursDrop ?? cachedOffHoursDrop)?.promptMessage ||
-          'Bạn có vẫn muốn dời lịch trình vào khung giờ này không?'
+          tr(
+            offHoursDrop?.promptMessage || 'Bạn có vẫn muốn dời lịch trình vào khung giờ này không?',
+            'Do you still want to move the schedule to this time?'
+          )
         }
-        warningNote={(pendingOffHoursDrop ?? cachedOffHoursDrop)?.reason}
-        confirmText="Vẫn xếp lịch"
-        cancelText="Hủy bỏ"
+        warningNote={offHoursDrop ? (isEnglish ? localizeOffHoursReason(offHoursDrop.reason) : offHoursDrop.reason) : undefined}
+        confirmText={tr('Vẫn xếp lịch', 'Schedule anyway')}
+        cancelText={tr('Hủy bỏ', 'Cancel')}
         isDanger={false}
         onConfirm={() => {
           const drop = pendingOffHoursDrop;

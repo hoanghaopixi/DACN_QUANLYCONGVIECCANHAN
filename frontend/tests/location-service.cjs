@@ -126,6 +126,10 @@ function createHarness() {
     writable: true,
   });
 
+  const localeMod = {};
+  const localeSrc = fs.readFileSync(path.join('src', 'i18n', 'locale.ts'), 'utf8');
+  new Function('exports', 'localStorage', compileTs('locale.ts', localeSrc))(localeMod, storage);
+
   let apiGetHandler = async () => ({ data: {} });
   const locSrc = fs.readFileSync(path.join('src', 'services', 'locationService.ts'), 'utf8');
   const locMod = {};
@@ -141,6 +145,7 @@ function createHarness() {
   )(
     locMod,
     (id) => {
+      if (id === '../i18n/locale') return localeMod;
       if (id === './api') {
         return {
           __esModule: true,

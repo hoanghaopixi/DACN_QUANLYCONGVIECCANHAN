@@ -15,6 +15,7 @@ import ConfirmModal from './ConfirmModal';
 import BrandLogo from './BrandLogo';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 import { useLanguage } from '../i18n/LanguageContext';
+import { isEnglishActive, localizeBuiltInCategory, localizeBuiltInWorkspace } from '../i18n/locale';
 import './SidebarScope.css';
 
 export type WorkspaceScope = 'PERSONAL' | 'TEAM';
@@ -71,6 +72,12 @@ export default function Sidebar({
   onShowToast,
 }: SidebarProps) {
   const { t, isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
+  const trNow = (vi: string, en: string) => isEnglishActive() ? en : vi;
+  const accountRole = currentUser
+    ? (isEnglish ? ({ 'Quản trị viên': 'Administrator', 'Người dùng': 'User' } as Record<string, string>)[currentUser.role] ?? currentUser.role : currentUser.role)
+    : tr('Tài khoản cá nhân', 'Personal account');
+  const accountSubline = currentUser?.email || accountRole;
   const isWebsiteAdmin = isAdminUser(currentUser);
   const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
     try {
@@ -284,7 +291,7 @@ export default function Sidebar({
         }
         setEditingWsId(null);
         await onReloadTeamWorkspaces();
-        onShowToast?.(`Đã đổi tên không gian nhóm thành "${updated.name}"!`);
+        onShowToast?.(trNow(`Đã đổi tên không gian nhóm thành "${updated.name}"!`, `Renamed the team workspace to "${updated.name}".`));
       } else {
         const updated = await workspaceService.updateWorkspace(ws.id, editingWsText.trim());
         if (activeWorkspace?.id === ws.id) {
@@ -292,11 +299,11 @@ export default function Sidebar({
         }
         setEditingWsId(null);
         await loadWorkspaces();
-        onShowToast?.(`Đã đổi tên không gian thành "${updated.name}"!`);
+        onShowToast?.(trNow(`Đã đổi tên không gian thành "${updated.name}"!`, `Renamed the workspace to "${updated.name}".`));
       }
     } catch (err: any) {
       console.error('Lỗi khi sửa không gian:', err);
-      onShowToast?.(formatApiErrorMessage(err, 'Lỗi khi sửa tên không gian làm việc!'));
+      onShowToast?.(formatApiErrorMessage(err, trNow('Lỗi khi sửa tên không gian làm việc!', "Could not rename the workspace.")));
     }
   };
 
@@ -305,12 +312,43 @@ export default function Sidebar({
     type: 'workspace' | 'team-workspace' | 'category';
     id: number;
     name: string;
-    title: string;
-    message: string;
-    warningNote?: string;
+    projectKey?: string;
   } | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<{ cause: unknown } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  const deleteFallback = (type: 'workspace' | 'team-workspace' | 'category', translate: typeof tr) => {
+    if (type === 'team-workspace') return translate('Không thể xóa không gian nhóm.', 'Could not delete the team workspace.');
+    if (type === 'workspace') return translate('Lỗi khi xóa không gian làm việc.', 'Could not delete the workspace.');
+    return translate('Không thể xóa nhóm này vì đang có công việc đang sử dụng!', 'Could not delete this category because it is in use.');
+  };
+  const deleteCopy = (() => {
+    if (!deleteTarget) return null;
+    const { type, name, projectKey } = deleteTarget;
+    switch (type) {
+      case 'team-workspace':
+        return {
+          title: tr('Xóa không gian nhóm', 'Delete team workspace'),
+          message: tr(`Bạn có chắc chắn muốn xóa không gian nhóm "${name}" (${projectKey}) không?`, `Delete the team workspace "${name}" (${projectKey})?`),
+          warning: tr('Toàn bộ công việc, lịch trình và danh sách thành viên trong nhóm này sẽ bị xóa vĩnh viễn.', 'All tasks, schedules, and memberships in this workspace will be permanently deleted.'),
+          confirm: tr('Xóa nhóm việc', 'Delete team workspace'),
+        };
+      case 'workspace':
+        return {
+          title: tr('Xóa không gian làm việc', 'Delete workspace'),
+          message: tr(`Bạn có chắc chắn muốn xóa không gian "${name}" khỏi cơ sở dữ liệu không?`, `Delete the workspace "${name}"?`),
+          warning: tr('Lưu ý: Không thể xóa không gian nếu đang có công việc thuộc không gian này.', 'You cannot delete a workspace that contains tasks.'),
+          confirm: tr('Xóa không gian', 'Delete workspace'),
+        };
+      case 'category':
+        return {
+          title: tr('Xóa nhóm công việc', 'Delete category'),
+          message: tr(`Bạn có chắc chắn muốn xóa nhóm "${name}" khỏi danh mục không?`, `Delete the category "${name}"?`),
+          warning: tr('Lưu ý: Không thể xóa nhóm nếu đang có công việc sử dụng nhóm này.', 'You cannot delete a category that is assigned to any tasks.'),
+          confirm: tr('Xóa nhóm việc', 'Delete category'),
+        };
+    }
+  })();
 
   const handleExecuteDelete = async () => {
     if (!deleteTarget) return;
@@ -321,11 +359,11 @@ export default function Sidebar({
       try {
         await teamWorkspaceService.deleteTeamWorkspace(deleteTarget.id);
         await onReloadTeamWorkspaces();
-        onShowToast?.(`Đã xóa không gian nhóm "${deleteTarget.name}"!`);
+        onShowToast?.(trNow(`Đã xóa không gian nhóm "${deleteTarget.name}"!`, `Deleted the team workspace "${deleteTarget.name}".`));
         setDeleteTarget(null);
       } catch (err: any) {
-        const msg = formatApiErrorMessage(err, 'Không thể xóa không gian nhóm.');
-        setDeleteError(msg);
+        const msg = formatApiErrorMessage(err, deleteFallback(deleteTarget.type, trNow));
+        setDeleteError({ cause: err });
         onShowToast?.(msg);
       } finally {
         setIsDeleting(false);
@@ -340,12 +378,12 @@ export default function Sidebar({
         }
         await loadWorkspaces();
         window.dispatchEvent(new CustomEvent('smarttask:workspaces-changed'));
-        onShowToast?.(`✓ Đã xóa không gian "${deleteTarget.name}" thành công!`);
+        onShowToast?.(trNow(`✓ Đã xóa không gian "${deleteTarget.name}" thành công!`, `Deleted the workspace "${deleteTarget.name}".`));
         setDeleteTarget(null);
       } catch (err: any) {
         console.error('Lỗi khi xóa không gian:', err);
-        const msg = formatApiErrorMessage(err, 'Lỗi khi xóa không gian làm việc.');
-        setDeleteError(msg);
+        const msg = formatApiErrorMessage(err, deleteFallback(deleteTarget.type, trNow));
+        setDeleteError({ cause: err });
         onShowToast?.(`⚠️ ${msg}`);
       } finally {
         setIsDeleting(false);
@@ -357,8 +395,7 @@ export default function Sidebar({
         setDeleteTarget(null);
       } catch (err: any) {
         console.error('Lỗi khi xóa nhóm:', err);
-        const msg = formatApiErrorMessage(err, 'Không thể xóa nhóm này vì đang có công việc đang sử dụng!');
-        setDeleteError(msg);
+        setDeleteError({ cause: err });
       } finally {
         setIsDeleting(false);
       }
@@ -380,7 +417,7 @@ export default function Sidebar({
         setNewTeamKey('');
         setIsAddingWs(false);
         setShowWorkspaceMenu(false);
-        onShowToast?.(`Đã tạo không gian nhóm "${created.name}" (${created.projectKey})!`);
+        onShowToast?.(trNow(`Đã tạo không gian nhóm "${created.name}" (${created.projectKey})!`, `Created the team workspace "${created.name}" (${created.projectKey}).`));
       } else {
         const created = await workspaceService.createWorkspace(newWsText.trim());
         onWorkspaceChange(created);
@@ -388,11 +425,11 @@ export default function Sidebar({
         setIsAddingWs(false);
         await loadWorkspaces();
         window.dispatchEvent(new CustomEvent('smarttask:workspaces-changed'));
-        onShowToast?.(`✓ Đã tạo không gian làm việc mới "${created.name}"!`);
+        onShowToast?.(trNow(`✓ Đã tạo không gian làm việc mới "${created.name}"!`, `Created the workspace "${created.name}".`));
       }
     } catch (err: any) {
       console.error('Lỗi khi tạo không gian:', err);
-      onShowToast?.(formatApiErrorMessage(err, 'Lỗi khi tạo không gian làm việc!'));
+      onShowToast?.(formatApiErrorMessage(err, trNow('Lỗi khi tạo không gian làm việc!', "Could not create the workspace.")));
     }
   };
 
@@ -410,8 +447,8 @@ export default function Sidebar({
             type="button"
             className="sidebar-collapse-toggle-btn collapsed"
             onClick={handleToggleCollapse}
-            title="Mở rộng thanh bên (Click để mở)"
-            aria-label="Mở rộng thanh bên"
+            title={tr("Mở rộng thanh bên (Click để mở)", "Expand sidebar (click to open)")}
+            aria-label={tr("Mở rộng thanh bên", "Expand sidebar")}
           >
             <PanelLeftOpen size={20} />
           </button>
@@ -421,8 +458,8 @@ export default function Sidebar({
               type="button"
               className="sidebar-brand-home-btn"
               onClick={() => onNavChange(workspaceScope === 'TEAM' ? 'team-board' : 'calendar')}
-              title="Trở về trang chủ SmartTask"
-              aria-label="Trở về trang chủ SmartTask"
+              title={tr("Trở về trang chủ SmartTask", "Go to the SmartTask home page")}
+              aria-label={tr("Trở về trang chủ SmartTask", "Go to the SmartTask home page")}
             >
               <BrandLogo variant="horizontal" height={24} />
             </button>
@@ -431,8 +468,8 @@ export default function Sidebar({
               className="sidebar-collapse-toggle-btn"
               style={{ position: 'absolute', right: 0 }}
               onClick={handleToggleCollapse}
-              title="Thu gọn thanh bên"
-              aria-label="Thu gọn thanh bên"
+              title={tr("Thu gọn thanh bên", "Collapse sidebar")}
+              aria-label={tr("Thu gọn thanh bên", "Collapse sidebar")}
             >
               <PanelLeftClose size={18} />
             </button>
@@ -442,7 +479,7 @@ export default function Sidebar({
 
       {/* ── Personal / Team Mode Switcher (Outside hover container so hovering tabs never pops dropdown) ── */}
       {!isCollapsed && (
-        <div className="workspace-scope-tabs" role="tablist" aria-label="Chế độ không gian">
+        <div className="workspace-scope-tabs" role="tablist" aria-label={tr("Chế độ không gian", "Workspace scope")}>
           <div
             className={`workspace-scope-indicator${workspaceScope === 'TEAM' ? ' is-team' : ''}`}
             aria-hidden="true"
@@ -460,7 +497,7 @@ export default function Sidebar({
             }}
           >
             <User size={13} />
-            <span>Cá nhân</span>
+            <span>{tr("Cá nhân", "Personal")}</span>
           </button>
           <button
             type="button"
@@ -475,7 +512,7 @@ export default function Sidebar({
             }}
           >
             <Users size={13} />
-            <span>Nhóm</span>
+            <span>{tr("Nhóm", "Team")}</span>
           </button>
         </div>
       )}
@@ -496,8 +533,8 @@ export default function Sidebar({
               className={`workspace-collapsed-btn ${showWorkspaceMenu ? 'active' : ''}`}
               title={
                 workspaceScope === 'TEAM'
-                  ? `Không gian nhóm: ${activeTeamWorkspace?.name || 'Chưa chọn nhóm'}`
-                  : `Không gian cá nhân: ${activeWorkspace?.name || 'Không gian cá nhân'}`
+                  ? tr(`Không gian nhóm: ${activeTeamWorkspace?.name || tr('Chưa chọn nhóm', "No team selected")}`, `Team workspace: ${activeTeamWorkspace?.name || tr('Chưa chọn nhóm', "No team selected")}`)
+                  : tr(`Không gian cá nhân: ${activeWorkspace?.name || tr('Không gian cá nhân', "Personal workspace")}`, `Personal workspace: ${activeWorkspace?.name || tr('Không gian cá nhân', "Personal workspace")}`)
               }
               onClick={() => setShowWorkspaceMenu(!showWorkspaceMenu)}
               onMouseEnter={handleWsMouseEnter}
@@ -512,8 +549,8 @@ export default function Sidebar({
               className={`workspace-selector ${showWorkspaceMenu ? 'active' : ''}`}
               title={
                 workspaceScope === 'TEAM'
-                  ? (activeTeamWorkspace?.name || 'Chọn không gian nhóm')
-                  : (activeWorkspace?.name || 'Chọn không gian cá nhân')
+                  ? (activeTeamWorkspace?.name || tr('Chọn không gian nhóm', "Select a team workspace"))
+                  : (activeWorkspace?.name || tr('Chọn không gian cá nhân', "Select a personal workspace"))
               }
               onClick={() => setShowWorkspaceMenu(!showWorkspaceMenu)}
               onMouseEnter={handleWsMouseEnter}
@@ -524,8 +561,8 @@ export default function Sidebar({
                 )}
                 <span className="workspace-selector-label">
                   {workspaceScope === 'TEAM'
-                    ? (activeTeamWorkspace?.name || 'Tạo nhóm đầu tiên')
-                    : (activeWorkspace?.name || 'Không gian cá nhân')}
+                    ? (activeTeamWorkspace?.name || tr('Tạo nhóm đầu tiên', "Create your first team"))
+                    : (activeWorkspace?.name || tr('Không gian cá nhân', "Personal workspace"))}
                 </span>
               </span>
               <ChevronsUpDown
@@ -541,7 +578,7 @@ export default function Sidebar({
                 setShowWorkspaceMenu(true);
                 setIsAddingWs(true);
               }}
-              title={workspaceScope === 'TEAM' ? 'Tạo không gian nhóm mới' : 'Thêm không gian cá nhân mới'}
+              title={workspaceScope === 'TEAM' ? tr('Tạo không gian nhóm mới', "Create team workspace") : tr('Thêm không gian cá nhân mới', "Add personal workspace")}
             >
               <Plus size={16} />
             </button>
@@ -562,7 +599,7 @@ export default function Sidebar({
                 onClick={() => onWorkspaceScopeChange('PERSONAL')}
               >
                 <User size={13} />
-                <span>Cá nhân</span>
+                <span>{tr("Cá nhân", "Personal")}</span>
               </button>
               <button
                 type="button"
@@ -570,7 +607,7 @@ export default function Sidebar({
                 onClick={() => onWorkspaceScopeChange('TEAM')}
               >
                 <Users size={13} />
-                <span>Nhóm</span>
+                <span>{tr("Nhóm", "Team")}</span>
               </button>
             </div>
           )}
@@ -589,7 +626,7 @@ export default function Sidebar({
               textTransform: 'uppercase',
             }}
           >
-            <span style={{ whiteSpace: 'nowrap' }}>{workspaceScope === 'TEAM' ? 'Không gian nhóm' : 'Không gian cá nhân'}</span>
+            <span style={{ whiteSpace: 'nowrap' }}>{workspaceScope === 'TEAM' ? tr('Không gian nhóm', "Team workspaces") : tr('Không gian cá nhân', "Personal workspaces")}</span>
             <button
               type="button"
               onClick={() => {
@@ -614,7 +651,7 @@ export default function Sidebar({
               }}
             >
               <Plus size={12} />
-              <span>Thêm</span>
+              <span>{tr("Thêm", "Add")}</span>
             </button>
           </div>
 
@@ -643,10 +680,10 @@ export default function Sidebar({
                   cursor: 'pointer',
                   whiteSpace: 'nowrap',
                 }}
-                title="Tham gia nhóm bằng mã mời"
+                title={tr("Tham gia nhóm bằng mã mời", "Join a team with an invite code")}
               >
                 <Link2 size={12} />
-                <span>Tham gia bằng mã mời</span>
+                <span>{tr("Tham gia bằng mã mời", "Join with a code")}</span>
               </button>
 
               {shouldRenderJoinForm && (
@@ -665,9 +702,9 @@ export default function Sidebar({
                       await onReloadTeamWorkspaces();
                       onSelectTeamWorkspace(joined);
                       setShowWorkspaceMenu(false);
-                      onShowToast?.(`Đã tham gia nhóm "${joined.name}" (${joined.projectKey})!`);
+                      onShowToast?.(trNow(`Đã tham gia nhóm "${joined.name}" (${joined.projectKey})!`, `You joined "${joined.name}" (${joined.projectKey}).`));
                     } catch (err: any) {
-                      onShowToast?.(formatApiErrorMessage(err, 'Không thể tham gia nhóm bằng mã này.'));
+                      onShowToast?.(formatApiErrorMessage(err, trNow('Không thể tham gia nhóm bằng mã này.', "Could not join the team with this invite code.")));
                     } finally {
                       setIsJoiningSubmit(false);
                     }
@@ -686,8 +723,9 @@ export default function Sidebar({
                   }}
                 >
                   <input
+                    aria-label={tr('Mã mời nhóm', 'Team invite code')}
                     type="text"
-                    placeholder="Nhập mã SMT-..."
+                    placeholder={tr("Nhập mã SMT-...", "Enter an SMT-… code")}
                     value={joinTeamCode}
                     onChange={(e) => setJoinTeamCode(e.target.value)}
                     autoFocus
@@ -718,7 +756,7 @@ export default function Sidebar({
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    Vào
+                    {tr("Vào", "Join")}
                   </button>
                 </form>
               )}
@@ -730,7 +768,7 @@ export default function Sidebar({
             {workspaceScope === 'TEAM' ? (
               teamWorkspaces.length === 0 ? (
                 <div style={{ padding: '12px 8px', fontSize: '0.78rem', color: 'var(--text-muted)', textAlign: 'center' }}>
-                  Chưa có không gian nhóm nào. Bấm <strong>+ Thêm</strong> để tạo dự án nhóm.
+                        {tr('Chưa có không gian nhóm nào. Bấm', 'No team workspaces yet. Click')} <strong>{tr('+ Thêm', '+ Add')}</strong> {tr('để tạo dự án nhóm.', 'to create a team project.')}
                 </div>
               ) : (
                 teamWorkspaces.map((tws) => {
@@ -752,6 +790,7 @@ export default function Sidebar({
                         }}
                       >
                         <input
+                          aria-label={tr('Tên không gian nhóm', 'Team workspace name')}
                           type="text"
                           value={editingWsText}
                           onChange={(e) => setEditingWsText(e.target.value)}
@@ -776,7 +815,7 @@ export default function Sidebar({
                           type="button"
                           onClick={(e) => handleSaveEditWs(tws, e)}
                           style={{ color: '#10B981', cursor: 'pointer', padding: '3px 4px', borderRadius: 4 }}
-                          title="Lưu tên (Enter)"
+                          title={tr("Lưu tên (Enter)", "Save name (Enter)")}
                         >
                           <Check size={14} />
                         </button>
@@ -784,7 +823,7 @@ export default function Sidebar({
                           type="button"
                           onClick={() => setEditingWsId(null)}
                           style={{ color: 'var(--text-muted)', cursor: 'pointer', padding: '3px 4px', borderRadius: 4 }}
-                          title="Hủy (Esc)"
+                          title={tr("Hủy (Esc)", "Cancel (Esc)")}
                         >
                           <X size={14} />
                         </button>
@@ -819,7 +858,7 @@ export default function Sidebar({
                               setEditingWsId(tws.id);
                               setEditingWsText(tws.name);
                             }}
-                            title={`Đổi tên nhóm "${tws.name}"`}
+                            title={tr(`Đổi tên nhóm "${tws.name}"`, `Rename team "${tws.name}"`)}
                             style={{ width: 24, height: 24, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 4 }}
                           >
                             <Pencil size={13} />
@@ -837,12 +876,10 @@ export default function Sidebar({
                                 type: 'team-workspace',
                                 id: tws.id,
                                 name: tws.name,
-                                title: 'Xóa không gian nhóm',
-                                message: `Bạn có chắc chắn muốn xóa không gian nhóm "${tws.name}" (${tws.projectKey}) không?`,
-                                warningNote: 'Toàn bộ công việc, lịch trình và danh sách thành viên trong nhóm này sẽ bị xóa vĩnh viễn.',
+                            projectKey: tws.projectKey,
                               });
                             }}
-                            title={`Xóa nhóm "${tws.name}"`}
+                            title={tr(`Xóa nhóm "${tws.name}"`, `Delete team "${tws.name}"`)}
                             style={{ width: 24, height: 24, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 4 }}
                           >
                             <Trash2 size={13} />
@@ -872,6 +909,7 @@ export default function Sidebar({
                       }}
                     >
                       <input
+                        aria-label={tr('Tên không gian cá nhân', 'Personal workspace name')}
                         type="text"
                         value={editingWsText}
                         onChange={(e) => setEditingWsText(e.target.value)}
@@ -896,7 +934,7 @@ export default function Sidebar({
                         type="button"
                         onClick={(e) => handleSaveEditWs(ws, e)}
                         style={{ color: '#10B981', cursor: 'pointer', padding: '3px 4px', borderRadius: 4 }}
-                        title="Lưu tên (Enter)"
+                        title={tr("Lưu tên (Enter)", "Save name (Enter)")}
                       >
                         <Check size={14} />
                       </button>
@@ -904,7 +942,7 @@ export default function Sidebar({
                         type="button"
                         onClick={() => setEditingWsId(null)}
                         style={{ color: 'var(--text-muted)', cursor: 'pointer', padding: '3px 4px', borderRadius: 4 }}
-                        title="Hủy (Esc)"
+                        title={tr("Hủy (Esc)", "Cancel (Esc)")}
                       >
                         <X size={14} />
                       </button>
@@ -922,7 +960,7 @@ export default function Sidebar({
                     }}
                   >
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                      {ws.name}
+                      {localizeBuiltInWorkspace(ws.name, isEnglish)}
                     </span>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
@@ -934,7 +972,7 @@ export default function Sidebar({
                           e.preventDefault();
                           handleStartEditWs(ws, e);
                         }}
-                        title={`Sửa tên không gian "${ws.name}"`}
+                        title={tr(`Sửa tên không gian "${localizeBuiltInWorkspace(ws.name, isEnglish)}"`, `Rename workspace "${localizeBuiltInWorkspace(ws.name, isEnglish)}"`)}
                         style={{
                           width: 24,
                           height: 24,
@@ -960,12 +998,9 @@ export default function Sidebar({
                               type: 'workspace',
                               id: ws.id,
                               name: ws.name,
-                              title: 'Xóa không gian làm việc',
-                              message: `Bạn có chắc chắn muốn xóa không gian "${ws.name}" khỏi cơ sở dữ liệu không?`,
-                              warningNote: 'Lưu ý: Không thể xóa không gian nếu đang có công việc thuộc không gian này.',
                             });
                           }}
-                          title={`Xóa không gian "${ws.name}"`}
+                          title={tr(`Xóa không gian "${localizeBuiltInWorkspace(ws.name, isEnglish)}"`, `Delete workspace "${localizeBuiltInWorkspace(ws.name, isEnglish)}"`)}
                           style={{
                             width: 24,
                             height: 24,
@@ -1005,8 +1040,9 @@ export default function Sidebar({
               }}
             >
               <input
+                aria-label={tr('Tên không gian mới', 'New workspace name')}
                 type="text"
-                placeholder={workspaceScope === 'TEAM' ? 'Tên nhóm / dự án (VD: Đồ án Web)...' : 'Tên không gian mới...'}
+                placeholder={workspaceScope === 'TEAM' ? tr('Tên nhóm / dự án (VD: Đồ án Web)...', "Team or project name (e.g. Web project)…") : tr('Tên không gian mới...', "New workspace name…")}
                 value={newWsText}
                 onChange={(e) => setNewWsText(e.target.value)}
                 autoFocus
@@ -1024,8 +1060,9 @@ export default function Sidebar({
               />
               {workspaceScope === 'TEAM' && (
                 <input
+                  aria-label={tr('Mã dự án', 'Project key')}
                   type="text"
-                  placeholder="Mã dự án (tùy chọn, VD: WEB)"
+                  placeholder={tr("Mã dự án (tùy chọn, VD: WEB)", "Project key (optional, e.g. WEB)")}
                   maxLength={8}
                   value={newTeamKey}
                   onChange={(e) => setNewTeamKey(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
@@ -1061,7 +1098,7 @@ export default function Sidebar({
                     fontWeight: 500,
                   }}
                 >
-                  Hủy
+                  {tr("Hủy", "Cancel")}
                 </button>
                 <button
                   type="submit"
@@ -1078,7 +1115,7 @@ export default function Sidebar({
                     transition: 'background 0.15s ease',
                   }}
                 >
-                  {workspaceScope === 'TEAM' ? 'Tạo nhóm' : 'Thêm không gian'}
+                  {workspaceScope === 'TEAM' ? tr('Tạo nhóm', "Create team") : tr('Thêm không gian', "Add workspace")}
                 </button>
               </div>
             </form>
@@ -1196,10 +1233,10 @@ export default function Sidebar({
                 type="button"
                 className="sidebar-team-overall-btn"
                 onClick={() => onNavChange('team-analytics')}
-                title="Xem tóm tắt hiệu suất nhóm"
+                title={tr("Xem tóm tắt hiệu suất nhóm", "View team performance summary")}
               >
                 <div className="sidebar-team-progress-meta">
-                  <span>Tiến độ nhóm</span>
+                  <span>{tr("Tiến độ nhóm", "Team progress")}</span>
                   <strong>
                     {doneIssues}/{totalIssues} · {teamPct}%
                   </strong>
@@ -1215,7 +1252,7 @@ export default function Sidebar({
               <div className="sidebar-team-divider" />
 
               <div className="sidebar-team-members-head">
-                <span>Tiến độ thành viên</span>
+                <span>{tr("Tiến độ thành viên", "Member progress")}</span>
                 <span className="sidebar-team-members-count">{activeTeamWorkspace.members.length}</span>
               </div>
 
@@ -1226,7 +1263,7 @@ export default function Sidebar({
                     type="button"
                     className="sidebar-team-member-item"
                     onClick={() => onNavChange('team-analytics')}
-                    title={`${m.fullName} · ${done}/${total} việc hoàn thành (${pct}%)`}
+                    title={tr(`${m.fullName} · ${done}/${total} việc hoàn thành (${pct}%)`, `${m.fullName} · ${done}/${total} complete (${pct}%)`)}
                   >
                     <div className="sidebar-team-member-row-top">
                       <div className="sidebar-team-member-avatar">
@@ -1271,7 +1308,7 @@ export default function Sidebar({
             className={`category-collapsed-btn ${showCategoryMenu ? 'active' : ''}`}
             onClick={() => setShowCategoryMenu(!showCategoryMenu)}
             onMouseEnter={handleCatMouseEnter}
-            title={selectedCategory ? `Nhóm của tôi (Đang lọc: ${selectedCategory})` : 'Nhóm của tôi'}
+            title={selectedCategory ? tr(`Nhóm của tôi (Đang lọc: ${selectedCategory})`, `My categories (filtered by ${selectedCategory})`) : tr('Nhóm của tôi', "My categories")}
           >
             <Layers size={20} />
             {selectedCategory && (
@@ -1287,7 +1324,7 @@ export default function Sidebar({
           {/* Floating Category Dropdown when collapsed */}
           <div className={`category-dropdown-flyout ${showCategoryMenu ? 'open' : ''}`}>
               <div className="flyout-header">
-                <span>Nhóm của tôi</span>
+                <span>{tr("Nhóm của tôi", "My categories")}</span>
                 <button
                   type="button"
                   className="flyout-add-btn"
@@ -1296,10 +1333,10 @@ export default function Sidebar({
                     onAddCategory();
                     setShowCategoryMenu(false);
                   }}
-                  title="Thêm nhóm mới"
+                  title={tr("Thêm nhóm mới", "Add category")}
                 >
                   <Plus size={12} />
-                  <span>Thêm</span>
+                  <span>{tr("Thêm", "Add")}</span>
                 </button>
               </div>
 
@@ -1312,7 +1349,7 @@ export default function Sidebar({
                   }}
                 >
                   <span style={{ fontSize: '0.78rem', color: 'var(--primary)', fontWeight: 600 }}>
-                    ✕ Bỏ lọc nhóm: "{selectedCategory}"
+                  {tr(`✕ Bỏ lọc nhóm: "${selectedCategory}"`, `✕ Clear category filter: "${selectedCategory}"`)}
                   </span>
                 </div>
               )}
@@ -1332,7 +1369,7 @@ export default function Sidebar({
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
                         <span className="category-dot" style={{ background: cat.colorCode }} />
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {cat.name}
+                          {localizeBuiltInCategory(cat.name, isEnglish)}
                         </span>
                       </div>
 
@@ -1340,7 +1377,7 @@ export default function Sidebar({
                         <button
                           type="button"
                           className="cat-action-btn"
-                          title={`Chỉnh sửa "${cat.name}"`}
+                          title={tr(`Chỉnh sửa "${localizeBuiltInCategory(cat.name, isEnglish)}"`, `Edit "${localizeBuiltInCategory(cat.name, isEnglish)}"`)}
                           onClick={(e) => {
                             e.stopPropagation();
                             onEditCategory(cat);
@@ -1352,7 +1389,7 @@ export default function Sidebar({
                         <button
                           type="button"
                           className="cat-action-btn delete-btn"
-                          title={`Xóa "${cat.name}"`}
+                          title={tr(`Xóa "${localizeBuiltInCategory(cat.name, isEnglish)}"`, `Delete "${localizeBuiltInCategory(cat.name, isEnglish)}"`)}
                           onClick={(e) => {
                             e.stopPropagation();
                             e.preventDefault();
@@ -1361,9 +1398,6 @@ export default function Sidebar({
                               type: 'category',
                               id: cat.id,
                               name: cat.name,
-                              title: 'Xóa nhóm công việc',
-                              message: `Bạn có chắc chắn muốn xóa nhóm "${cat.name}" khỏi danh mục không?`,
-                              warningNote: 'Lưu ý: Không thể xóa nhóm nếu đang có công việc sử dụng nhóm này.',
                             });
                             setShowCategoryMenu(false);
                           }}
@@ -1380,12 +1414,12 @@ export default function Sidebar({
       ) : (
         <div className="sidebar-section">
           <div className="sidebar-section-head" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, paddingRight: 4 }}>
-            <h3 className="section-label" style={{ margin: 0 }}>NHÓM CỦA TÔI</h3>
+            <h3 className="section-label" style={{ margin: 0 }}>{tr("NHÓM CỦA TÔI", "MY CATEGORIES")}</h3>
             <button
               type="button"
               className="add-category-btn"
               onClick={onAddCategory}
-              title="Thêm nhóm công việc mới"
+              title={tr("Thêm nhóm công việc mới", "Add task category")}
             >
               <Plus size={14} />
             </button>
@@ -1408,7 +1442,7 @@ export default function Sidebar({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
                     <span className="category-dot" style={{ background: cat.colorCode }} />
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {cat.name}
+                      {localizeBuiltInCategory(cat.name, isEnglish)}
                     </span>
                   </div>
 
@@ -1417,7 +1451,7 @@ export default function Sidebar({
                     <button
                       type="button"
                       className="cat-action-btn"
-                      title={`Chỉnh sửa nhóm "${cat.name}"`}
+                      title={tr(`Chỉnh sửa nhóm "${localizeBuiltInCategory(cat.name, isEnglish)}"`, `Edit category "${localizeBuiltInCategory(cat.name, isEnglish)}"`)}
                       onClick={(e) => {
                         e.stopPropagation();
                         onEditCategory(cat);
@@ -1428,7 +1462,7 @@ export default function Sidebar({
                     <button
                       type="button"
                       className="cat-action-btn delete-btn"
-                      title={`Xóa nhóm "${cat.name}"`}
+                      title={tr(`Xóa nhóm "${localizeBuiltInCategory(cat.name, isEnglish)}"`, `Delete category "${localizeBuiltInCategory(cat.name, isEnglish)}"`)}
                       onClick={(e) => {
                         e.stopPropagation();
                         e.preventDefault();
@@ -1437,9 +1471,6 @@ export default function Sidebar({
                           type: 'category',
                           id: cat.id,
                           name: cat.name,
-                          title: 'Xóa nhóm công việc',
-                          message: `Bạn có chắc chắn muốn xóa nhóm "${cat.name}" khỏi danh mục không?`,
-                          warningNote: 'Lưu ý: Không thể xóa nhóm nếu đang có công việc sử dụng nhóm này.',
                         });
                       }}
                     >
@@ -1512,7 +1543,7 @@ export default function Sidebar({
           onClick={() => setShowProfileMenu(!showProfileMenu)}
           onMouseEnter={handleProfileMouseEnter}
           style={{ cursor: 'pointer' }}
-          title={isCollapsed ? `${userName} (${currentUser ? currentUser.role : 'Tài khoản cá nhân'})` : 'Nhấp để xem tài khoản / Đăng xuất'}
+          title={isCollapsed ? `${userName} (${accountSubline})` : tr('Nhấp để xem tài khoản / Đăng xuất', "Click for account and sign-out options")}
         >
           <div className="user-avatar" style={{ overflow: 'hidden' }}>
             {currentUser?.avatarUrl ? (
@@ -1527,8 +1558,8 @@ export default function Sidebar({
           </div>
           <div className="user-info">
             <span className="user-name">{userName}</span>
-            <span className="user-role">
-              {currentUser ? currentUser.role : 'Tài khoản cá nhân'}
+            <span className="user-role" title={accountSubline}>
+              {accountSubline}
             </span>
           </div>
           <ChevronDown
@@ -1571,7 +1602,7 @@ export default function Sidebar({
               className="dropdown-item"
             >
               <Settings size={16} style={{ color: 'var(--primary)' }} />
-              <span>Tài khoản & Thiết lập</span>
+              <span>{tr("Tài khoản & Thiết lập", "Account & Settings")}</span>
             </button>
             <button
               onClick={() => {
@@ -1581,7 +1612,7 @@ export default function Sidebar({
               className="dropdown-item"
             >
               <UserCircle size={16} style={{ color: 'var(--primary)' }} />
-              <span>{currentUser ? 'Chuyển tài khoản' : 'Đăng nhập / Đăng ký'}</span>
+              <span>{currentUser ? tr('Chuyển tài khoản', "Switch account") : tr('Đăng nhập / Đăng ký', "Sign in / Sign up")}</span>
             </button>
             {currentUser && (
               <button
@@ -1592,7 +1623,7 @@ export default function Sidebar({
                 className="dropdown-item danger-item"
               >
                 <LogOut size={16} />
-                <span>Đăng xuất</span>
+                <span>{tr("Đăng xuất", "Sign out")}</span>
               </button>
             )}
           </div>
@@ -1602,11 +1633,11 @@ export default function Sidebar({
       {/* ── In-App Confirm Delete Modal ── */}
       <ConfirmModal
         isOpen={deleteTarget !== null}
-        title={deleteTarget?.title || 'Xác nhận xóa'}
-        message={deleteTarget?.message || ''}
-        warningNote={deleteTarget?.warningNote}
-        errorMessage={deleteError}
-        confirmText={deleteTarget?.type === 'workspace' ? 'Xóa không gian' : 'Xóa nhóm việc'}
+        title={deleteCopy?.title ?? tr('Xác nhận xóa', 'Confirm deletion')}
+        message={deleteCopy?.message ?? ''}
+        warningNote={deleteCopy?.warning}
+        errorMessage={deleteError && deleteTarget ? formatApiErrorMessage(deleteError.cause, deleteFallback(deleteTarget.type, tr)) : null}
+        confirmText={deleteCopy?.confirm}
         isLoading={isDeleting}
         onConfirm={handleExecuteDelete}
         onCancel={() => {

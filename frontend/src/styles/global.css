@@ -1206,17 +1206,26 @@ ol {
 .user-info {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  flex: 1;
 }
 
 .user-name {
   font-weight: 600;
   font-size: 0.88rem;
   line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .user-role {
   font-size: 0.74rem;
   color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .user-chevron-icon {

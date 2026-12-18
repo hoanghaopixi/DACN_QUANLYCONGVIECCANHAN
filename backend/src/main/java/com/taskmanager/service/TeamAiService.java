@@ -11,8 +11,10 @@ import com.taskmanager.entity.ThanhVienNhom;
 import com.taskmanager.exception.ResourceNotFoundException;
 import com.taskmanager.repository.TaskRepository;
 import com.taskmanager.repository.TeamMemberRepository;
+import com.taskmanager.repository.UserPreferenceRepository;
 import com.taskmanager.repository.UserRepository;
 import com.taskmanager.repository.WorkspaceRepository;
+import com.taskmanager.util.RequestLanguageResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -44,32 +46,38 @@ public class TeamAiService {
     private final TeamMemberRepository teamMemberRepository;
     private final TaskRepository taskRepository;
     private final UserRepository userRepository;
+    private final UserPreferenceRepository userPreferenceRepository;
     private final GeminiApiClient geminiApiClient;
     private final ObjectMapper objectMapper;
 
     @Transactional(readOnly = true)
     public TeamAiDto.AssistResponse quickInsights(Long userId, Long workspaceId) {
-        TeamContext ctx = loadTeamContext(userId, workspaceId);
-        return buildWorkloadAnalysisFallback(ctx, "team-rule-engine");
+        boolean isEnglish = RequestLanguageResolver.resolveIsEnglish(
+                null, userPreferenceRepository.findByUserId(userId).orElse(null));
+        TeamContext ctx = loadTeamContext(userId, workspaceId, isEnglish);
+        return buildWorkloadAnalysisFallback(ctx, "team-rule-engine", isEnglish);
     }
 
     @Transactional(readOnly = true)
     public TeamAiDto.AssistResponse assist(Long userId, Long workspaceId, TeamAiDto.AssistRequest req) {
-        TeamContext ctx = loadTeamContext(userId, workspaceId);
+        boolean isEnglish = RequestLanguageResolver.resolveIsEnglish(
+                req != null ? req.language() : null,
+                userPreferenceRepository.findByUserId(userId).orElse(null));
+        TeamContext ctx = loadTeamContext(userId, workspaceId, isEnglish);
         String prompt = (req != null && req.prompt() != null) ? req.prompt().trim() : "";
         if (prompt.isEmpty()) {
-            return buildWorkloadAnalysisFallback(ctx, "team-rule-engine");
+            return buildWorkloadAnalysisFallback(ctx, "team-rule-engine", isEnglish);
         }
 
-        String systemPrompt = buildSystemPrompt();
+        String systemPrompt = buildSystemPrompt(isEnglish);
         boolean autoAssign = !Boolean.FALSE.equals(req != null ? req.autoAssign() : Boolean.TRUE);
-        String userPrompt = buildUserPrompt(ctx, prompt, autoAssign);
+        String userPrompt = buildUserPrompt(ctx, prompt, autoAssign, isEnglish);
 
         try {
             Optional<GeminiApiClient.GeneratedContent> generated = geminiApiClient.generateJson(
                     GeminiApiClient.AiTask.PARSE, systemPrompt, userPrompt);
             if (generated.isPresent() && generated.get().text() != null && !generated.get().text().isBlank()) {
-                TeamAiDto.AssistResponse parsed = parseGeminiResponse(generated.get().text(), generated.get().model(), ctx, autoAssign);
+                TeamAiDto.AssistResponse parsed = parseGeminiResponse(generated.get().text(), generated.get().model(), ctx, autoAssign, isEnglish);
                 if (parsed != null) {
                     return parsed;
                 }
@@ -79,10 +87,10 @@ public class TeamAiService {
         }
 
         // Fallback thuật toán nội bộ (deterministic) khi Gemini bận / hết quota
-        return buildDeterministicFallback(ctx, prompt, autoAssign);
+        return buildDeterministicFallback(ctx, prompt, autoAssign, isEnglish);
     }
 
-    private TeamContext loadTeamContext(Long userId, Long workspaceId) {
+    private TeamContext loadTeamContext(Long userId, Long workspaceId, boolean isEnglish) {
         KhongGianLamViec ws = workspaceRepository.findById(workspaceId)
                 .filter(w -> "TEAM".equalsIgnoreCase(w.getWorkspaceType()))
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy không gian đội nhóm #" + workspaceId));
@@ -167,24 +175,62 @@ public class TeamAiService {
 
         List<String> riskAlerts = new ArrayList<>();
         if (overdueCount > 0) {
-            riskAlerts.add("Có " + overdueCount + " công việc nhóm đã quá hạn cần xử lý ngay.");
+            riskAlerts.add(isEnglish
+                    ? overdueCount + " overdue team " + (overdueCount == 1 ? "task needs" : "tasks need") + " immediate attention."
+                    : "Có " + overdueCount + " công việc nhóm đã quá hạn cần xử lý ngay.");
         }
         if (unassignedHighCount > 0) {
-            riskAlerts.add("Có " + unassignedHighCount + " công việc ưu tiên Cao/Khẩn cấp chưa có người phụ trách.");
+            riskAlerts.add(isEnglish
+                    ? unassignedHighCount + " High/Urgent " + (unassignedHighCount == 1 ? "task has" : "tasks have") + " no assignee yet."
+                    : "Có " + unassignedHighCount + " công việc ưu tiên Cao/Khẩn cấp chưa có người phụ trách.");
         }
         if (inReviewCount >= 3) {
-            riskAlerts.add("Có " + inReviewCount + " công việc đang chờ duyệt (In Review) có nguy cơ nghẽn cổ chai.");
+            riskAlerts.add(isEnglish
+                    ? inReviewCount + " tasks are waiting In Review and may cause a bottleneck."
+                    : "Có " + inReviewCount + " công việc đang chờ duyệt (In Review) có nguy cơ nghẽn cổ chai.");
         }
         for (TeamAiDto.MemberWorkload w : workloads) {
             if ("OVERLOADED".equals(w.loadStatus())) {
-                riskAlerts.add(w.fullName() + " đang quá tải (" + w.activeTasks() + " việc mở, " + w.activeStoryPoints() + " SP).");
+                riskAlerts.add(isEnglish
+                        ? w.fullName() + " is overloaded (" + w.activeTasks() + " open tasks, " + w.activeStoryPoints() + " SP)."
+                        : w.fullName() + " đang quá tải (" + w.activeTasks() + " việc mở, " + w.activeStoryPoints() + " SP).");
             }
         }
 
         return new TeamContext(ws, workloads, allIssues, riskAlerts, totalDone, now);
     }
 
-    private String buildSystemPrompt() {
+    private String buildSystemPrompt(boolean isEnglish) {
+        if (isEnglish) {
+            return """
+                    You are SmartTask Team AI — an expert Agile/Scrum project management & team coordination assistant.
+                    MANDATORY RULES:
+                    1. Operate strictly within the provided TEAM WORKSPACE. Never mention or suggest personal schedules.
+                    2. Return ONLY valid JSON (no markdown, no explanation outside JSON) matching this schema:
+                    {
+                      "intent": "CREATE_ISSUES" | "WORKLOAD_ANALYSIS" | "DELEGATION_PLAN" | "TEAM_ADVICE",
+                      "aiMessage": "Concise summary in natural English (max 3 sentences).",
+                      "proposedIssues": [
+                        {
+                          "title": "Clear task title in English",
+                          "description": "Concise description in English",
+                          "issueType": "TASK" | "STORY" | "BUG" | "MEETING",
+                          "priority": "LOW" | "MEDIUM" | "HIGH" | "URGENT",
+                          "storyPoints": 1..13,
+                          "suggestedAssigneeId": number or null,
+                          "suggestedAssigneeName": "Exact member full name from the list or null",
+                          "assigneeReason": "Short assignment rationale in English",
+                          "dueDate": "YYYY-MM-DD or null",
+                          "subtasks": ["Step 1", "Step 2"]
+                        }
+                      ],
+                      "riskAlerts": ["Risk alert in English if any"]
+                    }
+                    3. Even if the user prompt or existing task titles contain Vietnamese, write all generated `aiMessage`, `title`, `description`, `assigneeReason`, `subtasks`, and `riskAlerts` in clear, natural English.
+                    4. If the user asks to create/split/assign tasks -> intent = "CREATE_ISSUES" and populate proposedIssues. Pick the member with fewest activeTasks/activeStoryPoints when autoAssign=true and no member is explicitly named.
+                    5. If the user asks about progress, workload, bottlenecks, or team health -> intent = "WORKLOAD_ANALYSIS", proposedIssues = [], analyze the metrics directly.
+                    """;
+        }
         return """
                 Bạn là SmartTask Team AI — Trợ lý quản lý dự án & điều phối đội nhóm chuyên nghiệp (Agile/Scrum PM).
                 NGUYÊN TẮC BẮT BUỘC:
@@ -215,14 +261,14 @@ public class TeamAiService {
                 """;
     }
 
-    private String buildUserPrompt(TeamContext ctx, String prompt, boolean autoAssign) {
+    private String buildUserPrompt(TeamContext ctx, String prompt, boolean autoAssign, boolean isEnglish) {
         StringBuilder sb = new StringBuilder();
-        sb.append("Ngày hiện tại (GMT+7): ").append(ctx.now.format(DateTimeFormatter.ISO_LOCAL_DATE)).append("\n");
-        sb.append("Không gian nhóm: ").append(ctx.workspace.getName())
+        sb.append(isEnglish ? "Today (GMT+7): " : "Ngày hiện tại (GMT+7): ").append(ctx.now.format(DateTimeFormatter.ISO_LOCAL_DATE)).append("\n");
+        sb.append(isEnglish ? "Team workspace: " : "Không gian nhóm: ").append(ctx.workspace.getName())
                 .append(" (").append(ctx.workspace.getProjectKey()).append(")\n");
         sb.append("autoAssign=").append(autoAssign).append("\n\n");
 
-        sb.append("DANH SÁCH THÀNH VIÊN & TẢI HIỆN TẠI:\n");
+        sb.append(isEnglish ? "MEMBERS & CURRENT WORKLOAD:\n" : "DANH SÁCH THÀNH VIÊN & TẢI HIỆN TẠI:\n");
         for (TeamAiDto.MemberWorkload w : ctx.workloads) {
             sb.append("- id=").append(w.userId())
                     .append(" | name=").append(w.fullName())
@@ -233,7 +279,7 @@ public class TeamAiService {
                     .append(" | load=").append(w.loadStatus()).append("\n");
         }
 
-        sb.append("\nCÔNG VIỆC ĐANG MỞ TRONG NHÓM (tối đa 25 mục gần nhất):\n");
+        sb.append(isEnglish ? "\nOPEN TEAM TASKS (up to 25 latest):\n" : "\nCÔNG VIỆC ĐANG MỞ TRONG NHÓM (tối đa 25 mục gần nhất):\n");
         int shown = 0;
         for (CongViec t : ctx.issues) {
             if (isDone(t)) continue;
@@ -248,18 +294,20 @@ public class TeamAiService {
                     .append("\n");
         }
 
-        sb.append("\nYÊU CẦU CỦA NGƯỜI DÙNG:\n").append(prompt);
+        sb.append(isEnglish ? "\nUSER REQUEST:\n" : "\nYÊU CẦU CỦA NGƯỜI DÙNG:\n").append(prompt);
         return sb.toString();
     }
 
-    private TeamAiDto.AssistResponse parseGeminiResponse(String rawJson, String model, TeamContext ctx, boolean autoAssign) {
+    private TeamAiDto.AssistResponse parseGeminiResponse(String rawJson, String model, TeamContext ctx, boolean autoAssign, boolean isEnglish) {
         try {
             String cleaned = extractJsonObject(rawJson);
             JsonNode root = objectMapper.readTree(cleaned);
             String intent = root.path("intent").asString("TEAM_ADVICE");
             String aiMessage = root.path("aiMessage").asString("").trim();
             if (aiMessage.isEmpty()) {
-                aiMessage = "Đã phân tích yêu cầu trong không gian nhóm " + ctx.workspace.getName() + ".";
+                aiMessage = isEnglish
+                        ? "Analyzed the request for team workspace " + ctx.workspace.getName() + "."
+                        : "Đã phân tích yêu cầu trong không gian nhóm " + ctx.workspace.getName() + ".";
             }
 
             Map<Long, TeamAiDto.MemberWorkload> memberMap = ctx.workloads.stream()
@@ -417,7 +465,7 @@ public class TeamAiService {
                 .trim();
     }
 
-    private TeamAiDto.AssistResponse buildDeterministicFallback(TeamContext ctx, String prompt, boolean autoAssign) {
+    private TeamAiDto.AssistResponse buildDeterministicFallback(TeamContext ctx, String prompt, boolean autoAssign, boolean isEnglish) {
         String lower = prompt.toLowerCase(Locale.ROOT).trim();
         String normLower = normalizeSearchText(prompt);
         boolean isGreetingOrHelp = normLower.matches("^(xin chao|chao|hello|hi|hey|alo|test|ban la ai|ban lam duoc gi|huong dan|giup toi|tro giup)[!.?\\s]*$")
@@ -425,8 +473,11 @@ public class TeamAiService {
         if (isGreetingOrHelp) {
             return new TeamAiDto.AssistResponse(
                     "TEAM_ADVICE",
-                    "Chào bạn! Mình là Trợ lý AI của nhóm " + ctx.workspace.getName()
-                            + ". Bạn có thể yêu cầu tạo/phân rã công việc nhóm, gợi ý phân công cân bằng tải hoặc hỏi tiến độ và rủi ro hiện tại của nhóm.",
+                    isEnglish
+                            ? "Hi! I'm SmartTask Team AI for " + ctx.workspace.getName()
+                                    + ". You can ask me to create or break down team tasks, suggest balanced assignments, or review team progress and bottlenecks."
+                            : "Chào bạn! Mình là Trợ lý AI của nhóm " + ctx.workspace.getName()
+                                    + ". Bạn có thể yêu cầu tạo/phân rã công việc nhóm, gợi ý phân công cân bằng tải hoặc hỏi tiến độ và rủi ro hiện tại của nhóm.",
                     List.of(),
                     ctx.workloads,
                     ctx.riskAlerts,
@@ -437,10 +488,11 @@ public class TeamAiService {
         boolean isAnalysisQuery = lower.contains("tiến độ") || lower.contains("hiệu suất")
                 || lower.contains("quá tải") || lower.contains("rủi ro")
                 || lower.contains("phân tích") || lower.contains("báo cáo")
-                || lower.contains("workload") || lower.contains("bottleneck");
+                || lower.contains("progress") || lower.contains("overload")
+                || lower.contains("risk") || lower.contains("workload") || lower.contains("bottleneck");
 
         if (isAnalysisQuery) {
-            return buildWorkloadAnalysisFallback(ctx, "team-rule-engine");
+            return buildWorkloadAnalysisFallback(ctx, "team-rule-engine", isEnglish);
         }
 
         // Bóc tách tạo công việc nhóm + tự phân công theo thành viên nhẹ tải nhất
@@ -467,13 +519,15 @@ public class TeamAiService {
 
         String reason = bestAssignee != null
                 ? (explicitAssignee != null
-                    ? "Được chỉ định trực tiếp trong yêu cầu"
-                    : "Đang có khối lượng nhẹ nhất (" + bestAssignee.activeTasks() + " việc mở)")
+                    ? (isEnglish ? "Directly specified in request" : "Được chỉ định trực tiếp trong yêu cầu")
+                    : (isEnglish ? "Lightest current workload (" + bestAssignee.activeTasks() + " open tasks)" : "Đang có khối lượng nhẹ nhất (" + bestAssignee.activeTasks() + " việc mở)"))
                 : null;
 
         TeamAiDto.ProposedIssue issue = new TeamAiDto.ProposedIssue(
                 prompt.length() > 120 ? prompt.substring(0, 120) : prompt,
-                "Tạo từ SmartTask Team AI cho dự án " + ctx.workspace.getName(),
+                isEnglish
+                        ? "Created by SmartTask Team AI for project " + ctx.workspace.getName()
+                        : "Tạo từ SmartTask Team AI cho dự án " + ctx.workspace.getName(),
                 type,
                 priority,
                 3,
@@ -484,8 +538,9 @@ public class TeamAiService {
                 List.of()
         );
 
-        String msg = "Đã đề xuất công việc nhóm"
-                + (bestAssignee != null ? " và gợi ý giao cho " + bestAssignee.fullName() + " (" + reason + ")." : ".");
+        String msg = isEnglish
+                ? ("Suggested a team task" + (bestAssignee != null ? " and recommended assigning to " + bestAssignee.fullName() + " (" + reason + ")." : "."))
+                : ("Đã đề xuất công việc nhóm" + (bestAssignee != null ? " và gợi ý giao cho " + bestAssignee.fullName() + " (" + reason + ")." : "."));
 
         return new TeamAiDto.AssistResponse(
                 "CREATE_ISSUES",
@@ -497,7 +552,7 @@ public class TeamAiService {
         );
     }
 
-    private TeamAiDto.AssistResponse buildWorkloadAnalysisFallback(TeamContext ctx, String model) {
+    private TeamAiDto.AssistResponse buildWorkloadAnalysisFallback(TeamContext ctx, String model, boolean isEnglish) {
         int total = ctx.issues.size();
         int pct = total > 0 ? (int) Math.round((ctx.totalDone * 100.0) / total) : 0;
         TeamAiDto.MemberWorkload lightest = ctx.workloads.stream()
@@ -506,17 +561,32 @@ public class TeamAiService {
                 .orElse(null);
 
         StringBuilder msg = new StringBuilder();
-        msg.append("Nhóm ").append(ctx.workspace.getName())
-                .append(" hiện đạt ").append(ctx.totalDone).append("/").append(total)
-                .append(" công việc (").append(pct).append("%). ");
-        if (!ctx.riskAlerts.isEmpty()) {
-            msg.append("Phát hiện ").append(ctx.riskAlerts.size()).append(" điểm cần lưu ý. ");
+        if (isEnglish) {
+            msg.append("Team ").append(ctx.workspace.getName())
+                    .append(" has completed ").append(ctx.totalDone).append("/").append(total)
+                    .append(" tasks (").append(pct).append("%). ");
+            if (!ctx.riskAlerts.isEmpty()) {
+                msg.append("Detected ").append(ctx.riskAlerts.size()).append(" risk alerts to review. ");
+            } else {
+                msg.append("No bottlenecks or overdue tasks detected. ");
+            }
+            if (lightest != null) {
+                msg.append("Best available member for new work: ").append(lightest.fullName())
+                        .append(" (").append(lightest.activeTasks()).append(" open tasks).");
+            }
         } else {
-            msg.append("Chưa có điểm nghẽn hoặc công việc quá hạn. ");
-        }
-        if (lightest != null) {
-            msg.append("Thành viên sẵn sàng nhận thêm việc nhất: ").append(lightest.fullName())
-                    .append(" (").append(lightest.activeTasks()).append(" việc đang mở).");
+            msg.append("Nhóm ").append(ctx.workspace.getName())
+                    .append(" hiện đạt ").append(ctx.totalDone).append("/").append(total)
+                    .append(" công việc (").append(pct).append("%). ");
+            if (!ctx.riskAlerts.isEmpty()) {
+                msg.append("Phát hiện ").append(ctx.riskAlerts.size()).append(" điểm cần lưu ý. ");
+            } else {
+                msg.append("Chưa có điểm nghẽn hoặc công việc quá hạn. ");
+            }
+            if (lightest != null) {
+                msg.append("Thành viên sẵn sàng nhận thêm việc nhất: ").append(lightest.fullName())
+                        .append(" (").append(lightest.activeTasks()).append(" việc đang mở).");
+            }
         }
 
         return new TeamAiDto.AssistResponse(

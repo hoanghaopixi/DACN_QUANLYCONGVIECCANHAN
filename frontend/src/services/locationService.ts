@@ -1,6 +1,7 @@
 import api from './api';
 import { NearbySearchResponse } from '../types';
 import { preferenceService } from './preferenceService';
+import { isEnglishActive } from '../i18n/locale';
 
 export interface UserCoordinates {
   latitude: number;
@@ -23,18 +24,26 @@ export class LocationRequestError extends Error {
   readonly reason: LocationFailureReason;
   readonly permissionState: GeoPermissionState;
   readonly nativeMessage?: string;
+  private readonly localizedMessage: string | readonly [vi: string, en: string];
 
   constructor(
-    message: string,
+    message: string | readonly [vi: string, en: string],
     reason: LocationFailureReason,
     permissionState: GeoPermissionState,
     nativeMessage?: string
   ) {
-    super(message);
+    super(typeof message === 'string' ? message : message[isEnglishActive() ? 1 : 0]);
+    this.localizedMessage = message;
     this.name = 'LocationRequestError';
     this.reason = reason;
     this.permissionState = permissionState;
     this.nativeMessage = nativeMessage;
+  }
+
+  messageFor(isEnglish: boolean): string {
+    return typeof this.localizedMessage === 'string'
+      ? this.localizedMessage
+      : this.localizedMessage[isEnglish ? 1 : 0];
   }
 }
 
@@ -304,14 +313,14 @@ export const locationService = {
   async requestCurrentPosition(forceRefresh = false): Promise<UserCoordinates> {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       throw new LocationRequestError(
-        'Trình duyệt của bạn không hỗ trợ định vị GPS.',
+        ['Trình duyệt của bạn không hỗ trợ định vị GPS.', 'Your browser does not support GPS geolocation.'],
         'UNSUPPORTED',
         'unsupported'
       );
     }
     if (isGeolocationInsecureContext()) {
       throw new LocationRequestError(
-        'Định vị GPS chỉ hoạt động trên HTTPS hoặc localhost.',
+        ['Định vị GPS chỉ hoạt động trên HTTPS hoặc localhost.', 'GPS geolocation only works on HTTPS or localhost.'],
         'INSECURE_CONTEXT',
         'unsupported'
       );
@@ -372,7 +381,7 @@ export const locationService = {
       const nativeMsg = typeof rawError?.message === 'string' ? rawError.message : undefined;
       if (isGeolocationInsecureContext()) {
         return new LocationRequestError(
-          'Định vị GPS chỉ hoạt động trên HTTPS hoặc localhost.',
+          ['Định vị GPS chỉ hoạt động trên HTTPS hoặc localhost.', 'GPS geolocation only works on HTTPS or localhost.'],
           'INSECURE_CONTEXT',
           'unsupported',
           nativeMsg
@@ -381,7 +390,7 @@ export const locationService = {
       const permState = await locationService.checkPermissionState();
       if (permState === 'granted') {
         return new LocationRequestError(
-          'Trình duyệt đã cấp quyền, nhưng dịch vụ Vị trí trên hệ điều hành/thiết bị không phản hồi hoặc đang bị chặn.',
+          ['Trình duyệt đã cấp quyền, nhưng dịch vụ Vị trí trên hệ điều hành/thiết bị không phản hồi hoặc đang bị chặn.', 'The browser granted location access, but the device location service is not responding or is blocked.'],
           'OS_OR_SYSTEM_DENIED',
           'granted',
           nativeMsg
@@ -408,7 +417,7 @@ export const locationService = {
       const permState = await locationService.checkPermissionState();
       if (code === timeoutCode) {
         return new LocationRequestError(
-          'Quá thời gian chờ lấy vị trí GPS. Máy bàn không có chip GPS có thể nhập khu vực thủ công.',
+          ['Quá thời gian chờ lấy vị trí GPS. Máy bàn không có chip GPS có thể nhập khu vực thủ công.', 'The GPS request timed out. If your computer has no GPS, enter your area manually.'],
           'TIMEOUT',
           permState,
           nativeMsg
@@ -416,14 +425,14 @@ export const locationService = {
       }
       if (code === unavailableCode) {
         return new LocationRequestError(
-          'Thiết bị không có tín hiệu định vị GPS/Wi-Fi. Bạn có thể nhập khu vực thủ công.',
+          ['Thiết bị không có tín hiệu định vị GPS/Wi-Fi. Bạn có thể nhập khu vực thủ công.', 'This device has no GPS or Wi-Fi location signal. You can enter your area manually.'],
           'POSITION_UNAVAILABLE',
           permState,
           nativeMsg
         );
       }
       return new LocationRequestError(
-        'Không thể lấy vị trí hiện tại.',
+        ['Không thể lấy vị trí hiện tại.', 'Could not get your current location.'],
         'POSITION_UNAVAILABLE',
         permState,
         nativeMsg

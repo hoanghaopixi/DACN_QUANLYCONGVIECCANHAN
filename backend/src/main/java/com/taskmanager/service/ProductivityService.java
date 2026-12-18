@@ -14,6 +14,8 @@ import com.taskmanager.repository.CategoryRepository;
 import com.taskmanager.repository.ProductivityLogRepository;
 import com.taskmanager.repository.TaskRepository;
 import com.taskmanager.repository.TimeBlockRepository;
+import com.taskmanager.repository.UserPreferenceRepository;
+import com.taskmanager.util.RequestLanguageResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -41,6 +43,7 @@ public class ProductivityService {
     private final GeminiApiClient geminiApiClient;
     private final JsonMapper objectMapper;
     private final AiMemoryService aiMemoryService;
+    private final UserPreferenceRepository userPreferenceRepository;
 
     private static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm");
@@ -202,6 +205,8 @@ public class ProductivityService {
                 .count();
 
         // 8. AI Coach Insights (always invoke Gemini AI when configured; bypass cache if forceRefresh=true)
+        boolean isEnglish = RequestLanguageResolver.resolveIsEnglish(
+                null, userPreferenceRepository.findByUserId(userId).orElse(null));
         String aiFeedback = generateFallbackFeedback(score, completedCount, totalTasksToday, totalFocusMinutes);
         String aiStrengths = generateFallbackStrengths(onTimeRate.doubleValue(), completedCount, totalFocusMinutes);
         String aiTips = generateFallbackTips(overdueCount, totalFocusMinutes, totalTasksToday);
@@ -210,6 +215,7 @@ public class ProductivityService {
         if (geminiApiClient.isConfigured()) {
             String metricsSignature = String.join("|",
                     String.valueOf(userId), reportDate.toString(),
+                    isEnglish ? "en" : "vi",
                     String.valueOf(completedCount), String.valueOf(totalTasksToday),
                     String.valueOf(totalFocusMinutes), String.valueOf(overdueCount),
                     String.valueOf(score), String.valueOf(streak),
@@ -222,26 +228,36 @@ public class ProductivityService {
                 aiFeedbackGenerated = true;
             } else try {
                 String completedTitles = completedTodayList.stream()
-                        .map(t -> Boolean.TRUE.equals(t.getIsLocked()) ? "công việc riêng tư" : t.getTitle())
+                        .map(t -> Boolean.TRUE.equals(t.getIsLocked()) ? (isEnglish ? "private task" : "công việc riêng tư") : t.getTitle())
                         .filter(Objects::nonNull)
                         .limit(5)
                         .collect(Collectors.joining(", "));
                 String pendingTitles = pendingItems.stream()
-                        .map(item -> Boolean.TRUE.equals(item.getIsLocked()) ? "công việc riêng tư" : item.getTitle())
+                        .map(item -> Boolean.TRUE.equals(item.getIsLocked()) ? (isEnglish ? "private task" : "công việc riêng tư") : item.getTitle())
                         .filter(Objects::nonNull)
                         .limit(3)
                         .collect(Collectors.joining(", "));
-                String prompt = String.format(
-                        "Số liệu năng suất ngày %s: hoàn thành %d/%d công việc (%s); còn lại: %s; tập trung %d phút qua %d phiên; trễ hạn %d; đúng hạn %s%%; điểm %d/100; chuỗi %d ngày. Tổng 7 ngày qua: %d việc xong, %d phút tập trung. Lịch 7 ngày tới: %d việc sắp tới.",
-                        reportDate, completedCount, totalTasksToday,
-                        completedTitles.isBlank() ? "không có" : completedTitles,
-                        pendingTitles.isBlank() ? "không có" : pendingTitles,
-                        totalFocusMinutes, totalFocusSessions, overdueCount, onTimeRate, score, streak,
-                        weeklyCompleted, weeklyFocusMins, upcomingNext7DaysCount);
-                String systemInstruction = "Bạn là huấn luyện viên năng suất cá nhân của SmartTask. "
-                        + "Dựa trên số liệu, trả về duy nhất JSON hợp lệ dạng {\"feedback\": string, \"strengths\": string, \"tips\": string}. "
-                        + "feedback tối đa 2 câu, strengths 1 câu, tips 1-2 gợi ý hành động cụ thể. "
-                        + "Viết tiếng Việt tự nhiên, khích lệ, không dùng emoji, không bịa thêm dữ liệu.";
+                String prompt = isEnglish
+                        ? String.format(
+                                "Productivity metrics for %s: completed %d/%d tasks (%s); remaining: %s; focused %d minutes across %d sessions; overdue %d; on-time rate %s%%; score %d/100; streak %d days. Last 7 days: %d tasks completed, %d focus minutes. Next 7 days: %d upcoming tasks.",
+                                reportDate, completedCount, totalTasksToday,
+                                completedTitles.isBlank() ? "none" : completedTitles,
+                                pendingTitles.isBlank() ? "none" : pendingTitles,
+                                totalFocusMinutes, totalFocusSessions, overdueCount, onTimeRate, score, streak,
+                                weeklyCompleted, weeklyFocusMins, upcomingNext7DaysCount)
+                        : String.format(
+                                "Số liệu năng suất ngày %s: hoàn thành %d/%d công việc (%s); còn lại: %s; tập trung %d phút qua %d phiên; trễ hạn %d; đúng hạn %s%%; điểm %d/100; chuỗi %d ngày. Tổng 7 ngày qua: %d việc xong, %d phút tập trung. Lịch 7 ngày tới: %d việc sắp tới.",
+                                reportDate, completedCount, totalTasksToday,
+                                completedTitles.isBlank() ? "không có" : completedTitles,
+                                pendingTitles.isBlank() ? "không có" : pendingTitles,
+                                totalFocusMinutes, totalFocusSessions, overdueCount, onTimeRate, score, streak,
+                                weeklyCompleted, weeklyFocusMins, upcomingNext7DaysCount);
+                String systemInstruction = isEnglish
+                        ? "You are SmartTask's personal productivity coach. Based on the metrics, return ONLY valid JSON: {\"feedback\": string, \"strengths\": string, \"tips\": string}. Keep feedback <= 2 sentences, strengths = 1 sentence, tips = 1-2 concrete actions. Write natural, encouraging English without emojis or invented numbers."
+                        : "Bạn là huấn luyện viên năng suất cá nhân của SmartTask. "
+                                + "Dựa trên số liệu, trả về duy nhất JSON hợp lệ dạng {\"feedback\": string, \"strengths\": string, \"tips\": string}. "
+                                + "feedback tối đa 2 câu, strengths 1 câu, tips 1-2 gợi ý hành động cụ thể. "
+                                + "Viết tiếng Việt tự nhiên, khích lệ, không dùng emoji, không bịa thêm dữ liệu.";
 
                 long aiStart = System.currentTimeMillis();
                 Optional<GeminiApiClient.GeneratedContent> generated = geminiApiClient.generateJson(

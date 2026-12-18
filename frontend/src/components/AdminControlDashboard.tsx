@@ -46,6 +46,8 @@ import type { AuthResponse } from '../services/authService';
 import { realtimeService } from '../services/realtimeService';
 import HoverSelect from './HoverSelect';
 import { useModalAnimation } from '../hooks/useModalAnimation';
+import { useLanguage } from '../i18n/LanguageContext';
+import { localizeAdminLogDescription } from '../i18n/adminLogText';
 import { formatApiErrorMessage } from '../utils/apiErrorHandler';
 import './AdminControlDashboard.css';
 
@@ -60,87 +62,148 @@ interface AdminControlDashboardProps {
   onShowToast?: (msg: string) => void;
 }
 
-const ADMIN_MENU_ITEMS: {
+type Translate = (vi: string, en: string) => string;
+type LocalizedCopy = readonly [vi: string, en: string];
+
+const getAdminMenuItems = (tr: Translate): {
   id: AdminSectionId;
   label: string;
   title: string;
   icon: typeof Activity;
-}[] = [
+}[] => [
   {
     id: 'overview',
-    label: 'Thống kê và giám sát',
-    title: 'Thống kê và giám sát hệ thống',
+    label: tr('Thống kê và giám sát', "Statistics and monitoring"),
+    title: tr('Thống kê và giám sát hệ thống', "System statistics and monitoring"),
     icon: Activity,
   },
   {
     id: 'accounts',
-    label: 'Quản lý tài khoản',
-    title: 'Quản lý danh sách tài khoản',
+    label: tr('Quản lý tài khoản', "Account management"),
+    title: tr('Quản lý danh sách tài khoản', "Manage user accounts"),
     icon: Users,
   },
   {
     id: 'logs',
-    label: 'Nhật ký hoạt động',
-    title: 'Quản lý nhật ký hoạt động',
+    label: tr('Nhật ký hoạt động', "Activity logs"),
+    title: tr('Quản lý nhật ký hoạt động', "Manage activity logs"),
     icon: ScrollText,
   },
   {
     id: 'ai',
-    label: 'Quản lý sử dụng AI',
-    title: 'Quản lý và theo dõi sử dụng AI',
+    label: tr('Quản lý sử dụng AI', "AI usage"),
+    title: tr('Quản lý và theo dõi sử dụng AI', "Monitor and manage AI usage"),
     icon: Sparkles,
   },
   {
     id: 'storage',
-    label: 'Dung lượng dữ liệu',
-    title: 'Quản lý dung lượng dữ liệu hệ thống',
+    label: tr('Dung lượng dữ liệu', "Data storage"),
+    title: tr('Quản lý dung lượng dữ liệu hệ thống', "Manage system storage"),
     icon: HardDrive,
   },
   {
     id: 'notifications',
-    label: 'Gửi thông báo',
-    title: 'Gửi thông báo toàn hệ thống',
+    label: tr('Gửi thông báo', "Broadcast notifications"),
+    title: tr('Gửi thông báo toàn hệ thống', "Broadcast system notifications"),
     icon: Bell,
   },
   {
     id: 'settings',
-    label: 'Cài đặt hệ thống',
-    title: 'Cài đặt hệ thống',
+    label: tr('Cài đặt hệ thống', "System settings"),
+    title: tr('Cài đặt hệ thống', "System settings"),
     icon: Settings,
   },
 ];
 
-const BROADCAST_TEMPLATES: {
+const getBroadcastTemplates = (tr: Translate): {
   label: string;
   type: 'system' | 'alert' | 'ai' | 'reminder' | 'success';
   title: string;
   message: string;
-}[] = [
+}[] => [
   {
-    label: 'Thông báo sắp bảo trì',
+    label: tr('Thông báo sắp bảo trì', "Upcoming maintenance"),
     type: 'alert',
-    title: 'Thông báo bảo trì hệ thống định kỳ',
-    message: 'Hệ thống SmartTask sẽ tiến hành bảo trì nâng cấp máy chủ trong khoảng 15 phút vào lúc 23:30 hôm nay. Vui lòng lưu lại công việc trước thời điểm này.',
+    title: tr('Thông báo bảo trì hệ thống định kỳ', "Scheduled system maintenance"),
+    message: tr('Hệ thống SmartTask sẽ tiến hành bảo trì nâng cấp máy chủ trong khoảng 15 phút vào lúc 23:30 hôm nay. Vui lòng lưu lại công việc trước thời điểm này.', "SmartTask will undergo a server upgrade for about 15 minutes at 23:30 today. Please save your work before then."),
   },
   {
-    label: 'Gợi ý sử dụng tính năng',
+    label: tr('Gợi ý sử dụng tính năng', "Feature tips"),
     type: 'ai',
-    title: 'Mẹo sắp xếp lịch tự động hiệu quả với trợ lý AI',
-    message: 'Bạn có thể thiết lập khung giờ cố định trong phần Cài đặt để AI tự động né giờ học, giờ nghỉ trưa và sắp xếp công việc vào khung giờ hiệu suất cao.',
+    title: tr('Mẹo sắp xếp lịch tự động hiệu quả với trợ lý AI', "Tips for scheduling with the AI assistant"),
+    message: tr('Bạn có thể thiết lập khung giờ cố định trong phần Cài đặt để AI tự động né giờ học, giờ nghỉ trưa và sắp xếp công việc vào khung giờ hiệu suất cao.', "Set up fixed time slots in Settings so the AI can avoid classes and lunch breaks and schedule work during your most productive hours."),
   },
   {
-    label: 'Cập nhật phiên bản mới',
+    label: tr('Cập nhật phiên bản mới', "New release"),
     type: 'success',
-    title: 'SmartTask vừa cập nhật cải tiến hiệu năng',
-    message: 'Hệ thống vừa bổ sung cải tiến đồng bộ thông báo thời gian thực và tối ưu tốc độ tải lịch trình. Chúc bạn một ngày làm việc hiệu quả!',
+    title: tr('SmartTask vừa cập nhật cải tiến hiệu năng', "SmartTask performance improvements"),
+    message: tr('Hệ thống vừa bổ sung cải tiến đồng bộ thông báo thời gian thực và tối ưu tốc độ tải lịch trình. Chúc bạn một ngày làm việc hiệu quả!', "This update improves real-time notification syncing and makes schedules load faster. Have a productive day!"),
   },
 ];
 
-function formatDateTimeVi(value?: string | Date | null): string {
+const EN_TABLE_LABELS: Readonly<Record<string, string>> = {
+  nguoidung: 'User accounts',
+  vaitro: 'Role definitions',
+  vaitronguoidung: 'User roles',
+  caidatnguoidung: 'User preferences',
+  caidathethong: 'System configuration',
+  khonggianlamviec: 'Workspaces',
+  thanhviennhom: 'Team members',
+  danhmuc: 'Task categories',
+  congviec: 'Tasks',
+  congvieccon: 'Subtasks (checklist)',
+  khoithoigian: 'Calendar time blocks',
+  ghichu: 'Personal notes',
+  khunggio: 'Fixed time slots',
+  nhatkyai: 'Gemini AI logs',
+  nhatkyhoatdong: 'System activity logs',
+  thongbao: 'System notifications',
+  phiendangnhap: 'Device sign-in sessions',
+  lich_su_media: 'Background image and video history',
+  lichsudiadiem: 'Location suggestion history',
+  nhatkynangsuat: 'Productivity summaries',
+  nhatkythoiquen: 'Daily habit streaks',
+  chiaselich: 'Shared schedules',
+  xacthucotp: 'OTP verification codes',
+};
+
+const EN_AI_ACTIONS: Readonly<Record<string, string>> = {
+  NATURAL_PARSING: 'Natural language parsing',
+  AUTO_SCHEDULE: 'Auto-scheduling',
+  TASK_BREAKDOWN: 'Task breakdown',
+  SCHEDULE_IMPORT: 'Schedule import',
+  NOTE_SUMMARY: 'Note summary',
+  TEAM_ASSIST: 'Team assistance',
+  RESCHEDULE_OVERDUE: 'Reschedule overdue tasks',
+};
+
+const EN_STATUSES: Readonly<Record<string, string>> = {
+  SUCCESS: 'Success',
+  FAILED: 'Failed',
+  PARTIALLY_APPLIED: 'Partially applied',
+  ERROR: 'Error',
+};
+
+function countLabel(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count.toLocaleString('en-US')} ${count === 1 ? singular : plural}`;
+}
+
+function formatTrendDate(date: string, short = false): string {
+  const parsed = new Date(`${date}T00:00:00Z`);
+  if (!Number.isFinite(parsed.getTime())) return date;
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'UTC',
+    month: 'short',
+    day: 'numeric',
+    ...(short ? {} : { year: 'numeric' }),
+  }).format(parsed);
+}
+
+function formatDateTime(locale: string, value?: string | Date | null): string {
   if (!value) return '—';
   const d = value instanceof Date ? value : new Date(value);
   if (!Number.isFinite(d.getTime())) return '—';
-  return new Intl.DateTimeFormat('vi-VN', {
+  return new Intl.DateTimeFormat(locale, {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
@@ -151,9 +214,9 @@ function formatDateTimeVi(value?: string | Date | null): string {
   }).format(d);
 }
 
-function formatClockWithSeconds(d: Date): string {
+function formatClockWithSeconds(locale: string, d: Date): string {
   if (!Number.isFinite(d.getTime())) return '—';
-  return new Intl.DateTimeFormat('vi-VN', {
+  return new Intl.DateTimeFormat(locale, {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -164,42 +227,42 @@ function formatClockWithSeconds(d: Date): string {
   }).format(d);
 }
 
-function formatUptime(seconds: number): string {
+function formatUptime(tr: Translate, seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
   const d = Math.floor(s / 86400);
   const h = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
   const sec = s % 60;
-  if (d > 0) return `${d} ngày ${h} giờ ${m} phút ${sec} giây`;
-  if (h > 0) return `${h} giờ ${m} phút ${sec} giây`;
-  return `${m} phút ${sec} giây`;
+  if (d > 0) return tr(`${d} ngày ${h} giờ ${m} phút ${sec} giây`, `${d}d ${h}h ${m}m ${sec}s`);
+  if (h > 0) return tr(`${h} giờ ${m} phút ${sec} giây`, `${h}h ${m}m ${sec}s`);
+  return tr(`${m} phút ${sec} giây`, `${m}m ${sec}s`);
 }
 
-function formatBroadcastTypeLabel(type: string): { label: string; cls: string } {
+function formatBroadcastTypeLabel(tr: Translate, type: string): { label: string; cls: string } {
   switch ((type || '').toLowerCase()) {
     case 'alert':
-      return { label: 'Cảnh báo / Bảo trì', cls: 'danger' };
+      return { label: tr('Cảnh báo / Bảo trì', "Alert / Maintenance"), cls: 'danger' };
     case 'ai':
-      return { label: 'Gợi ý tính năng', cls: 'primary' };
+      return { label: tr('Gợi ý tính năng', "Feature tip"), cls: 'primary' };
     case 'reminder':
-      return { label: 'Nhắc nhở', cls: 'warning' };
+      return { label: tr('Nhắc nhở', "Reminder"), cls: 'warning' };
     case 'success':
-      return { label: 'Cập nhật mới', cls: 'success' };
+      return { label: tr('Cập nhật mới', "New update"), cls: 'success' };
     default:
-      return { label: 'Thông báo hệ thống', cls: 'info' };
+      return { label: tr('Thông báo hệ thống', "System notification"), cls: 'info' };
   }
 }
 
-function formatTargetScopeLabel(scope: string): string {
+function formatTargetScopeLabel(tr: Translate, scope: string): string {
   switch ((scope || '').toUpperCase()) {
     case 'ALL_USERS':
-      return 'Toàn bộ tài khoản';
+      return tr('Toàn bộ tài khoản', "All accounts");
     case 'ADMINS_ONLY':
-      return 'Chỉ quản trị viên';
+      return tr('Chỉ quản trị viên', "Administrators only");
     case 'SPECIFIC_USER':
-      return 'Tài khoản cụ thể';
+      return tr('Tài khoản cụ thể', "Specific account");
     default:
-      return 'Tất cả tài khoản hoạt động';
+      return tr('Tất cả tài khoản hoạt động', "All active accounts");
   }
 }
 
@@ -211,6 +274,15 @@ export default function AdminControlDashboard({
   onBackToApp,
   onShowToast,
 }: AdminControlDashboardProps) {
+  const { isEnglish } = useLanguage();
+  const locale = isEnglish ? 'en-US' : 'vi-VN';
+  const tr: Translate = (vi, en) => (isEnglish ? en : vi);
+  // Async completions read the current language without restarting fetch or poll effects.
+  const isEnglishRef = useRef(isEnglish);
+  isEnglishRef.current = isEnglish;
+  const actionText = useCallback<Translate>((vi, en) => (isEnglishRef.current ? en : vi), []);
+  const menuItems = getAdminMenuItems(tr);
+  const broadcastTemplates = getBroadcastTemplates(tr);
   const [activeSection, setActiveSection] = useState<AdminSectionId | null>(null);
   const [renderedSection, setRenderedSection] = useState<AdminSectionId | null>(null);
   const [stagePhase, setStagePhase] = useState<'entering' | 'exiting'>('entering');
@@ -346,9 +418,9 @@ export default function AdminControlDashboard({
 
   // Confirm Dialog state
   const [confirmState, setConfirmState] = useState<{
-    title: string;
-    message: string;
-    confirmLabel: string;
+    title: LocalizedCopy;
+    message: LocalizedCopy;
+    confirmLabel: LocalizedCopy;
     danger?: boolean;
     onConfirm: () => Promise<void>;
   } | null>(null);
@@ -378,10 +450,10 @@ export default function AdminControlDashboard({
           setServerOffsetMs(srvMs - fetchedAt);
         }
       }
-      if (showSuccessToast) onShowToast?.('Đã làm mới dữ liệu thống kê và giám sát hệ thống.');
+      if (showSuccessToast) onShowToast?.(actionText('Đã làm mới dữ liệu thống kê và giám sát hệ thống.', "System statistics and monitoring data refreshed."));
     } catch (err) {
       if (!silent) {
-        onShowToast?.(formatApiErrorMessage(err, 'Không thể tải thống kê hệ thống.'));
+        onShowToast?.(formatApiErrorMessage(err, actionText('Không thể tải thống kê hệ thống.', "Could not load system statistics.")));
       }
     } finally {
       if (silent) {
@@ -390,7 +462,7 @@ export default function AdminControlDashboard({
         setIsLoading(false);
       }
     }
-  }, [onShowToast]);
+  }, [onShowToast, actionText]);
 
   const loadUsers = useCallback(async (options?: boolean | { silent?: boolean; showToast?: boolean }) => {
     const showSuccessToast = typeof options === 'boolean' ? options : Boolean(options?.showToast);
@@ -410,10 +482,10 @@ export default function AdminControlDashboard({
         size: 12,
       });
       setUsersData(data);
-      if (showSuccessToast) onShowToast?.('Đã làm mới danh sách tài khoản.');
+      if (showSuccessToast) onShowToast?.(actionText('Đã làm mới danh sách tài khoản.', "Account list refreshed."));
     } catch (err) {
       if (!silent) {
-        onShowToast?.(formatApiErrorMessage(err, 'Không thể tải danh sách tài khoản.'));
+        onShowToast?.(formatApiErrorMessage(err, actionText('Không thể tải danh sách tài khoản.', "Could not load accounts.")));
       }
     } finally {
       if (silent) {
@@ -422,7 +494,7 @@ export default function AdminControlDashboard({
         setIsLoading(false);
       }
     }
-  }, [userSearch, userStatusFilter, userRoleFilter, userProviderFilter, userPage, onShowToast]);
+  }, [userSearch, userStatusFilter, userRoleFilter, userProviderFilter, userPage, onShowToast, actionText]);
 
   const loadLogs = useCallback(async (options?: boolean | { silent?: boolean; showToast?: boolean }) => {
     const showSuccessToast = typeof options === 'boolean' ? options : Boolean(options?.showToast);
@@ -443,10 +515,10 @@ export default function AdminControlDashboard({
         size: 15,
       });
       setLogsData(data);
-      if (showSuccessToast) onShowToast?.('Đã làm mới nhật ký hoạt động.');
+      if (showSuccessToast) onShowToast?.(actionText('Đã làm mới nhật ký hoạt động.', "Activity logs refreshed."));
     } catch (err) {
       if (!silent) {
-        onShowToast?.(formatApiErrorMessage(err, 'Không thể tải nhật ký hoạt động.'));
+        onShowToast?.(formatApiErrorMessage(err, actionText('Không thể tải nhật ký hoạt động.', "Could not load activity logs.")));
       }
     } finally {
       if (silent) {
@@ -455,7 +527,7 @@ export default function AdminControlDashboard({
         setIsLoading(false);
       }
     }
-  }, [logModule, logStatus, logSearch, logFromDate, logToDate, logPage, onShowToast]);
+  }, [logModule, logStatus, logSearch, logFromDate, logToDate, logPage, onShowToast, actionText]);
 
   const loadAiSection = useCallback(async (options?: boolean | { silent?: boolean; showToast?: boolean }) => {
     const showSuccessToast = typeof options === 'boolean' ? options : Boolean(options?.showToast);
@@ -478,10 +550,10 @@ export default function AdminControlDashboard({
       ]);
       setAiStats(stats);
       setAiLogs(logs);
-      if (showSuccessToast) onShowToast?.('Đã làm mới thống kê sử dụng AI.');
+      if (showSuccessToast) onShowToast?.(actionText('Đã làm mới thống kê sử dụng AI.', "AI usage statistics refreshed."));
     } catch (err) {
       if (!silent) {
-        onShowToast?.(formatApiErrorMessage(err, 'Không thể tải dữ liệu giám sát AI.'));
+        onShowToast?.(formatApiErrorMessage(err, actionText('Không thể tải dữ liệu giám sát AI.', "Could not load AI monitoring data.")));
       }
     } finally {
       if (silent) {
@@ -490,7 +562,7 @@ export default function AdminControlDashboard({
         setIsLoading(false);
       }
     }
-  }, [aiActionFilter, aiStatusFilter, aiLogSearch, aiLogPage, onShowToast]);
+  }, [aiActionFilter, aiStatusFilter, aiLogSearch, aiLogPage, onShowToast, actionText]);
 
   const loadStorage = useCallback(async (options?: boolean | { silent?: boolean; showToast?: boolean }) => {
     const showSuccessToast = typeof options === 'boolean' ? options : Boolean(options?.showToast);
@@ -503,10 +575,10 @@ export default function AdminControlDashboard({
     try {
       const data = await adminService.getStorageOverview();
       setStorageData(data);
-      if (showSuccessToast) onShowToast?.('Đã làm mới thông tin dung lượng dữ liệu.');
+      if (showSuccessToast) onShowToast?.(actionText('Đã làm mới thông tin dung lượng dữ liệu.', "Storage information refreshed."));
     } catch (err) {
       if (!silent) {
-        onShowToast?.(formatApiErrorMessage(err, 'Không thể tải thống kê dung lượng dữ liệu.'));
+        onShowToast?.(formatApiErrorMessage(err, actionText('Không thể tải thống kê dung lượng dữ liệu.', "Could not load storage statistics.")));
       }
     } finally {
       if (silent) {
@@ -515,7 +587,7 @@ export default function AdminControlDashboard({
         setIsLoading(false);
       }
     }
-  }, [onShowToast]);
+  }, [onShowToast, actionText]);
 
   const loadNotificationsSection = useCallback(async (options?: boolean | { silent?: boolean; showToast?: boolean }) => {
     const showSuccessToast = typeof options === 'boolean' ? options : Boolean(options?.showToast);
@@ -532,10 +604,10 @@ export default function AdminControlDashboard({
       ]);
       setBroadcastHistory(history);
       setBroadcastUsersList(usersRes.items);
-      if (showSuccessToast) onShowToast?.('Đã làm mới lịch sử gửi thông báo.');
+      if (showSuccessToast) onShowToast?.(actionText('Đã làm mới lịch sử gửi thông báo.', "Broadcast history refreshed."));
     } catch (err) {
       if (!silent) {
-        onShowToast?.(formatApiErrorMessage(err, 'Không thể tải dữ liệu gửi thông báo.'));
+        onShowToast?.(formatApiErrorMessage(err, actionText('Không thể tải dữ liệu gửi thông báo.', "Could not load broadcast data.")));
       }
     } finally {
       if (silent) {
@@ -544,7 +616,7 @@ export default function AdminControlDashboard({
         setIsLoading(false);
       }
     }
-  }, [onShowToast]);
+  }, [onShowToast, actionText]);
 
   const loadSettings = useCallback(async (options?: boolean | { silent?: boolean; showToast?: boolean }) => {
     const showSuccessToast = typeof options === 'boolean' ? options : Boolean(options?.showToast);
@@ -560,10 +632,10 @@ export default function AdminControlDashboard({
       if (!silent || !isSettingsDirtyRef.current) {
         setSettingsDraft(data);
       }
-      if (showSuccessToast) onShowToast?.('Đã làm mới cấu hình hệ thống.');
+      if (showSuccessToast) onShowToast?.(actionText('Đã làm mới cấu hình hệ thống.', "System configuration refreshed."));
     } catch (err) {
       if (!silent) {
-        onShowToast?.(formatApiErrorMessage(err, 'Không thể tải cài đặt hệ thống.'));
+        onShowToast?.(formatApiErrorMessage(err, actionText('Không thể tải cài đặt hệ thống.', "Could not load system settings.")));
       }
     } finally {
       if (silent) {
@@ -572,7 +644,7 @@ export default function AdminControlDashboard({
         setIsLoading(false);
       }
     }
-  }, [onShowToast]);
+  }, [onShowToast, actionText]);
 
   const isSettingsDirtyRef = useRef(false);
   const selectedUserDetailIdRef = useRef<number | null>(null);
@@ -699,7 +771,7 @@ export default function AdminControlDashboard({
       const detail = await adminService.getUserDetail(userId);
       setSelectedUserDetail(detail);
     } catch (err) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể tải chi tiết tài khoản.'));
+      onShowToast?.(formatApiErrorMessage(err, actionText('Không thể tải chi tiết tài khoản.', "Could not load account details.")));
     } finally {
       setIsLoadingUserDetail(false);
     }
@@ -719,10 +791,10 @@ export default function AdminControlDashboard({
       });
       setIsCreateUserOpen(false);
       setNewUserForm({ fullName: '', email: '', password: '', admin: false });
-      onShowToast?.(`Đã tạo tài khoản ${created.email} thành công!`);
+      onShowToast?.(actionText(`Đã tạo tài khoản ${created.email} thành công!`, `Account ${created.email} created successfully!`));
       await loadUsers();
     } catch (err) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể tạo tài khoản.'));
+      onShowToast?.(formatApiErrorMessage(err, actionText('Không thể tạo tài khoản.', "Could not create the account.")));
     } finally {
       setIsSubmittingUser(false);
     }
@@ -735,6 +807,8 @@ export default function AdminControlDashboard({
     try {
       await activeConfirm.onConfirm();
       setConfirmState(null);
+    } catch (err) {
+      onShowToast?.(formatApiErrorMessage(err, actionText("Thao tác không thành công. Vui lòng thử lại.", "Action failed. Please try again.")));
     } finally {
       setIsConfirmBusy(false);
     }
@@ -743,22 +817,22 @@ export default function AdminControlDashboard({
   const handleToggleLockUser = (u: AdminUserSummary) => {
     const nextActive = !u.active;
     setConfirmState({
-      title: nextActive ? 'Mở khóa tài khoản' : 'Khóa tài khoản người dùng',
+      title: nextActive ? ['Mở khóa tài khoản', "Unlock account"] : ['Khóa tài khoản người dùng', "Lock user account"],
       message: nextActive
-        ? `Cho phép tài khoản ${u.email} đăng nhập và sử dụng hệ thống trở lại?`
-        : `Tài khoản ${u.email} sẽ bị khóa ngay lập tức và toàn bộ phiên đăng nhập hiện tại sẽ bị thu hồi.`,
-      confirmLabel: nextActive ? 'Mở khóa' : 'Khóa tài khoản',
+        ? [`Cho phép tài khoản ${u.email} đăng nhập và sử dụng hệ thống trở lại?`, `Allow ${u.email} to sign in and use SmartTask again?`]
+        : [`Tài khoản ${u.email} sẽ bị khóa ngay lập tức và toàn bộ phiên đăng nhập hiện tại sẽ bị thu hồi.`, `${u.email} will be locked immediately and all current sessions will be revoked.`],
+      confirmLabel: nextActive ? ['Mở khóa', "Unlock"] : ['Khóa tài khoản', "Lock account"],
       danger: !nextActive,
       onConfirm: async () => {
         try {
           await adminService.updateUserStatus(u.id, nextActive);
-          onShowToast?.(nextActive ? `Đã mở khóa tài khoản ${u.email}.` : `Đã khóa tài khoản ${u.email}.`);
+          onShowToast?.(nextActive ? actionText(`Đã mở khóa tài khoản ${u.email}.`, `Unlocked account ${u.email}.`) : actionText(`Đã khóa tài khoản ${u.email}.`, `Locked account ${u.email}.`));
           await loadUsers();
           if (selectedUserDetail?.summary.id === u.id) {
             void handleOpenUserDetail(u.id);
           }
         } catch (err) {
-          onShowToast?.(formatApiErrorMessage(err, 'Không thể cập nhật trạng thái tài khoản.'));
+          onShowToast?.(formatApiErrorMessage(err, actionText('Không thể cập nhật trạng thái tài khoản.', "Could not update the account status.")));
         }
       },
     });
@@ -767,22 +841,22 @@ export default function AdminControlDashboard({
   const handleToggleAdminRole = (u: AdminUserSummary) => {
     const nextAdmin = !u.admin;
     setConfirmState({
-      title: nextAdmin ? 'Cấp quyền quản trị viên' : 'Thu hồi quyền quản trị viên',
+      title: nextAdmin ? ['Cấp quyền quản trị viên', "Grant administrator access"] : ['Thu hồi quyền quản trị viên', "Revoke administrator access"],
       message: nextAdmin
-        ? `Cấp toàn quyền truy cập SmartTask Admin Control cho tài khoản ${u.email}?`
-        : `Thu hồi quyền quản trị viên của tài khoản ${u.email} (chuyển về Người dùng thông thường)?`,
-      confirmLabel: nextAdmin ? 'Cấp quyền Admin' : 'Thu hồi quyền',
+        ? [`Cấp toàn quyền truy cập SmartTask Admin Control cho tài khoản ${u.email}?`, `Grant ${u.email} full access to SmartTask Admin Control?`]
+        : [`Thu hồi quyền quản trị viên của tài khoản ${u.email} (chuyển về Người dùng thông thường)?`, `Revoke administrator access for ${u.email} and make it a standard user account?`],
+      confirmLabel: nextAdmin ? ['Cấp quyền Admin', "Grant admin access"] : ['Thu hồi quyền', "Revoke access"],
       danger: !nextAdmin,
       onConfirm: async () => {
         try {
           await adminService.updateUserRole(u.id, nextAdmin);
-          onShowToast?.(nextAdmin ? `Đã cấp quyền quản trị viên cho ${u.email}.` : `Đã thu hồi quyền quản trị viên của ${u.email}.`);
+          onShowToast?.(nextAdmin ? actionText(`Đã cấp quyền quản trị viên cho ${u.email}.`, `Granted administrator access to ${u.email}.`) : actionText(`Đã thu hồi quyền quản trị viên của ${u.email}.`, `Revoked administrator access for ${u.email}.`));
           await loadUsers();
           if (selectedUserDetail?.summary.id === u.id) {
             void handleOpenUserDetail(u.id);
           }
         } catch (err) {
-          onShowToast?.(formatApiErrorMessage(err, 'Không thể thay đổi vai trò tài khoản.'));
+          onShowToast?.(formatApiErrorMessage(err, actionText('Không thể thay đổi vai trò tài khoản.', "Could not change the account role.")));
         }
       },
     });
@@ -790,20 +864,20 @@ export default function AdminControlDashboard({
 
   const handleRevokeSessions = (u: AdminUserSummary) => {
     setConfirmState({
-      title: 'Thu hồi toàn bộ phiên đăng nhập',
-      message: `Đăng xuất tài khoản ${u.email} khỏi tất cả thiết bị đang hoạt động?`,
-      confirmLabel: 'Thu hồi phiên',
+      title: ['Thu hồi toàn bộ phiên đăng nhập', "Revoke all sign-in sessions"],
+      message: [`Đăng xuất tài khoản ${u.email} khỏi tất cả thiết bị đang hoạt động?`, `Sign ${u.email} out of all active devices?`],
+      confirmLabel: ['Thu hồi phiên', "Revoke sessions"],
       danger: true,
       onConfirm: async () => {
         try {
           const res = await adminService.revokeUserSessions(u.id);
-          onShowToast?.(res.message);
+          onShowToast?.(actionText(res.message, `Revoked ${countLabel(res.revokedCount, "session")}.`));
           await loadUsers();
           if (selectedUserDetail?.summary.id === u.id) {
             void handleOpenUserDetail(u.id);
           }
         } catch (err) {
-          onShowToast?.(formatApiErrorMessage(err, 'Không thể thu hồi phiên đăng nhập.'));
+          onShowToast?.(formatApiErrorMessage(err, actionText('Không thể thu hồi phiên đăng nhập.', "Could not revoke sign-in sessions.")));
         }
       },
     });
@@ -811,20 +885,20 @@ export default function AdminControlDashboard({
 
   const handleDeleteUser = (u: AdminUserSummary) => {
     setConfirmState({
-      title: 'Xóa vĩnh viễn tài khoản',
-      message: `Bạn có chắc chắn muốn xóa vĩnh viễn tài khoản ${u.email} cùng toàn bộ dữ liệu công việc, không gian và ghi chú thuộc tài khoản này? Hành động này không thể hoàn tác.`,
-      confirmLabel: 'Xóa vĩnh viễn',
+      title: ['Xóa vĩnh viễn tài khoản', "Permanently delete account"],
+      message: [`Bạn có chắc chắn muốn xóa vĩnh viễn tài khoản ${u.email} cùng toàn bộ dữ liệu công việc, không gian và ghi chú thuộc tài khoản này? Hành động này không thể hoàn tác.`, `Permanently delete ${u.email} and all of its tasks, workspaces, and notes? This action cannot be undone.`],
+      confirmLabel: ['Xóa vĩnh viễn', "Delete permanently"],
       danger: true,
       onConfirm: async () => {
         try {
           await adminService.deleteUser(u.id);
-          onShowToast?.(`Đã xóa vĩnh viễn tài khoản ${u.email}.`);
+          onShowToast?.(actionText(`Đã xóa vĩnh viễn tài khoản ${u.email}.`, `Permanently deleted account ${u.email}.`));
           if (selectedUserDetail?.summary.id === u.id) {
             setSelectedUserDetail(null);
           }
           await loadUsers();
         } catch (err) {
-          onShowToast?.(formatApiErrorMessage(err, 'Không thể xóa tài khoản.'));
+          onShowToast?.(formatApiErrorMessage(err, actionText('Không thể xóa tài khoản.', "Could not delete the account.")));
         }
       },
     });
@@ -839,18 +913,18 @@ export default function AdminControlDashboard({
     a.download = `smarttask-activity-logs-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    onShowToast?.('Đã xuất danh sách nhật ký hiện tại ra tệp JSON.');
+    onShowToast?.(actionText('Đã xuất danh sách nhật ký hiện tại ra tệp JSON.', "Exported the current activity logs as JSON."));
   };
 
   const handleSendBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSendingBroadcast) return;
     if (!broadcastForm.title.trim() || !broadcastForm.message.trim()) {
-      onShowToast?.('Vui lòng nhập đầy đủ tiêu đề và nội dung thông báo.');
+      onShowToast?.(actionText('Vui lòng nhập đầy đủ tiêu đề và nội dung thông báo.', "Enter both a notification title and a message."));
       return;
     }
     if (broadcastForm.targetScope === 'SPECIFIC_USER' && !broadcastForm.targetUserId) {
-      onShowToast?.('Vui lòng chọn tài khoản cụ thể muốn gửi thông báo.');
+      onShowToast?.(actionText('Vui lòng chọn tài khoản cụ thể muốn gửi thông báo.', "Select the account you want to notify."));
       return;
     }
 
@@ -863,11 +937,11 @@ export default function AdminControlDashboard({
         targetScope: broadcastForm.targetScope,
         targetUserId: broadcastForm.targetScope === 'SPECIFIC_USER' ? Number(broadcastForm.targetUserId) : undefined,
       });
-      onShowToast?.(res.messageText);
+      onShowToast?.(actionText(res.messageText, `Notification sent to ${countLabel(res.recipientCount, "recipient")}.`));
       setBroadcastForm((prev) => ({ ...prev, title: '', message: '' }));
       await loadNotificationsSection();
     } catch (err) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể gửi thông báo hệ thống.'));
+      onShowToast?.(formatApiErrorMessage(err, actionText('Không thể gửi thông báo hệ thống.', "Could not send the system notification.")));
     } finally {
       setIsSendingBroadcast(false);
     }
@@ -881,15 +955,15 @@ export default function AdminControlDashboard({
       setSysSettings(saved);
       setSettingsDraft(saved);
       window.dispatchEvent(new CustomEvent('smarttask:system-status-updated'));
-      onShowToast?.('Đã lưu và áp dụng cài đặt hệ thống thành công!');
+      onShowToast?.(actionText('Đã lưu và áp dụng cài đặt hệ thống thành công!', "System settings saved and applied."));
     } catch (err) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể lưu cài đặt hệ thống.'));
+      onShowToast?.(formatApiErrorMessage(err, actionText('Không thể lưu cài đặt hệ thống.', "Could not save system settings.")));
     } finally {
       setIsSavingSettings(false);
     }
   };
 
-  const activeMeta = ADMIN_MENU_ITEMS.find((item) => item.id === renderedSection) || null;
+  const activeMeta = menuItems.find((item) => item.id === renderedSection) || null;
   const isSettingsDirty = Boolean(
     sysSettings &&
     settingsDraft &&
@@ -919,7 +993,7 @@ export default function AdminControlDashboard({
       : '';
 
   return (
-    <div className={`admin-control-shell ${shellAnimClass}`.trim()} data-theme={theme}>
+    <div className={`admin-control-shell ${shellAnimClass}`.trim()} data-theme={theme} lang={isEnglish ? "en" : "vi"}>
       {/* ── Left Panel ── */}
       <aside className="admin-control-sidebar">
         <button
@@ -933,8 +1007,8 @@ export default function AdminControlDashboard({
 
         <div className="admin-nav-divider" />
 
-        <nav className="admin-nav-list" aria-label="Chức năng quản trị hệ thống">
-          {ADMIN_MENU_ITEMS.map((item) => {
+        <nav className="admin-nav-list" aria-label={tr("Chức năng quản trị hệ thống", "System administration")}>
+          {menuItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeSection === item.id;
             return (
@@ -969,9 +1043,9 @@ export default function AdminControlDashboard({
               className="admin-theme-mini-btn"
               onClick={() => {
                 onToggleTheme();
-                onShowToast?.(theme === 'dark' ? 'Đã chuyển sang giao diện sáng.' : 'Đã chuyển sang giao diện tối.');
+                onShowToast?.(theme === 'dark' ? tr('Đã chuyển sang giao diện sáng.', "Switched to light mode.") : tr('Đã chuyển sang giao diện tối.', "Switched to dark mode."));
               }}
-              title={theme === 'dark' ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
+              title={theme === 'dark' ? tr('Chuyển sang giao diện sáng', "Switch to light mode") : tr('Chuyển sang giao diện tối', "Switch to dark mode")}
             >
               {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
             </button>
@@ -991,7 +1065,7 @@ export default function AdminControlDashboard({
               <div className="admin-welcome-inner">
                 <h1 className="admin-welcome-brand">SmartTask</h1>
                 <div className="admin-welcome-subbrand">ADMIN CONTROL</div>
-                <p className="admin-welcome-desc">Chọn chức năng bên panel trái để tiếp tục.</p>
+                <p className="admin-welcome-desc">{tr("Chọn chức năng bên panel trái để tiếp tục.", "Choose a section from the sidebar to continue.")}</p>
 
                 <button
                   type="button"
@@ -999,7 +1073,7 @@ export default function AdminControlDashboard({
                   onClick={onBackToApp}
                 >
                   <ArrowLeft size={18} />
-                  <span>Quay về ứng dụng</span>
+                  <span>{tr("Quay về ứng dụng", "Back to the app")}</span>
                 </button>
               </div>
             </div>
@@ -1009,9 +1083,9 @@ export default function AdminControlDashboard({
                 <h1 className="admin-section-title">{activeMeta?.title}</h1>
 
                 <div className="admin-section-actions">
-                  <div className="admin-live-clock-chip" title="Thời gian thực máy chủ">
+                  <div className="admin-live-clock-chip" title={tr("Thời gian thực máy chủ", "Live server time")}>
                     <span className="admin-live-dot" />
-                    <span>{formatClockWithSeconds(liveServerDate)}</span>
+                    <span>{formatClockWithSeconds(locale, liveServerDate)}</span>
                   </div>
                   <button
                     type="button"
@@ -1021,14 +1095,14 @@ export default function AdminControlDashboard({
                       setAutoRefreshEnabled(next);
                       onShowToast?.(
                         next
-                          ? 'Đã bật tự động cập nhật dữ liệu liên tục.'
-                          : 'Đã tạm dừng tự động cập nhật dữ liệu.'
+                          ? tr('Đã bật tự động cập nhật dữ liệu liên tục.', "Live data updates enabled.")
+                          : tr('Đã tạm dừng tự động cập nhật dữ liệu.', "Live data updates paused.")
                       );
                     }}
-                    title="Bật/tắt tự động làm mới toàn bộ trang quản trị mỗi 2 giây"
+                    title={tr("Bật/tắt tự động làm mới toàn bộ trang quản trị mỗi 2 giây", "Toggle automatic updates for the admin dashboard every 2 seconds")}
                   >
                     <span className={`admin-sync-dot ${autoRefreshEnabled ? 'is-live' : ''} ${isBackgroundSyncing ? 'is-syncing' : ''}`} />
-                    <span>{autoRefreshEnabled ? 'Cập nhật liên tục' : 'Đã tạm dừng'}</span>
+                    <span>{autoRefreshEnabled ? tr('Cập nhật liên tục', "Live updates") : tr('Đã tạm dừng', "Paused")}</span>
                   </button>
                   <button
                     type="button"
@@ -1037,7 +1111,7 @@ export default function AdminControlDashboard({
                     disabled={isLoading}
                   >
                     <RefreshCw size={15} className={isLoading ? 'animate-spin' : ''} />
-                    <span>Làm mới</span>
+                    <span>{tr("Làm mới", "Refresh")}</span>
                   </button>
                   <button
                     type="button"
@@ -1045,7 +1119,7 @@ export default function AdminControlDashboard({
                     onClick={onBackToApp}
                   >
                     <ArrowLeft size={15} />
-                    <span>Quay về ứng dụng</span>
+                    <span>{tr("Quay về ứng dụng", "Back to the app")}</span>
                   </button>
                 </div>
               </header>
@@ -1056,53 +1130,53 @@ export default function AdminControlDashboard({
                   !overview ? (
                     <div className="admin-loading-box">
                       <Loader2 size={20} className="animate-spin" />
-                      <span>Đang tải dữ liệu giám sát hệ thống...</span>
+                      <span>{tr("Đang tải dữ liệu giám sát hệ thống...", "Loading system monitoring data...")}</span>
                     </div>
                   ) : (
                     <>
                       <div className="admin-kpi-grid five-cols">
                         <div className="admin-kpi-card has-side">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Tài khoản người dùng</span>
+                            <span className="admin-kpi-label">{tr("Tài khoản người dùng", "User accounts")}</span>
                             <div className="admin-kpi-value">{overview.totalUsers}</div>
                           </div>
                           <div className="admin-kpi-side">
-                            <span className="admin-pill success">{overview.activeUsers} hoạt động</span>
+                            <span className="admin-pill success">{overview.activeUsers}{tr(" hoạt động", " active")}</span>
                             {overview.lockedUsers > 0 && (
-                              <span className="admin-pill danger">{overview.lockedUsers} bị khóa</span>
+                              <span className="admin-pill danger">{overview.lockedUsers}{tr(" bị khóa", " locked")}</span>
                             )}
-                            <span className="admin-kpi-sub">+{overview.newUsersLast7Days} tuần này</span>
+                            <span className="admin-kpi-sub">+{overview.newUsersLast7Days}{tr(" tuần này", " this week")}</span>
                           </div>
                         </div>
 
                         <div className="admin-kpi-card">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Phiên và trực tuyến</span>
+                            <span className="admin-kpi-label">{tr("Phiên và trực tuyến", "Active sessions")}</span>
                             <div className="admin-kpi-value">{overview.activeSessions}</div>
                           </div>
                         </div>
 
                         <div className="admin-kpi-card">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Tổng số công việc</span>
+                            <span className="admin-kpi-label">{tr("Tổng số công việc", "Total tasks")}</span>
                             <div className="admin-kpi-value">{overview.totalTasks}</div>
                           </div>
                         </div>
 
                         <div className="admin-kpi-card">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Tổng số không gian làm việc</span>
+                            <span className="admin-kpi-label">{tr("Tổng số không gian làm việc", "Total workspaces")}</span>
                             <div className="admin-kpi-value">{overview.totalWorkspaces}</div>
                           </div>
                         </div>
 
                         <div className="admin-kpi-card has-side">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">AI và nhật ký 24 giờ</span>
+                            <span className="admin-kpi-label">{tr("AI và nhật ký 24 giờ", "AI and logs (last 24 hours)")}</span>
                             <div className="admin-kpi-value">{overview.totalAiRequests}</div>
                           </div>
                           <div className="admin-kpi-side">
-                            <span className="admin-pill primary">{overview.aiSuccessRate}% thành công</span>
+                            <span className="admin-pill primary">{overview.aiSuccessRate}{tr("% thành công", "% successful")}</span>
                           </div>
                         </div>
                       </div>
@@ -1110,17 +1184,17 @@ export default function AdminControlDashboard({
                       <div className="admin-two-col">
                         <div className="admin-card admin-chart-card">
                           <div className="admin-card-head">
-                            <h3 className="admin-card-title">Biểu đồ hoạt động 14 ngày gần nhất</h3>
+                            <h3 className="admin-card-title">{tr("Biểu đồ hoạt động 14 ngày gần nhất", "Activity in the last 14 days")}</h3>
                             <HoverSelect
                               className="admin-select"
                               value={trendMetric}
                               onChange={(e) => setTrendMetric(e.target.value as typeof trendMetric)}
-                              aria-label="Chọn chỉ số biểu đồ"
+                              aria-label={tr("Chọn chỉ số biểu đồ", "Choose a chart metric")}
                             >
-                              <option value="activities">Sự kiện hệ thống</option>
-                              <option value="newTasks">Công việc tạo mới</option>
-                              <option value="aiRequests">Lượt gọi Gemini AI</option>
-                              <option value="newUsers">Tài khoản mới</option>
+                              <option value="activities">{tr("Sự kiện hệ thống", "System events")}</option>
+                              <option value="newTasks">{tr("Công việc tạo mới", "New tasks")}</option>
+                              <option value="aiRequests">{tr("Lượt gọi Gemini AI", "Gemini AI requests")}</option>
+                              <option value="newUsers">{tr("Tài khoản mới", "New accounts")}</option>
                             </HoverSelect>
                           </div>
 
@@ -1151,7 +1225,7 @@ export default function AdminControlDashboard({
                                         <div
                                           key={d.date}
                                           className={`admin-chart-col ${val === 0 ? 'is-zero' : 'has-value'}`}
-                                          title={`${d.date}: ${val} (Công việc mới: ${d.newTasks}, AI: ${d.aiRequests}, Tài khoản: ${d.newUsers})`}
+                                          title={tr(`${d.date}: ${val} (Công việc mới: ${d.newTasks}, AI: ${d.aiRequests}, Tài khoản: ${d.newUsers})`, `${formatTrendDate(d.date)}: ${val} (New tasks: ${d.newTasks}, AI: ${d.aiRequests}, Accounts: ${d.newUsers})`)}
                                         >
                                           <div className="admin-chart-bar-wrap">
                                             <div
@@ -1161,7 +1235,7 @@ export default function AdminControlDashboard({
                                               <span className="admin-chart-val">{val}</span>
                                             </div>
                                           </div>
-                                          <span className="admin-chart-lbl">{d.label}</span>
+                                          <span className="admin-chart-lbl">{isEnglish ? formatTrendDate(d.date, true) : d.label}</span>
                                         </div>
                                       );
                                     })}
@@ -1174,15 +1248,15 @@ export default function AdminControlDashboard({
 
                         <div className="admin-card">
                           <div className="admin-card-head">
-                            <h3 className="admin-card-title">Sức khỏe máy chủ và cơ sở dữ liệu</h3>
+                            <h3 className="admin-card-title">{tr("Sức khỏe máy chủ và cơ sở dữ liệu", "Server and database health")}</h3>
                             <span className={`admin-pill ${overview.systemHealth.maintenanceMode ? 'warning' : 'success'}`}>
-                              {overview.systemHealth.maintenanceMode ? 'Đang bảo trì' : 'Vận hành ổn định'}
+                              {overview.systemHealth.maintenanceMode ? tr('Đang bảo trì', "Under maintenance") : tr('Vận hành ổn định', "Operational")}
                             </span>
                           </div>
 
                           <div style={{ marginBottom: 14 }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: 6 }}>
-                              <span>Bộ nhớ JVM heap</span>
+                              <span>{tr("Bộ nhớ JVM heap", "JVM heap memory")}</span>
                               <strong>
                                 {overview.systemHealth.jvmUsedMemoryMb} / {overview.systemHealth.jvmMaxMemoryMb} MB ({overview.systemHealth.jvmMemoryPercent}%)
                               </strong>
@@ -1200,29 +1274,28 @@ export default function AdminControlDashboard({
 
                           <div className="admin-health-grid">
                             <div className="admin-health-item">
-                              <span className="admin-health-k">Thời gian chạy (uptime)</span>
-                              <span className="admin-health-v">{formatUptime(liveUptimeSeconds)}</span>
+                              <span className="admin-health-k">{tr("Thời gian chạy (uptime)", "Uptime")}</span>
+                              <span className="admin-health-v">{formatUptime(tr, liveUptimeSeconds)}</span>
                             </div>
                             <div className="admin-health-item">
-                              <span className="admin-health-k">Hệ điều hành và CPU</span>
+                              <span className="admin-health-k">{tr("Hệ điều hành và CPU", "Operating system and CPU")}</span>
                               <span className="admin-health-v">
                                 {overview.systemHealth.osName} · {overview.systemHealth.availableProcessors} CPU
                                 {overview.systemHealth.systemCpuLoadPercent >= 0 ? ` (${overview.systemHealth.systemCpuLoadPercent}%)` : ''}
                               </span>
                             </div>
                             <div className="admin-health-item">
-                              <span className="admin-health-k">Java và máy chủ ({overview.systemHealth.hostName})</span>
+                              <span className="admin-health-k">{tr("Java và máy chủ (", "Java and host (")}{overview.systemHealth.hostName})</span>
                               <span className="admin-health-v">
                                 Java {overview.systemHealth.javaVersion} · Profile: {overview.systemHealth.activeProfile}
                               </span>
                             </div>
                             <div className="admin-health-item">
-                              <span className="admin-health-k">RAM vật lý và ổ đĩa trống</span>
+                              <span className="admin-health-k">{tr("RAM vật lý và ổ đĩa trống", "Physical RAM and free disk space")}</span>
                               <span className="admin-health-v">
                                 {overview.systemHealth.systemTotalMemoryMb > 0
-                                  ? `RAM trống ${overview.systemHealth.systemFreeMemoryMb}/${overview.systemHealth.systemTotalMemoryMb} MB · `
-                                  : ''}
-                                Đĩa trống {overview.systemHealth.diskUsableFormatted}/{overview.systemHealth.diskTotalFormatted}
+                                  ? tr(`RAM trống ${overview.systemHealth.systemFreeMemoryMb}/${overview.systemHealth.systemTotalMemoryMb} MB · `, `Free RAM ${overview.systemHealth.systemFreeMemoryMb}/${overview.systemHealth.systemTotalMemoryMb} MB · `)
+                                  : ''}{tr("Đĩa trống ", "Free disk space ")}{overview.systemHealth.diskUsableFormatted}/{overview.systemHealth.diskTotalFormatted}
                               </span>
                             </div>
                             <div className="admin-health-item">
@@ -1230,9 +1303,9 @@ export default function AdminControlDashboard({
                               <span className="admin-health-v">{overview.systemHealth.databaseVersion}</span>
                             </div>
                             <div className="admin-health-item">
-                              <span className="admin-health-k">Kết nối DB, dung lượng và múi giờ</span>
+                              <span className="admin-health-k">{tr("Kết nối DB, dung lượng và múi giờ", "Database connection, size, and time zone")}</span>
                               <span className="admin-health-v">
-                                {overview.systemHealth.activeDbConnections} conn · {overview.systemHealth.databaseSizeFormatted} · {overview.systemHealth.serverTimezone}
+                                {isEnglish ? countLabel(overview.systemHealth.activeDbConnections, 'connection') : <>{overview.systemHealth.activeDbConnections} conn</>} · {overview.systemHealth.databaseSizeFormatted} · {overview.systemHealth.serverTimezone}
                               </span>
                             </div>
                           </div>
@@ -1241,38 +1314,34 @@ export default function AdminControlDashboard({
 
                       <div className="admin-card">
                         <div className="admin-card-head">
-                          <h3 className="admin-card-title">Hoạt động hệ thống gần đây</h3>
-                          <button type="button" className="admin-btn sm" onClick={() => switchSection('logs')}>
-                            Xem toàn bộ nhật ký →
-                          </button>
+                          <h3 className="admin-card-title">{tr("Hoạt động hệ thống gần đây", "Recent system activity")}</h3>
+                          <button type="button" className="admin-btn sm" onClick={() => switchSection('logs')}>{tr("Xem toàn bộ nhật ký →", "View all logs →")}</button>
                         </div>
                         <div className="admin-table-wrap">
                           <table className="admin-table">
                             <thead>
                               <tr>
-                                <th className="col-center">Thời gian</th>
-                                <th>Tài khoản</th>
-                                <th className="col-center">Phân hệ</th>
-                                <th>Mô tả</th>
-                                <th className="col-center">IP / Thiết bị</th>
-                                <th className="col-center">Trạng thái</th>
+                                <th className="col-center">{tr("Thời gian", "Time")}</th>
+                                <th>{tr("Tài khoản", "Account")}</th>
+                                <th className="col-center">{tr("Phân hệ", "Module")}</th>
+                                <th>{tr("Mô tả", "Description")}</th>
+                                <th className="col-center">{tr("IP / Thiết bị", "IP / Device")}</th>
+                                <th className="col-center">{tr("Trạng thái", "Status")}</th>
                               </tr>
                             </thead>
                             <tbody>
                               {overview.recentActivities.length === 0 ? (
                                 <tr>
-                                  <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-3)' }}>
-                                    Chưa có nhật ký hoạt động nào được ghi nhận.
-                                  </td>
+                                  <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-3)' }}>{tr("Chưa có nhật ký hoạt động nào được ghi nhận.", "No activity has been recorded yet.")}</td>
                                 </tr>
                               ) : (
                                 overview.recentActivities.map((item) => (
                                   <tr key={item.id}>
                                     <td className="col-center" style={{ whiteSpace: 'nowrap', fontSize: '0.78rem' }}>
-                                      {formatDateTimeVi(item.createdAt)}
+                                      {formatDateTime(locale, item.createdAt)}
                                     </td>
                                     <td>
-                                      <div style={{ fontWeight: 600 }}>{item.userEmail || 'Hệ thống'}</div>
+                                      <div style={{ fontWeight: 600 }}>{item.userEmail || tr('Hệ thống', "System")}</div>
                                       <div style={{ fontSize: '0.72rem', color: 'var(--text-3)' }}>{item.actorRole}</div>
                                     </td>
                                     <td className="col-center"><span className="admin-pill neutral">{item.module}</span></td>
@@ -1283,7 +1352,7 @@ export default function AdminControlDashboard({
                                     </td>
                                     <td className="col-center">
                                       <span className={`admin-pill ${item.status === 'FAILED' ? 'danger' : 'success'}`}>
-                                        {item.status}
+                                        {isEnglish ? (EN_STATUSES[item.status] ?? item.status) : item.status}
                                       </span>
                                     </td>
                                   </tr>
@@ -1304,19 +1373,19 @@ export default function AdminControlDashboard({
                       <div className="admin-kpi-grid">
                         <div className="admin-kpi-card">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Tổng số tài khoản</span>
+                            <span className="admin-kpi-label">{tr("Tổng số tài khoản", "Total accounts")}</span>
                             <div className="admin-kpi-value">{usersData.totalAll}</div>
                           </div>
                         </div>
                         <div className="admin-kpi-card">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Đang hoạt động</span>
+                            <span className="admin-kpi-label">{tr("Đang hoạt động", "Active")}</span>
                             <div className="admin-kpi-value" style={{ color: 'var(--success)' }}>{usersData.activeCount}</div>
                           </div>
                         </div>
                         <div className="admin-kpi-card">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Đang bị khóa</span>
+                            <span className="admin-kpi-label">{tr("Đang bị khóa", "Locked")}</span>
                             <div className="admin-kpi-value" style={{ color: usersData.lockedCount > 0 ? 'var(--danger)' : 'var(--text)' }}>
                               {usersData.lockedCount}
                             </div>
@@ -1324,7 +1393,7 @@ export default function AdminControlDashboard({
                         </div>
                         <div className="admin-kpi-card">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Quản trị viên (Admin)</span>
+                            <span className="admin-kpi-label">{tr("Quản trị viên (Admin)", "Administrators (Admin)")}</span>
                             <div className="admin-kpi-value" style={{ color: 'var(--primary)' }}>{usersData.adminCount}</div>
                           </div>
                         </div>
@@ -1339,7 +1408,8 @@ export default function AdminControlDashboard({
                             <input
                               type="text"
                               className="admin-input"
-                              placeholder="Tìm theo họ tên, email hoặc số điện thoại..."
+                              placeholder={tr("Tìm theo họ tên, email hoặc số điện thoại...", "Search by name, email, or phone number...")}
+                              aria-label={tr('Tìm kiếm tài khoản', 'Search accounts')}
                               value={userSearch}
                               onChange={(e) => {
                                 lastFilterInputMsRef.current = Date.now();
@@ -1355,11 +1425,11 @@ export default function AdminControlDashboard({
                               setUserStatusFilter(e.target.value);
                               setUserPage(0);
                             }}
-                            aria-label="Lọc trạng thái tài khoản"
+                            aria-label={tr("Lọc trạng thái tài khoản", "Filter by account status")}
                           >
-                            <option value="ALL">Tất cả trạng thái</option>
-                            <option value="ACTIVE">Đang hoạt động</option>
-                            <option value="LOCKED">Đã khóa</option>
+                            <option value="ALL">{tr("Tất cả trạng thái", "All statuses")}</option>
+                            <option value="ACTIVE">{tr("Đang hoạt động", "Active")}</option>
+                            <option value="LOCKED">{tr("Đã khóa", "Locked")}</option>
                           </HoverSelect>
                           <HoverSelect
                             className="admin-select"
@@ -1368,11 +1438,11 @@ export default function AdminControlDashboard({
                               setUserRoleFilter(e.target.value);
                               setUserPage(0);
                             }}
-                            aria-label="Lọc vai trò tài khoản"
+                            aria-label={tr("Lọc vai trò tài khoản", "Filter by account role")}
                           >
-                            <option value="ALL">Tất cả vai trò</option>
-                            <option value="ADMIN">Quản trị viên</option>
-                            <option value="USER">Người dùng</option>
+                            <option value="ALL">{tr("Tất cả vai trò", "All roles")}</option>
+                            <option value="ADMIN">{tr("Quản trị viên", "Administrator")}</option>
+                            <option value="USER">{tr("Người dùng", "User")}</option>
                           </HoverSelect>
                           <HoverSelect
                             className="admin-select"
@@ -1381,11 +1451,11 @@ export default function AdminControlDashboard({
                               setUserProviderFilter(e.target.value);
                               setUserPage(0);
                             }}
-                            aria-label="Lọc nguồn đăng nhập"
+                            aria-label={tr("Lọc nguồn đăng nhập", "Filter by sign-in provider")}
                           >
-                            <option value="ALL">Mọi nguồn đăng nhập</option>
-                            <option value="LOCAL">Tài khoản nội bộ</option>
-                            <option value="GOOGLE">Tài khoản Google</option>
+                            <option value="ALL">{tr("Mọi nguồn đăng nhập", "All sign-in providers")}</option>
+                            <option value="LOCAL">{tr("Tài khoản nội bộ", "Local account")}</option>
+                            <option value="GOOGLE">{tr("Tài khoản Google", "Google account")}</option>
                           </HoverSelect>
                         </div>
 
@@ -1395,14 +1465,14 @@ export default function AdminControlDashboard({
                           onClick={() => setIsCreateUserOpen(true)}
                         >
                           <UserPlus size={15} />
-                          <span>Tạo tài khoản</span>
+                          <span>{tr("Tạo tài khoản", "Create account")}</span>
                         </button>
                       </div>
 
                       {!usersData ? (
                         <div className="admin-loading-box">
                           <Loader2 size={20} className="animate-spin" />
-                          <span>Đang tải danh sách tài khoản...</span>
+                          <span>{tr("Đang tải danh sách tài khoản...", "Loading accounts...")}</span>
                         </div>
                       ) : (
                         <>
@@ -1410,21 +1480,19 @@ export default function AdminControlDashboard({
                             <table className="admin-table">
                               <thead>
                                 <tr>
-                                  <th>Tài khoản</th>
-                                  <th className="col-center">Nguồn</th>
-                                  <th className="col-center">Vai trò</th>
-                                  <th className="col-center">Sử dụng dữ liệu</th>
-                                  <th className="col-center">Trạng thái</th>
-                                  <th className="col-center">Hoạt động cuối</th>
-                                  <th className="col-center">Hành động</th>
+                                  <th>{tr("Tài khoản", "Account")}</th>
+                                  <th className="col-center">{tr("Nguồn", "Provider")}</th>
+                                  <th className="col-center">{tr("Vai trò", "Role")}</th>
+                                  <th className="col-center">{tr("Sử dụng dữ liệu", "Data usage")}</th>
+                                  <th className="col-center">{tr("Trạng thái", "Status")}</th>
+                                  <th className="col-center">{tr("Hoạt động cuối", "Last active")}</th>
+                                  <th className="col-center">{tr("Hành động", "Actions")}</th>
                                 </tr>
                               </thead>
                               <tbody>
                                 {usersData.items.length === 0 ? (
                                   <tr>
-                                    <td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-3)' }}>
-                                      Không tìm thấy tài khoản phù hợp.
-                                    </td>
+                                    <td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-3)' }}>{tr("Không tìm thấy tài khoản phù hợp.", "No matching accounts found.")}</td>
                                   </tr>
                                 ) : (
                                   usersData.items.map((u) => {
@@ -1440,10 +1508,10 @@ export default function AdminControlDashboard({
                                             <div>
                                               <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
                                                 <span>{u.fullName}</span>
-                                                {isSelf && <span className="admin-pill info">Bạn</span>}
+                                                {isSelf && <span className="admin-pill info">{tr("Bạn", "You")}</span>}
                                               </div>
                                               <div style={{ fontSize: '0.76rem', color: 'var(--text-3)' }}>
-                                                {u.email} {u.emailVerified ? '· Đã xác minh' : ''}
+                                                {u.email} {u.emailVerified ? tr('· Đã xác minh', "· Verified") : ''}
                                               </div>
                                             </div>
                                           </div>
@@ -1453,27 +1521,27 @@ export default function AdminControlDashboard({
                                         </td>
                                         <td className="col-center">
                                           <span className={`admin-pill ${u.admin ? 'primary' : 'neutral'}`}>
-                                            {u.admin ? 'Quản trị viên' : 'Người dùng'}
+                                            {u.admin ? tr('Quản trị viên', "Administrator") : tr('Người dùng', "User")}
                                           </span>
                                         </td>
                                         <td className="col-center" style={{ fontSize: '0.78rem', color: 'var(--text-2)' }}>
-                                          <div>{u.taskCount} việc · {u.workspaceCount} không gian</div>
-                                          <div style={{ color: 'var(--text-3)' }}>{u.activeSessionCount} phiên · {u.aiRequestCount} lượt AI</div>
+                                          <div>{isEnglish ? `${countLabel(u.taskCount, "task")} · ${countLabel(u.workspaceCount, "workspace")}` : <>{u.taskCount}{" việc · "}{u.workspaceCount}{" không gian"}</>}</div>
+                                          <div style={{ color: 'var(--text-3)' }}>{isEnglish ? `${countLabel(u.activeSessionCount, "session")} · ${countLabel(u.aiRequestCount, "AI request")}` : <>{u.activeSessionCount}{" phiên · "}{u.aiRequestCount}{" lượt AI"}</>}</div>
                                         </td>
                                         <td className="col-center">
                                           <span className={`admin-pill ${u.active ? 'success' : 'danger'}`}>
-                                            {u.active ? 'Hoạt động' : 'Đã khóa'}
+                                            {u.active ? tr('Hoạt động', "Active") : tr('Đã khóa', "Locked")}
                                           </span>
                                         </td>
                                         <td className="col-center" style={{ fontSize: '0.76rem', color: 'var(--text-3)', whiteSpace: 'nowrap' }}>
-                                          {formatDateTimeVi(u.lastActiveAt || u.updatedAt || u.createdAt)}
+                                          {formatDateTime(locale, u.lastActiveAt || u.updatedAt || u.createdAt)}
                                         </td>
                                         <td className="col-center">
                                           <div className="admin-row-actions">
                                             <button
                                               type="button"
                                               className="admin-icon-btn"
-                                              title="Xem chi tiết tài khoản"
+                                              title={tr("Xem chi tiết tài khoản", "View account details")}
                                               onClick={() => void handleOpenUserDetail(u.id)}
                                             >
                                               <Eye size={14} />
@@ -1482,7 +1550,7 @@ export default function AdminControlDashboard({
                                               type="button"
                                               className="admin-icon-btn"
                                               disabled={isSelf}
-                                              title={isSelf ? 'Không thể tự khóa tài khoản của bạn' : (u.active ? 'Khóa tài khoản' : 'Mở khóa tài khoản')}
+                                              title={isSelf ? tr('Không thể tự khóa tài khoản của bạn', "You cannot lock your own account") : (u.active ? tr('Khóa tài khoản', "Lock account") : tr('Mở khóa tài khoản', "Unlock account"))}
                                               onClick={() => handleToggleLockUser(u)}
                                             >
                                               {u.active ? <Lock size={14} /> : <Unlock size={14} />}
@@ -1491,7 +1559,7 @@ export default function AdminControlDashboard({
                                               type="button"
                                               className="admin-icon-btn"
                                               disabled={isSelf && u.admin}
-                                              title={isSelf ? 'Không thể tự hạ quyền của bạn' : (u.admin ? 'Thu hồi quyền quản trị viên' : 'Cấp quyền quản trị viên')}
+                                              title={isSelf ? tr('Không thể tự hạ quyền của bạn', "You cannot remove your own admin access") : (u.admin ? tr('Thu hồi quyền quản trị viên', "Revoke administrator access") : tr('Cấp quyền quản trị viên', "Grant administrator access"))}
                                               onClick={() => handleToggleAdminRole(u)}
                                             >
                                               <Shield size={14} />
@@ -1499,7 +1567,7 @@ export default function AdminControlDashboard({
                                             <button
                                               type="button"
                                               className="admin-icon-btn"
-                                              title="Thu hồi phiên đăng nhập"
+                                              title={tr("Thu hồi phiên đăng nhập", "Revoke sign-in sessions")}
                                               onClick={() => handleRevokeSessions(u)}
                                             >
                                               <LogOut size={14} />
@@ -1508,7 +1576,7 @@ export default function AdminControlDashboard({
                                               type="button"
                                               className="admin-icon-btn danger"
                                               disabled={isSelf}
-                                              title={isSelf ? 'Không thể tự xóa tài khoản của bạn' : 'Xóa tài khoản'}
+                                              title={isSelf ? tr('Không thể tự xóa tài khoản của bạn', "You cannot delete your own account") : tr('Xóa tài khoản', "Delete account")}
                                               onClick={() => handleDeleteUser(u)}
                                             >
                                               <Trash2 size={14} />
@@ -1524,8 +1592,7 @@ export default function AdminControlDashboard({
                           </div>
 
                           <div className="admin-pagination">
-                            <span>
-                              Hiển thị {usersData.items.length} / {usersData.totalElements} tài khoản (Trang {usersData.page + 1}/{usersData.totalPages})
+                            <span>{isEnglish ? `Showing ${usersData.items.length.toLocaleString(locale)} / ${countLabel(usersData.totalElements, "account")} (Page ${usersData.page + 1}/${usersData.totalPages})` : <>{"Hiển thị "}{usersData.items.length} / {usersData.totalElements}{" tài khoản (Trang "}{usersData.page + 1}/{usersData.totalPages})</>}
                             </span>
                             <div style={{ display: 'flex', gap: 8 }}>
                               <button
@@ -1533,16 +1600,14 @@ export default function AdminControlDashboard({
                                 className="admin-btn sm"
                                 disabled={userPage <= 0}
                                 onClick={() => setUserPage((p) => Math.max(0, p - 1))}
-                              >
-                                Trang trước
-                              </button>
+                              >{tr("Trang trước", "Previous page")}</button>
                               <button
                                 type="button"
                                 className="admin-btn sm"
                                 disabled={userPage + 1 >= usersData.totalPages}
                                 onClick={() => setUserPage((p) => p + 1)}
                               >
-                                Trang sau
+                                {tr("Trang sau", "Next page")}
                               </button>
                             </div>
                           </div>
@@ -1559,26 +1624,26 @@ export default function AdminControlDashboard({
                       <div className="admin-kpi-grid">
                         <div className="admin-kpi-card">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Tổng bản ghi nhật ký</span>
+                            <span className="admin-kpi-label">{tr("Tổng bản ghi nhật ký", "Total log entries")}</span>
                             <div className="admin-kpi-value">{logsData.totalElements}</div>
                           </div>
                         </div>
                         <div className="admin-kpi-card">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Hoạt động trong 24 giờ</span>
+                            <span className="admin-kpi-label">{tr("Hoạt động trong 24 giờ", "Activity in the last 24 hours")}</span>
                             <div className="admin-kpi-value" style={{ color: 'var(--primary)' }}>{logsData.last24hCount}</div>
                           </div>
                         </div>
                         <div className="admin-kpi-card">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Lỗi hoặc thất bại 24 giờ</span>
+                            <span className="admin-kpi-label">{tr("Lỗi hoặc thất bại 24 giờ", "Errors or failures in the last 24 hours")}</span>
                             <div className="admin-kpi-value" style={{ color: logsData.failedLast24hCount > 0 ? 'var(--danger)' : 'var(--success)' }}>
                               {logsData.failedLast24hCount}
                             </div>
                           </div>
                         </div>
                         <div className="admin-kpi-card is-stacked">
-                          <span className="admin-kpi-label">Công cụ dọn dẹp và xuất dữ liệu</span>
+                          <span className="admin-kpi-label">{tr("Công cụ dọn dẹp và xuất dữ liệu", "Cleanup and export tools")}</span>
                           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
                             <button
                               type="button"
@@ -1587,27 +1652,27 @@ export default function AdminControlDashboard({
                               disabled={!logsData.items.length}
                             >
                               <Download size={13} />
-                              <span>Xuất JSON</span>
+                              <span>{tr("Xuất JSON", "Export JSON")}</span>
                             </button>
                             <button
                               type="button"
                               className="admin-btn sm danger"
                               onClick={() =>
                                 setConfirmState({
-                                  title: 'Dọn dẹp nhật ký cũ',
-                                  message: 'Xóa toàn bộ các bản ghi nhật ký hoạt động cũ hơn 30 ngày khỏi cơ sở dữ liệu?',
-                                  confirmLabel: 'Dọn dẹp >30 ngày',
+                                  title: ['Dọn dẹp nhật ký cũ', "Clean up old activity logs"],
+                                  message: ['Xóa toàn bộ các bản ghi nhật ký hoạt động cũ hơn 30 ngày khỏi cơ sở dữ liệu?', "Delete all activity logs older than 30 days from the database?"],
+                                  confirmLabel: ['Dọn dẹp >30 ngày', "Delete logs older than 30 days"],
                                   danger: true,
                                   onConfirm: async () => {
                                     const res = await adminService.purgeActivityLogs(30);
-                                    onShowToast?.(res.message);
+                                    onShowToast?.(actionText(res.message, `Deleted ${countLabel(res.deletedCount, "activity log entry", "activity log entries")}.`));
                                     await loadLogs();
                                   },
                                 })
                               }
                             >
                               <Eraser size={13} />
-                              <span>Xóa &gt; 30 ngày</span>
+                              <span>{tr("Xóa > 30 ngày", "Delete logs older than 30 days")}</span>
                             </button>
                           </div>
                         </div>
@@ -1622,7 +1687,8 @@ export default function AdminControlDashboard({
                             <input
                               type="text"
                               className="admin-input"
-                              placeholder="Tìm theo email, hành động, đường dẫn API hoặc mô tả..."
+                              placeholder={tr("Tìm theo email, hành động, đường dẫn API hoặc mô tả...", "Search by email, action, API path, or description...")}
+                              aria-label={tr('Tìm kiếm nhật ký hoạt động', 'Search activity logs')}
                               value={logSearch}
                               onChange={(e) => {
                                 lastFilterInputMsRef.current = Date.now();
@@ -1638,19 +1704,19 @@ export default function AdminControlDashboard({
                               setLogModule(e.target.value);
                               setLogPage(0);
                             }}
-                            aria-label="Lọc phân hệ nhật ký"
+                            aria-label={tr("Lọc phân hệ nhật ký", "Filter by log module")}
                           >
-                            <option value="">Tất cả phân hệ</option>
-                            <option value="AUTH">AUTH (Đăng nhập/Bảo mật)</option>
-                            <option value="ADMIN">ADMIN (Quản trị)</option>
-                            <option value="TASKS">TASKS (Công việc/Lịch)</option>
-                            <option value="NOTES">NOTES (Ghi chú)</option>
-                            <option value="TEAM">TEAM (Không gian nhóm)</option>
-                            <option value="WORKSPACES">WORKSPACES</option>
-                            <option value="AI">AI (Trợ lý AI)</option>
-                            <option value="MEDIA">MEDIA</option>
-                            <option value="SETTINGS">SETTINGS</option>
-                            <option value="SYSTEM">SYSTEM</option>
+                            <option value="">{tr("Tất cả phân hệ", "All modules")}</option>
+                            <option value="AUTH">{tr("AUTH (Đăng nhập/Bảo mật)", "AUTH (Sign-in / Security)")}</option>
+                            <option value="ADMIN">{tr("ADMIN (Quản trị)", "ADMIN (Administration)")}</option>
+                            <option value="TASKS">{tr("TASKS (Công việc/Lịch)", "TASKS (Tasks / Calendar)")}</option>
+                            <option value="NOTES">{tr("NOTES (Ghi chú)", "NOTES (Notes)")}</option>
+                            <option value="TEAM">{tr("TEAM (Không gian nhóm)", "TEAM (Team workspaces)")}</option>
+                            <option value="WORKSPACES">{tr('WORKSPACES', 'Workspaces')}</option>
+                            <option value="AI">{tr("AI (Trợ lý AI)", "AI (AI assistant)")}</option>
+                            <option value="MEDIA">{tr('MEDIA', 'Media')}</option>
+                            <option value="SETTINGS">{tr('SETTINGS', 'Settings')}</option>
+                            <option value="SYSTEM">{tr('SYSTEM', 'System')}</option>
                           </HoverSelect>
                           <HoverSelect
                             className="admin-select"
@@ -1659,11 +1725,11 @@ export default function AdminControlDashboard({
                               setLogStatus(e.target.value);
                               setLogPage(0);
                             }}
-                            aria-label="Lọc trạng thái nhật ký"
+                            aria-label={tr("Lọc trạng thái nhật ký", "Filter by log status")}
                           >
-                            <option value="">Tất cả trạng thái</option>
-                            <option value="SUCCESS">Thành công (SUCCESS)</option>
-                            <option value="FAILED">Thất bại (FAILED)</option>
+                            <option value="">{tr("Tất cả trạng thái", "All statuses")}</option>
+                            <option value="SUCCESS">{tr("Thành công (SUCCESS)", "Success (SUCCESS)")}</option>
+                            <option value="FAILED">{tr("Thất bại (FAILED)", "Failed (FAILED)")}</option>
                           </HoverSelect>
                           <input
                             type="date"
@@ -1673,7 +1739,8 @@ export default function AdminControlDashboard({
                               setLogFromDate(e.target.value);
                               setLogPage(0);
                             }}
-                            title="Từ ngày"
+                            title={tr("Từ ngày", "From date")}
+                            aria-label={tr("Từ ngày", "From date")}
                           />
                           <input
                             type="date"
@@ -1683,7 +1750,8 @@ export default function AdminControlDashboard({
                               setLogToDate(e.target.value);
                               setLogPage(0);
                             }}
-                            title="Đến ngày"
+                            title={tr("Đến ngày", "To date")}
+                            aria-label={tr("Đến ngày", "To date")}
                           />
                         </div>
                       </div>
@@ -1691,7 +1759,7 @@ export default function AdminControlDashboard({
                       {!logsData ? (
                         <div className="admin-loading-box">
                           <Loader2 size={20} className="animate-spin" />
-                          <span>Đang tải nhật ký hoạt động...</span>
+                          <span>{tr("Đang tải nhật ký hoạt động...", "Loading activity logs...")}</span>
                         </div>
                       ) : (
                         <>
@@ -1699,30 +1767,28 @@ export default function AdminControlDashboard({
                             <table className="admin-table">
                               <thead>
                                 <tr>
-                                  <th className="col-center">Thời gian</th>
-                                  <th>Người thực hiện</th>
-                                  <th>Phân hệ và hành động</th>
-                                  <th>Mô tả</th>
-                                  <th className="col-center">IP / Thiết bị</th>
-                                  <th className="col-center">Trạng thái</th>
-                                  <th className="col-center">Thao tác</th>
+                                  <th className="col-center">{tr("Thời gian", "Time")}</th>
+                                  <th>{tr("Người thực hiện", "Actor")}</th>
+                                  <th>{tr("Phân hệ và hành động", "Module and action")}</th>
+                                  <th>{tr("Mô tả", "Description")}</th>
+                                  <th className="col-center">{tr("IP / Thiết bị", "IP / Device")}</th>
+                                  <th className="col-center">{tr("Trạng thái", "Status")}</th>
+                                  <th className="col-center">{tr("Thao tác", "Actions")}</th>
                                 </tr>
                               </thead>
                               <tbody>
                                 {logsData.items.length === 0 ? (
                                   <tr>
-                                    <td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-3)' }}>
-                                      Không có bản ghi nhật ký phù hợp bộ lọc.
-                                    </td>
+                                    <td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-3)' }}>{tr("Không có bản ghi nhật ký phù hợp bộ lọc.", "No activity logs match these filters.")}</td>
                                   </tr>
                                 ) : (
                                   logsData.items.map((logItem) => (
                                     <tr key={logItem.id}>
                                       <td className="col-center" style={{ whiteSpace: 'nowrap', fontSize: '0.76rem' }}>
-                                        {formatDateTimeVi(logItem.createdAt)}
+                                        {formatDateTime(locale, logItem.createdAt)}
                                       </td>
                                       <td>
-                                        <div style={{ fontWeight: 600 }}>{logItem.userEmail || 'Ẩn danh'}</div>
+                                        <div style={{ fontWeight: 600 }}>{logItem.userEmail || tr('Ẩn danh', "Anonymous")}</div>
                                         <span className={`admin-pill ${logItem.actorRole === 'ADMIN' ? 'primary' : 'neutral'}`}>
                                           {logItem.actorRole || 'USER'}
                                         </span>
@@ -1733,14 +1799,14 @@ export default function AdminControlDashboard({
                                           {logItem.module} · {logItem.httpMethod} {logItem.endpoint}
                                         </div>
                                       </td>
-                                      <td style={{ maxWidth: 320 }}>{logItem.description}</td>
+                                      <td style={{ maxWidth: 320 }}>{localizeAdminLogDescription(logItem.description, isEnglish)}</td>
                                       <td className="col-center" style={{ fontSize: '0.75rem', color: 'var(--text-3)' }}>
                                         <div>{logItem.ipAddress || '—'}</div>
                                         <div>{logItem.deviceInfo || '—'}</div>
                                       </td>
                                       <td className="col-center">
                                         <span className={`admin-pill ${logItem.status === 'FAILED' ? 'danger' : 'success'}`}>
-                                          {logItem.status}
+                                          {isEnglish ? (EN_STATUSES[logItem.status] ?? logItem.status) : logItem.status}
                                         </span>
                                       </td>
                                       <td className="col-center">
@@ -1748,7 +1814,7 @@ export default function AdminControlDashboard({
                                           <button
                                             type="button"
                                             className="admin-icon-btn"
-                                            title="Xem chi tiết nhật ký"
+                                            title={tr("Xem chi tiết nhật ký", "View activity log details")}
                                             onClick={() => setInspectLogItem(logItem)}
                                           >
                                             <Eye size={14} />
@@ -1756,16 +1822,16 @@ export default function AdminControlDashboard({
                                           <button
                                             type="button"
                                             className="admin-icon-btn danger"
-                                            title="Xóa bản ghi"
+                                            title={tr("Xóa bản ghi", "Delete entry")}
                                             onClick={() =>
                                               setConfirmState({
-                                                title: 'Xóa bản ghi nhật ký',
-                                                message: `Xóa bản ghi #${logItem.id} (${logItem.actionType})?`,
-                                                confirmLabel: 'Xóa',
+                                                title: ['Xóa bản ghi nhật ký', "Delete activity log entry"],
+                                                message: [`Xóa bản ghi #${logItem.id} (${logItem.actionType})?`, `Delete entry #${logItem.id} (${logItem.actionType})?`],
+                                                confirmLabel: ['Xóa', "Delete"],
                                                 danger: true,
                                                 onConfirm: async () => {
                                                   await adminService.deleteActivityLog(logItem.id);
-                                                  onShowToast?.('Đã xóa bản ghi nhật ký.');
+                                                  onShowToast?.(actionText('Đã xóa bản ghi nhật ký.', "Activity log entry deleted."));
                                                   await loadLogs();
                                                 },
                                               })
@@ -1783,8 +1849,7 @@ export default function AdminControlDashboard({
                           </div>
 
                           <div className="admin-pagination">
-                            <span>
-                              Hiển thị {logsData.items.length} / {logsData.totalElements} bản ghi (Trang {logsData.page + 1}/{logsData.totalPages})
+                            <span>{isEnglish ? `Showing ${logsData.items.length.toLocaleString(locale)} / ${countLabel(logsData.totalElements, "entry", "entries")} (Page ${logsData.page + 1}/${logsData.totalPages})` : <>{"Hiển thị "}{logsData.items.length} / {logsData.totalElements}{" bản ghi (Trang "}{logsData.page + 1}/{logsData.totalPages})</>}
                             </span>
                             <div style={{ display: 'flex', gap: 8 }}>
                               <button
@@ -1792,16 +1857,14 @@ export default function AdminControlDashboard({
                                 className="admin-btn sm"
                                 disabled={logPage <= 0}
                                 onClick={() => setLogPage((p) => Math.max(0, p - 1))}
-                              >
-                                Trang trước
-                              </button>
+                              >{tr("Trang trước", "Previous page")}</button>
                               <button
                                 type="button"
                                 className="admin-btn sm"
                                 disabled={logPage + 1 >= logsData.totalPages}
                                 onClick={() => setLogPage((p) => p + 1)}
                               >
-                                Trang sau
+                                {tr("Trang sau", "Next page")}
                               </button>
                             </div>
                           </div>
@@ -1816,52 +1879,52 @@ export default function AdminControlDashboard({
                   !aiStats ? (
                     <div className="admin-loading-box">
                       <Loader2 size={20} className="animate-spin" />
-                      <span>Đang tải dữ liệu giám sát AI...</span>
+                      <span>{tr("Đang tải dữ liệu giám sát AI...", "Loading AI monitoring data...")}</span>
                     </div>
                   ) : (
                     <>
                       <div className="admin-kpi-grid">
                         <div className="admin-kpi-card has-side">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Tổng lượt gọi AI</span>
+                            <span className="admin-kpi-label">{tr("Tổng lượt gọi AI", "Total AI requests")}</span>
                             <div className="admin-kpi-value">{aiStats.totalRequests}</div>
                           </div>
                           <div className="admin-kpi-side">
-                            <span className="admin-kpi-sub">24 giờ: {aiStats.requestsLast24h}</span>
-                            <span className="admin-kpi-sub">7 ngày: {aiStats.requestsLast7Days}</span>
+                            <span className="admin-kpi-sub">{tr("24 giờ: ", "24 hours: ")}{aiStats.requestsLast24h}</span>
+                            <span className="admin-kpi-sub">{tr("7 ngày: ", "7 days: ")}{aiStats.requestsLast7Days}</span>
                           </div>
                         </div>
                         <div className="admin-kpi-card has-side">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Tỉ lệ thành công</span>
+                            <span className="admin-kpi-label">{tr("Tỉ lệ thành công", "Success rate")}</span>
                             <div className="admin-kpi-value" style={{ color: 'var(--success)' }}>{aiStats.successRate}%</div>
                           </div>
                           <div className="admin-kpi-side">
-                            <span className="admin-pill success">{aiStats.successCount} thành công</span>
-                            {aiStats.failedCount > 0 && <span className="admin-pill danger">{aiStats.failedCount} lỗi</span>}
+                            <span className="admin-pill success">{aiStats.successCount}{tr(" thành công", " successful")}</span>
+                            {aiStats.failedCount > 0 && <span className="admin-pill danger">{aiStats.failedCount}{tr(" lỗi", " failed")}</span>}
                           </div>
                         </div>
                         <div className="admin-kpi-card has-side">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Tổng token tiêu thụ</span>
-                            <div className="admin-kpi-value">{aiStats.totalTokens.toLocaleString('vi-VN')}</div>
+                            <span className="admin-kpi-label">{tr("Tổng token tiêu thụ", "Total tokens used")}</span>
+                            <div className="admin-kpi-value">{aiStats.totalTokens.toLocaleString(locale)}</div>
                           </div>
                           <div className="admin-kpi-side">
-                            <span className="admin-kpi-sub">TB {aiStats.avgTokensPerRequest}</span>
-                            <span className="admin-kpi-sub">token / lượt</span>
+                            <span className="admin-kpi-sub">{tr("TB ", "Avg ")}{aiStats.avgTokensPerRequest}</span>
+                            <span className="admin-kpi-sub">{tr("token / lượt", "tokens / request")}</span>
                           </div>
                         </div>
                         <div className="admin-kpi-card has-side">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Độ trễ trung bình</span>
+                            <span className="admin-kpi-label">{tr("Độ trễ trung bình", "Average latency")}</span>
                             <div className="admin-kpi-value">{aiStats.avgExecutionMs} ms</div>
                           </div>
                           <div className="admin-kpi-side">
                             <span className={`admin-pill ${aiStats.aiEnabled ? 'success' : 'danger'}`}>
-                              {aiStats.aiEnabled ? 'AI đang bật' : 'AI đang tắt'}
+                              {aiStats.aiEnabled ? tr('AI đang bật', "AI enabled") : tr('AI đang tắt', "AI disabled")}
                             </span>
                             <span className="admin-kpi-sub">
-                              {aiStats.aiDailyLimitPerUser > 0 ? `${aiStats.aiDailyLimitPerUser} lượt/ngày` : 'Không giới hạn'}
+                              {aiStats.aiDailyLimitPerUser > 0 ? tr(`${aiStats.aiDailyLimitPerUser} lượt/ngày`, `${countLabel(aiStats.aiDailyLimitPerUser, "request")}/day`) : tr('Không giới hạn', "Unlimited")}
                             </span>
                           </div>
                         </div>
@@ -1870,10 +1933,10 @@ export default function AdminControlDashboard({
                       <div className="admin-equal-two-col">
                         <div className="admin-card">
                           <div className="admin-card-head">
-                            <h3 className="admin-card-title">Phân bổ theo tính năng AI</h3>
+                            <h3 className="admin-card-title">{tr("Phân bổ theo tính năng AI", "Usage by AI feature")}</h3>
                           </div>
                           {aiStats.byActionType.length === 0 ? (
-                            <div style={{ color: 'var(--text-3)', fontSize: '0.84rem' }}>Chưa có dữ liệu AI.</div>
+                            <div style={{ color: 'var(--text-3)', fontSize: '0.84rem' }}>{tr("Chưa có dữ liệu AI.", "No AI data yet.")}</div>
                           ) : (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                               {aiStats.byActionType.map((b) => {
@@ -1881,9 +1944,9 @@ export default function AdminControlDashboard({
                                 return (
                                   <div key={b.actionType}>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: 4 }}>
-                                      <strong>{b.actionType}</strong>
+                                      <strong>{isEnglish ? (EN_AI_ACTIONS[b.actionType] ?? b.actionType) : b.actionType}</strong>
                                       <span style={{ color: 'var(--text-3)' }}>
-                                        {b.count} lượt · {b.totalTokens.toLocaleString('vi-VN')} tokens · {b.avgExecutionMs} ms
+                                        {isEnglish ? `${countLabel(b.count, "request")} · ${countLabel(b.totalTokens, "token")} · ${b.avgExecutionMs.toLocaleString(locale)} ms` : <>{b.count}{" lượt · "}{b.totalTokens.toLocaleString(locale)} tokens · {b.avgExecutionMs} ms</>}
                                       </span>
                                     </div>
                                     <div className="admin-progress-track">
@@ -1898,20 +1961,20 @@ export default function AdminControlDashboard({
 
                         <div className="admin-card">
                           <div className="admin-card-head">
-                            <h3 className="admin-card-title">Top tài khoản sử dụng AI</h3>
+                            <h3 className="admin-card-title">{tr("Top tài khoản sử dụng AI", "Top accounts by AI usage")}</h3>
                           </div>
                           <div className="admin-table-wrap">
                             <table className="admin-table">
                               <thead>
                                 <tr>
-                                  <th>Tài khoản</th>
-                                  <th className="col-center">Lượt gọi</th>
-                                  <th className="col-center">Token tiêu thụ</th>
+                                  <th>{tr("Tài khoản", "Account")}</th>
+                                  <th className="col-center">{tr("Lượt gọi", "Requests")}</th>
+                                  <th className="col-center">{tr("Token tiêu thụ", "Tokens used")}</th>
                                 </tr>
                               </thead>
                               <tbody>
                                 {aiStats.topUsers.length === 0 ? (
-                                  <tr><td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-3)' }}>Chưa có dữ liệu.</td></tr>
+                                  <tr><td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-3)' }}>{tr("Chưa có dữ liệu.", "No data yet.")}</td></tr>
                                 ) : (
                                   aiStats.topUsers.map((tu) => (
                                     <tr key={tu.userId}>
@@ -1920,7 +1983,7 @@ export default function AdminControlDashboard({
                                         <div style={{ fontSize: '0.74rem', color: 'var(--text-3)' }}>{tu.email}</div>
                                       </td>
                                       <td className="col-center"><strong>{tu.requestCount}</strong></td>
-                                      <td className="col-center">{tu.totalTokens.toLocaleString('vi-VN')}</td>
+                                      <td className="col-center">{tu.totalTokens.toLocaleString(locale)}</td>
                                     </tr>
                                   ))
                                 )}
@@ -1932,9 +1995,9 @@ export default function AdminControlDashboard({
 
                       <div className="admin-card">
                         <div className="admin-card-head">
-                          <h3 className="admin-card-title">Nhật ký truy vấn và phản hồi AI</h3>
+                          <h3 className="admin-card-title">{tr("Nhật ký truy vấn và phản hồi AI", "AI request and response logs")}</h3>
                           {aiLogs && (
-                            <span className="admin-card-meta">{aiLogs.totalElements} bản ghi</span>
+                            <span className="admin-card-meta">{isEnglish ? countLabel(aiLogs.totalElements, "entry", "entries") : <>{aiLogs.totalElements}{" bản ghi"}</>}</span>
                           )}
                         </div>
 
@@ -1944,7 +2007,8 @@ export default function AdminControlDashboard({
                             <input
                               type="text"
                               className="admin-input"
-                              placeholder="Tìm trong câu lệnh đầu vào..."
+                              placeholder={tr("Tìm trong câu lệnh đầu vào...", "Search input prompts...")}
+                              aria-label={tr('Tìm kiếm nhật ký AI', 'Search AI logs')}
                               value={aiLogSearch}
                               onChange={(e) => {
                                 lastFilterInputMsRef.current = Date.now();
@@ -1960,15 +2024,15 @@ export default function AdminControlDashboard({
                               setAiActionFilter(e.target.value);
                               setAiLogPage(0);
                             }}
-                            aria-label="Lọc loại tác vụ AI"
+                            aria-label={tr("Lọc loại tác vụ AI", "Filter by AI action")}
                           >
-                            <option value="">Tất cả tác vụ</option>
-                            <option value="NATURAL_PARSING">NATURAL_PARSING</option>
-                            <option value="AUTO_SCHEDULE">AUTO_SCHEDULE</option>
-                            <option value="TASK_BREAKDOWN">TASK_BREAKDOWN</option>
-                            <option value="SCHEDULE_IMPORT">SCHEDULE_IMPORT</option>
-                            <option value="NOTE_SUMMARY">NOTE_SUMMARY</option>
-                            <option value="TEAM_ASSIST">TEAM_ASSIST</option>
+                            <option value="">{tr("Tất cả tác vụ", "All actions")}</option>
+                            <option value="NATURAL_PARSING">{tr('NATURAL_PARSING', EN_AI_ACTIONS.NATURAL_PARSING)}</option>
+                            <option value="AUTO_SCHEDULE">{tr('AUTO_SCHEDULE', EN_AI_ACTIONS.AUTO_SCHEDULE)}</option>
+                            <option value="TASK_BREAKDOWN">{tr('TASK_BREAKDOWN', EN_AI_ACTIONS.TASK_BREAKDOWN)}</option>
+                            <option value="SCHEDULE_IMPORT">{tr('SCHEDULE_IMPORT', EN_AI_ACTIONS.SCHEDULE_IMPORT)}</option>
+                            <option value="NOTE_SUMMARY">{tr('NOTE_SUMMARY', EN_AI_ACTIONS.NOTE_SUMMARY)}</option>
+                            <option value="TEAM_ASSIST">{tr('TEAM_ASSIST', EN_AI_ACTIONS.TEAM_ASSIST)}</option>
                           </HoverSelect>
                           <HoverSelect
                             className="admin-select"
@@ -1977,11 +2041,11 @@ export default function AdminControlDashboard({
                               setAiStatusFilter(e.target.value);
                               setAiLogPage(0);
                             }}
-                            aria-label="Lọc trạng thái AI"
+                            aria-label={tr("Lọc trạng thái AI", "Filter by AI status")}
                           >
-                            <option value="">Tất cả trạng thái</option>
-                            <option value="SUCCESS">Thành công (SUCCESS)</option>
-                            <option value="FAILED">Thất bại (FAILED)</option>
+                            <option value="">{tr("Tất cả trạng thái", "All statuses")}</option>
+                            <option value="SUCCESS">{tr("Thành công (SUCCESS)", "Success (SUCCESS)")}</option>
+                            <option value="FAILED">{tr("Thất bại (FAILED)", "Failed (FAILED)")}</option>
                           </HoverSelect>
                         </div>
 
@@ -1991,29 +2055,29 @@ export default function AdminControlDashboard({
                               <table className="admin-table">
                                 <thead>
                                   <tr>
-                                    <th className="col-center">Thời gian</th>
-                                    <th>Người dùng</th>
-                                    <th className="col-center">Loại tác vụ</th>
-                                    <th>Câu lệnh đầu vào</th>
-                                    <th className="col-center">Token và độ trễ</th>
-                                    <th className="col-center">Trạng thái</th>
-                                    <th className="col-center">Chi tiết</th>
+                                    <th className="col-center">{tr("Thời gian", "Time")}</th>
+                                    <th>{tr("Người dùng", "User")}</th>
+                                    <th className="col-center">{tr("Loại tác vụ", "Action type")}</th>
+                                    <th>{tr("Câu lệnh đầu vào", "Input prompt")}</th>
+                                    <th className="col-center">{tr("Token và độ trễ", "Tokens and latency")}</th>
+                                    <th className="col-center">{tr("Trạng thái", "Status")}</th>
+                                    <th className="col-center">{tr("Chi tiết", "Details")}</th>
                                   </tr>
                                 </thead>
                                 <tbody>
                                   {aiLogs.items.length === 0 ? (
-                                    <tr><td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-3)' }}>Không có nhật ký AI phù hợp.</td></tr>
+                                    <tr><td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-3)' }}>{tr("Không có nhật ký AI phù hợp.", "No matching AI logs found.")}</td></tr>
                                   ) : (
                                     aiLogs.items.map((item) => (
                                       <tr key={item.id}>
                                         <td className="col-center" style={{ whiteSpace: 'nowrap', fontSize: '0.75rem' }}>
-                                          {formatDateTimeVi(item.createdAt)}
+                                          {formatDateTime(locale, item.createdAt)}
                                         </td>
                                         <td>
                                           <div style={{ fontWeight: 600 }}>{item.userFullName}</div>
                                           <div style={{ fontSize: '0.74rem', color: 'var(--text-3)' }}>{item.userEmail}</div>
                                         </td>
-                                        <td className="col-center"><span className="admin-pill primary">{item.actionType}</span></td>
+                                        <td className="col-center"><span className="admin-pill primary">{isEnglish ? (EN_AI_ACTIONS[item.actionType] ?? item.actionType) : item.actionType}</span></td>
                                         <td style={{ maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                           {item.promptInput}
                                         </td>
@@ -2022,7 +2086,7 @@ export default function AdminControlDashboard({
                                         </td>
                                         <td className="col-center">
                                           <span className={`admin-pill ${item.status === 'FAILED' ? 'danger' : 'success'}`}>
-                                            {item.status}
+                                            {isEnglish ? (EN_STATUSES[item.status] ?? item.status) : item.status}
                                           </span>
                                         </td>
                                         <td className="col-center">
@@ -2030,7 +2094,7 @@ export default function AdminControlDashboard({
                                             <button
                                               type="button"
                                               className="admin-icon-btn"
-                                              title="Xem câu lệnh và phản hồi JSON"
+                                              title={tr("Xem câu lệnh và phản hồi JSON", "View prompt and JSON response")}
                                               onClick={() => setInspectAiLog(item)}
                                             >
                                               <Eye size={14} />
@@ -2044,23 +2108,21 @@ export default function AdminControlDashboard({
                               </table>
                             </div>
                             <div className="admin-pagination">
-                              <span>Trang {aiLogs.page + 1} / {aiLogs.totalPages} ({aiLogs.totalElements} bản ghi)</span>
+                              <span>{isEnglish ? `Page ${aiLogs.page + 1} / ${aiLogs.totalPages} (${countLabel(aiLogs.totalElements, "entry", "entries")})` : <>Trang {aiLogs.page + 1} / {aiLogs.totalPages} ({aiLogs.totalElements}{" bản ghi)"}</>}</span>
                               <div style={{ display: 'flex', gap: 8 }}>
                                 <button
                                   type="button"
                                   className="admin-btn sm"
                                   disabled={aiLogPage <= 0}
                                   onClick={() => setAiLogPage((p) => Math.max(0, p - 1))}
-                                >
-                                  Trang trước
-                                </button>
+                                >{tr("Trang trước", "Previous page")}</button>
                                 <button
                                   type="button"
                                   className="admin-btn sm"
                                   disabled={aiLogPage + 1 >= aiLogs.totalPages}
                                   onClick={() => setAiLogPage((p) => p + 1)}
                                 >
-                                  Trang sau
+                                  {tr("Trang sau", "Next page")}
                                 </button>
                               </div>
                             </div>
@@ -2076,57 +2138,56 @@ export default function AdminControlDashboard({
                   !storageData ? (
                     <div className="admin-loading-box">
                       <Loader2 size={20} className="animate-spin" />
-                      <span>Đang phân tích dung lượng PostgreSQL và tệp tải lên...</span>
+                      <span>{tr("Đang phân tích dung lượng PostgreSQL và tệp tải lên...", "Analyzing PostgreSQL storage and uploaded files...")}</span>
                     </div>
                   ) : (
                     <>
                       <div className="admin-kpi-grid">
                         <div className="admin-kpi-card has-side">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Dung lượng PostgreSQL</span>
+                            <span className="admin-kpi-label">{tr("Dung lượng PostgreSQL", "PostgreSQL storage")}</span>
                             <div className="admin-kpi-value">{storageData.databaseSizeFormatted}</div>
                           </div>
                           <div className="admin-kpi-side">
                             <span className="admin-kpi-sub">{storageData.databaseName}</span>
-                            <span className="admin-kpi-sub">{storageData.totalTables} bảng · {storageData.totalRows.toLocaleString('vi-VN')} dòng</span>
+                            <span className="admin-kpi-sub">{isEnglish ? `${countLabel(storageData.totalTables, "table")} · ${countLabel(storageData.totalRows, "row")}` : <>{storageData.totalTables}{" bảng · "}{storageData.totalRows.toLocaleString(locale)}{" dòng"}</>}</span>
                           </div>
                         </div>
 
                         <div className="admin-kpi-card has-side">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Lưu trữ tệp phương tiện</span>
+                            <span className="admin-kpi-label">{tr("Lưu trữ tệp phương tiện", "Media storage")}</span>
                             <div className="admin-kpi-value">{storageData.uploadTotalFormatted}</div>
                           </div>
                           <div className="admin-kpi-side">
-                            <span className="admin-kpi-sub">{storageData.uploadFileCount} tệp</span>
-                            <span className="admin-kpi-sub">{storageData.avatarFileCount} đại diện · {storageData.backgroundFileCount} nền</span>
+                            <span className="admin-kpi-sub">{isEnglish ? countLabel(storageData.uploadFileCount, 'file') : <>{storageData.uploadFileCount}{" tệp"}</>}</span>
+                            <span className="admin-kpi-sub">{isEnglish ? `${countLabel(storageData.avatarFileCount, "avatar")} · ${countLabel(storageData.backgroundFileCount, "background")}` : <>{storageData.avatarFileCount}{" đại diện · "}{storageData.backgroundFileCount}{" nền"}</>}</span>
                           </div>
                         </div>
 
                         <div className="admin-kpi-card has-side">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Tệp dư thừa trên đĩa</span>
+                            <span className="admin-kpi-label">{tr("Tệp dư thừa trên đĩa", "Orphaned files on disk")}</span>
                             <div className="admin-kpi-value" style={{ color: storageData.orphanFileCount > 0 ? 'var(--warning)' : 'var(--success)' }}>
-                              {storageData.orphanFileCount} tệp
-                            </div>
+                              {isEnglish ? countLabel(storageData.orphanFileCount, 'file') : <>{storageData.orphanFileCount}{" tệp"}</>}</div>
                           </div>
                           <div className="admin-kpi-side">
-                            <span className="admin-kpi-sub">Chiếm {storageData.orphanSizeFormatted}</span>
+                            <span className="admin-kpi-sub">{tr("Chiếm ", "Space used: ")}{storageData.orphanSizeFormatted}</span>
                             <button
                               type="button"
                               className="admin-btn sm danger"
                               disabled={storageData.orphanFileCount === 0 || isCleaningStorage}
                               onClick={() =>
                                 setConfirmState({
-                                  title: 'Dọn dẹp tệp phương tiện dư thừa',
-                                  message: `Xóa ${storageData.orphanFileCount} tệp (${storageData.orphanSizeFormatted}) không còn được tài khoản hoặc hình nền nào tham chiếu?`,
-                                  confirmLabel: 'Dọn tệp dư thừa',
+                                  title: ['Dọn dẹp tệp phương tiện dư thừa', "Clean up orphaned media files"],
+                                  message: [`Xóa ${storageData.orphanFileCount} tệp (${storageData.orphanSizeFormatted}) không còn được tài khoản hoặc hình nền nào tham chiếu?`, `Delete ${countLabel(storageData.orphanFileCount, "file")} (${storageData.orphanSizeFormatted}) no longer referenced by accounts or backgrounds?`],
+                                  confirmLabel: ['Dọn tệp dư thừa', "Remove orphaned files"],
                                   danger: true,
                                   onConfirm: async () => {
                                     setIsCleaningStorage(true);
                                     try {
                                       const res = await adminService.cleanupOrphanFiles();
-                                      onShowToast?.(`Đã xóa ${res.deletedFiles} tệp dư thừa, giải phóng ${res.reclaimedFormatted}.`);
+                                      onShowToast?.(actionText(`Đã xóa ${res.deletedFiles} tệp dư thừa, giải phóng ${res.reclaimedFormatted}.`, `Removed ${countLabel(res.deletedFiles, 'orphaned file')} and freed ${res.reclaimedFormatted}.`));
                                       await loadStorage();
                                     } finally {
                                       setIsCleaningStorage(false);
@@ -2134,21 +2195,19 @@ export default function AdminControlDashboard({
                                   },
                                 })
                               }
-                            >
-                              Dọn tệp rác
-                            </button>
+                            >{tr("Dọn tệp rác", "Remove orphaned files")}</button>
                           </div>
                         </div>
 
                         <div className="admin-kpi-card has-side">
                           <div className="admin-kpi-main">
-                            <span className="admin-kpi-label">Bản ghi xóa mềm / thu hồi</span>
+                            <span className="admin-kpi-label">{tr("Bản ghi xóa mềm / thu hồi", "Soft-deleted or revoked records")}</span>
                             <div className="admin-kpi-value">
                               {storageData.softDeletedNotesCount + storageData.softDeletedNotificationsCount + storageData.revokedSessionsCount}
                             </div>
                           </div>
                           <div className="admin-kpi-side">
-                            <span className="admin-kpi-sub">{storageData.softDeletedNotesCount} note · {storageData.softDeletedNotificationsCount} tb · {storageData.revokedSessionsCount} phiên</span>
+                            <span className="admin-kpi-sub">{isEnglish ? `${countLabel(storageData.softDeletedNotesCount, "note")} · ${countLabel(storageData.softDeletedNotificationsCount, "notification")} · ${countLabel(storageData.revokedSessionsCount, "session")}` : <>{storageData.softDeletedNotesCount} note · {storageData.softDeletedNotificationsCount} tb · {storageData.revokedSessionsCount}{" phiên"}</>}</span>
                             <button
                               type="button"
                               className="admin-btn sm danger"
@@ -2158,15 +2217,15 @@ export default function AdminControlDashboard({
                               }
                               onClick={() =>
                                 setConfirmState({
-                                  title: 'Dọn dẹp bản ghi rác trong cơ sở dữ liệu',
-                                  message: 'Xóa vĩnh viễn các ghi chú đã xóa mềm, thông báo đã xóa và các phiên đăng nhập đã thu hồi?',
-                                  confirmLabel: 'Dọn bản ghi rác',
+                                  title: ['Dọn dẹp bản ghi rác trong cơ sở dữ liệu', "Clean up deleted and revoked database records"],
+                                  message: ['Xóa vĩnh viễn các ghi chú đã xóa mềm, thông báo đã xóa và các phiên đăng nhập đã thu hồi?', "Permanently delete soft-deleted notes, deleted notifications, and revoked sign-in sessions?"],
+                                  confirmLabel: ['Dọn bản ghi rác', "Clean up records"],
                                   danger: true,
                                   onConfirm: async () => {
                                     setIsCleaningStorage(true);
                                     try {
                                       const res = await adminService.cleanupSoftDeletedRecords();
-                                      onShowToast?.(`Đã dọn sạch ${res.totalDeleted} bản ghi rác khỏi PostgreSQL.`);
+                                      onShowToast?.(actionText(`Đã dọn sạch ${res.totalDeleted} bản ghi rác khỏi PostgreSQL.`, `Removed ${countLabel(res.totalDeleted, 'record')} from PostgreSQL.`));
                                       await loadStorage();
                                     } finally {
                                       setIsCleaningStorage(false);
@@ -2174,37 +2233,35 @@ export default function AdminControlDashboard({
                                   },
                                 })
                               }
-                            >
-                              Dọn dữ liệu rác
-                            </button>
+                            >{tr("Dọn dữ liệu rác", "Clean up records")}</button>
                           </div>
                         </div>
                       </div>
 
                       <div className="admin-card">
                         <div className="admin-card-head">
-                          <h3 className="admin-card-title">Chi tiết dung lượng từng bảng PostgreSQL</h3>
+                          <h3 className="admin-card-title">{tr("Chi tiết dung lượng từng bảng PostgreSQL", "PostgreSQL storage by table")}</h3>
                           <span className="admin-card-meta">{storageData.databaseVersion}</span>
                         </div>
                         <div className="admin-table-wrap">
                           <table className="admin-table">
                             <thead>
                               <tr>
-                                <th>Tên bảng</th>
-                                <th>Mô tả dữ liệu</th>
-                                <th className="col-center">Số bản ghi</th>
-                                <th className="col-center">Dung lượng dữ liệu</th>
-                                <th className="col-center">Chỉ mục</th>
-                                <th className="col-center">Tổng dung lượng</th>
-                                <th className="col-center">Tỷ trọng</th>
+                                <th>{tr("Tên bảng", "Table name")}</th>
+                                <th>{tr("Mô tả dữ liệu", "Data description")}</th>
+                                <th className="col-center">{tr("Số bản ghi", "Record count")}</th>
+                                <th className="col-center">{tr("Dung lượng dữ liệu", "Data storage")}</th>
+                                <th className="col-center">{tr("Chỉ mục", "Indexes")}</th>
+                                <th className="col-center">{tr("Tổng dung lượng", "Total size")}</th>
+                                <th className="col-center">{tr("Tỷ trọng", "Share")}</th>
                               </tr>
                             </thead>
                             <tbody>
                               {storageData.tables.map((t) => (
                                 <tr key={t.tableName}>
                                   <td><code>{t.tableName}</code></td>
-                                  <td>{t.displayName}</td>
-                                  <td className="col-center"><strong>{t.rowCount.toLocaleString('vi-VN')}</strong></td>
+                                  <td>{isEnglish ? (EN_TABLE_LABELS[t.tableName] ?? t.displayName) : t.displayName}</td>
+                                  <td className="col-center"><strong>{t.rowCount.toLocaleString(locale)}</strong></td>
                                   <td className="col-center">{(t.dataBytes / 1024).toFixed(1)} KB</td>
                                   <td className="col-center">{(t.indexBytes / 1024).toFixed(1)} KB</td>
                                   <td className="col-center"><strong>{t.totalSizeFormatted}</strong></td>
@@ -2226,20 +2283,20 @@ export default function AdminControlDashboard({
                       <div className="admin-equal-two-col">
                         <div className="admin-card">
                           <div className="admin-card-head">
-                            <h3 className="admin-card-title">Top tài khoản lưu trữ tệp phương tiện</h3>
+                            <h3 className="admin-card-title">{tr("Top tài khoản lưu trữ tệp phương tiện", "Top accounts by media storage")}</h3>
                           </div>
                           <div className="admin-table-wrap">
                             <table className="admin-table">
                               <thead>
                                 <tr>
-                                  <th>Tài khoản</th>
-                                  <th className="col-center">Số tệp</th>
-                                  <th className="col-center">Dung lượng</th>
+                                  <th>{tr("Tài khoản", "Account")}</th>
+                                  <th className="col-center">{tr("Số tệp", "File count")}</th>
+                                  <th className="col-center">{tr("Dung lượng", "Storage")}</th>
                                 </tr>
                               </thead>
                               <tbody>
                                 {storageData.topMediaUsers.length === 0 ? (
-                                  <tr><td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-3)' }}>Chưa có dữ liệu tải lên.</td></tr>
+                                  <tr><td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-3)' }}>{tr("Chưa có dữ liệu tải lên.", "No uploads yet.")}</td></tr>
                                 ) : (
                                   storageData.topMediaUsers.map((u) => (
                                     <tr key={u.userId}>
@@ -2259,21 +2316,21 @@ export default function AdminControlDashboard({
 
                         <div className="admin-card">
                           <div className="admin-card-head">
-                            <h3 className="admin-card-title">Tệp phương tiện gần đây</h3>
+                            <h3 className="admin-card-title">{tr("Tệp phương tiện gần đây", "Recent media files")}</h3>
                           </div>
                           <div className="admin-table-wrap">
                             <table className="admin-table">
                               <thead>
                                 <tr>
-                                  <th>Tệp và tài khoản</th>
-                                  <th className="col-center">Loại</th>
-                                  <th className="col-center">Kích thước / Đĩa</th>
-                                  <th className="col-center">Xóa</th>
+                                  <th>{tr("Tệp và tài khoản", "File and account")}</th>
+                                  <th className="col-center">{tr("Loại", "Type")}</th>
+                                  <th className="col-center">{tr("Kích thước / Đĩa", "Size / Disk")}</th>
+                                  <th className="col-center">{tr("Xóa", "Delete")}</th>
                                 </tr>
                               </thead>
                               <tbody>
                                 {storageData.recentMediaFiles.length === 0 ? (
-                                  <tr><td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-3)' }}>Không có tệp phương tiện.</td></tr>
+                                  <tr><td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-3)' }}>{tr("Không có tệp phương tiện.", "No media files.")}</td></tr>
                                 ) : (
                                   storageData.recentMediaFiles.map((m) => (
                                     <tr key={m.id}>
@@ -2287,7 +2344,7 @@ export default function AdminControlDashboard({
                                       <td className="col-center">
                                         <div>{m.fileSizeFormatted}</div>
                                         <span className={`admin-pill ${m.fileExistsOnDisk ? 'success' : 'warning'}`}>
-                                          {m.fileExistsOnDisk ? 'Có tệp' : 'Thiếu tệp'}
+                                          {m.fileExistsOnDisk ? tr('Có tệp', "File present") : tr('Thiếu tệp', "File missing")}
                                         </span>
                                       </td>
                                       <td className="col-center">
@@ -2295,16 +2352,16 @@ export default function AdminControlDashboard({
                                           <button
                                             type="button"
                                             className="admin-icon-btn danger"
-                                            title="Xóa bản ghi phương tiện"
+                                            title={tr("Xóa bản ghi phương tiện", "Delete media record")}
                                             onClick={() =>
                                               setConfirmState({
-                                                title: 'Xóa tệp phương tiện',
-                                                message: `Xóa bản ghi "${m.fileName || m.url}"? Nếu không còn tham chiếu, tệp vật lý trên đĩa cũng sẽ bị xóa.`,
-                                                confirmLabel: 'Xóa',
+                                                title: ['Xóa tệp phương tiện', "Delete media file"],
+                                                message: [`Xóa bản ghi "${m.fileName || m.url}"? Nếu không còn tham chiếu, tệp vật lý trên đĩa cũng sẽ bị xóa.`, `Delete the record for "${m.fileName || m.url}"? If nothing else references it, the file will also be deleted from disk.`],
+                                                confirmLabel: ['Xóa', "Delete"],
                                                 danger: true,
                                                 onConfirm: async () => {
                                                   await adminService.deleteMediaRecord(m.id);
-                                                  onShowToast?.('Đã xóa bản ghi phương tiện.');
+                                                  onShowToast?.(actionText('Đã xóa bản ghi phương tiện.', "Media record deleted."));
                                                   await loadStorage();
                                                 },
                                               })
@@ -2331,13 +2388,13 @@ export default function AdminControlDashboard({
                   <div className="admin-two-col">
                     <div className="admin-card">
                       <div className="admin-card-head">
-                        <h3 className="admin-card-title">Soạn và gửi thông báo</h3>
+                        <h3 className="admin-card-title">{tr("Soạn và gửi thông báo", "Compose and send a notification")}</h3>
                       </div>
 
                       <div className="admin-template-chips">
-                        {BROADCAST_TEMPLATES.map((tpl) => (
+                        {broadcastTemplates.map((tpl) => (
                           <button
-                            key={tpl.label}
+                            key={tpl.type}
                             type="button"
                             className="admin-template-chip"
                             onClick={() => {
@@ -2347,7 +2404,7 @@ export default function AdminControlDashboard({
                                 title: tpl.title,
                                 message: tpl.message,
                               }));
-                              onShowToast?.(`Đã điền mẫu "${tpl.label}".`);
+                              onShowToast?.(tr(`Đã điền mẫu "${tpl.label}".`, `Applied the "${tpl.label}" template.`));
                             }}
                           >
                             {tpl.label}
@@ -2358,50 +2415,53 @@ export default function AdminControlDashboard({
                       <form onSubmit={handleSendBroadcast}>
                         <div className="admin-equal-two-col">
                           <div className="admin-field" style={{ marginTop: 0 }}>
-                            <label>Phân loại thông báo</label>
+                            <label htmlFor="admin-broadcast-type">{tr("Phân loại thông báo", "Notification type")}</label>
                             <HoverSelect
+                              id="admin-broadcast-type"
                               className="admin-select form-select"
                               value={broadcastForm.type}
                               onChange={(e) => setBroadcastForm({ ...broadcastForm, type: e.target.value as typeof broadcastForm.type })}
-                              aria-label="Phân loại thông báo"
+                              aria-label={tr("Phân loại thông báo", "Notification type")}
                             >
-                              <option value="system">Thông báo hệ thống</option>
-                              <option value="alert">Cảnh báo / Bảo trì</option>
-                              <option value="ai">Gợi ý tính năng</option>
-                              <option value="reminder">Nhắc nhở chung</option>
-                              <option value="success">Cập nhật phiên bản mới</option>
+                              <option value="system">{tr("Thông báo hệ thống", "System notification")}</option>
+                              <option value="alert">{tr("Cảnh báo / Bảo trì", "Alert / Maintenance")}</option>
+                              <option value="ai">{tr("Gợi ý tính năng", "Feature tip")}</option>
+                              <option value="reminder">{tr("Nhắc nhở chung", "General reminder")}</option>
+                              <option value="success">{tr("Cập nhật phiên bản mới", "New release")}</option>
                             </HoverSelect>
                           </div>
 
                           <div className="admin-field" style={{ marginTop: 0 }}>
-                            <label>Đối tượng nhận thông báo</label>
+                            <label htmlFor="admin-broadcast-scope">{tr("Đối tượng nhận thông báo", "Recipients")}</label>
                             <HoverSelect
+                              id="admin-broadcast-scope"
                               className="admin-select form-select"
                               value={broadcastForm.targetScope}
                               onChange={(e) => setBroadcastForm({
                                 ...broadcastForm,
                                 targetScope: e.target.value as typeof broadcastForm.targetScope,
                               })}
-                              aria-label="Đối tượng nhận thông báo"
+                              aria-label={tr("Đối tượng nhận thông báo", "Recipients")}
                             >
-                              <option value="ALL_ACTIVE">Tất cả tài khoản đang hoạt động</option>
-                              <option value="ALL_USERS">Toàn bộ tài khoản trong hệ thống</option>
-                              <option value="ADMINS_ONLY">Chỉ tài khoản quản trị viên</option>
-                              <option value="SPECIFIC_USER">Một tài khoản cụ thể</option>
+                              <option value="ALL_ACTIVE">{tr("Tất cả tài khoản đang hoạt động", "All active accounts")}</option>
+                              <option value="ALL_USERS">{tr("Toàn bộ tài khoản trong hệ thống", "All accounts in the system")}</option>
+                              <option value="ADMINS_ONLY">{tr("Chỉ tài khoản quản trị viên", "Administrator accounts only")}</option>
+                              <option value="SPECIFIC_USER">{tr("Một tài khoản cụ thể", "One specific account")}</option>
                             </HoverSelect>
                           </div>
                         </div>
 
                         {broadcastForm.targetScope === 'SPECIFIC_USER' && (
                           <div className="admin-field">
-                            <label>Chọn tài khoản nhận</label>
+                            <label htmlFor="admin-broadcast-recipient">{tr("Chọn tài khoản nhận", "Select recipient account")}</label>
                             <HoverSelect
+                              id="admin-broadcast-recipient"
                               className="admin-select form-select"
                               value={broadcastForm.targetUserId}
                               onChange={(e) => setBroadcastForm({ ...broadcastForm, targetUserId: e.target.value })}
-                              aria-label="Chọn tài khoản nhận"
+                              aria-label={tr("Chọn tài khoản nhận", "Select recipient account")}
                             >
-                              <option value="">-- Chọn một tài khoản --</option>
+                              <option value="">{tr("-- Chọn một tài khoản --", "-- Select an account --")}</option>
                               {broadcastUsersList.map((u) => (
                                 <option key={u.id} value={String(u.id)}>
                                   {u.fullName} ({u.email})
@@ -2412,28 +2472,30 @@ export default function AdminControlDashboard({
                         )}
 
                         <div className="admin-field">
-                          <label>Tiêu đề thông báo</label>
+                          <label htmlFor="admin-broadcast-title">{tr("Tiêu đề thông báo", "Notification title")}</label>
                           <input
+                            id="admin-broadcast-title"
                             type="text"
                             required
                             minLength={2}
                             maxLength={200}
                             className="admin-input"
-                            placeholder="Ví dụ: Thông báo bảo trì hệ thống lúc 23:30..."
+                            placeholder={tr("Ví dụ: Thông báo bảo trì hệ thống lúc 23:30...", "Example: Scheduled maintenance at 23:30...")}
                             value={broadcastForm.title}
                             onChange={(e) => setBroadcastForm({ ...broadcastForm, title: e.target.value })}
                           />
                         </div>
 
                         <div className="admin-field">
-                          <label>Nội dung thông báo</label>
+                          <label htmlFor="admin-broadcast-message">{tr("Nội dung thông báo", "Notification message")}</label>
                           <textarea
+                            id="admin-broadcast-message"
                             required
                             minLength={2}
                             maxLength={2000}
                             className="admin-textarea"
                             style={{ minHeight: 120 }}
-                            placeholder="Nhập nội dung chi tiết gửi đến các tài khoản..."
+                            placeholder={tr("Nhập nội dung chi tiết gửi đến các tài khoản...", "Enter the message to send to the selected accounts...")}
                             value={broadcastForm.message}
                             onChange={(e) => setBroadcastForm({ ...broadcastForm, message: e.target.value })}
                           />
@@ -2442,7 +2504,7 @@ export default function AdminControlDashboard({
                         <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
                           <button type="submit" className="admin-btn primary" disabled={isSendingBroadcast}>
                             {isSendingBroadcast ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
-                            <span>Gửi thông báo ngay</span>
+                            <span>{tr("Gửi thông báo ngay", "Send notification now")}</span>
                           </button>
                         </div>
                       </form>
@@ -2450,33 +2512,31 @@ export default function AdminControlDashboard({
 
                     <div className="admin-card">
                       <div className="admin-card-head">
-                        <h3 className="admin-card-title">Lịch sử thông báo đã phát</h3>
+                        <h3 className="admin-card-title">{tr("Lịch sử thông báo đã phát", "Broadcast history")}</h3>
                       </div>
 
                       <div className="admin-table-wrap">
                         <table className="admin-table">
                           <thead>
                             <tr>
-                              <th className="col-center">Thời gian</th>
-                              <th>Nội dung thông báo</th>
-                              <th className="col-center">Loại và phạm vi</th>
-                              <th className="col-center">Số người nhận</th>
+                              <th className="col-center">{tr("Thời gian", "Time")}</th>
+                              <th>{tr("Nội dung thông báo", "Notification message")}</th>
+                              <th className="col-center">{tr("Loại và phạm vi", "Type and scope")}</th>
+                              <th className="col-center">{tr("Số người nhận", "Recipients")}</th>
                             </tr>
                           </thead>
                           <tbody>
                             {broadcastHistory.length === 0 ? (
                               <tr>
-                                <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-3)' }}>
-                                  Chưa có thông báo hệ thống nào được phát.
-                                </td>
+                                <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-3)' }}>{tr("Chưa có thông báo hệ thống nào được phát.", "No system notifications have been sent yet.")}</td>
                               </tr>
                             ) : (
                               broadcastHistory.map((item) => {
-                                const badge = formatBroadcastTypeLabel(item.type);
+                                const badge = formatBroadcastTypeLabel(tr, item.type);
                                 return (
                                   <tr key={item.id}>
                                     <td className="col-center" style={{ whiteSpace: 'nowrap', fontSize: '0.75rem' }}>
-                                      {formatDateTimeVi(item.sentAt)}
+                                      {formatDateTime(locale, item.sentAt)}
                                     </td>
                                     <td>
                                       <div style={{ fontWeight: 700 }}>{item.title}</div>
@@ -2490,7 +2550,7 @@ export default function AdminControlDashboard({
                                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
                                         <span className={`admin-pill ${badge.cls}`}>{badge.label}</span>
                                         <span style={{ fontSize: '0.72rem', color: 'var(--text-3)' }}>
-                                          {formatTargetScopeLabel(item.targetScope)}
+                                          {formatTargetScopeLabel(tr, item.targetScope)}
                                         </span>
                                       </div>
                                     </td>
@@ -2513,18 +2573,17 @@ export default function AdminControlDashboard({
                   !settingsDraft ? (
                     <div className="admin-loading-box">
                       <Loader2 size={20} className="animate-spin" />
-                      <span>Đang tải cấu hình hệ thống...</span>
+                      <span>{tr("Đang tải cấu hình hệ thống...", "Loading system configuration...")}</span>
                     </div>
                   ) : (
                     <>
                       <div className="admin-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                           <span className={`admin-pill ${isSettingsDirty ? 'warning' : 'success'}`}>
-                            {isSettingsDirty ? 'Có thay đổi chưa lưu' : 'Đã đồng bộ PostgreSQL'}
+                            {isSettingsDirty ? tr('Có thay đổi chưa lưu', "Unsaved changes") : tr('Đã đồng bộ PostgreSQL', "Synced with PostgreSQL")}
                           </span>
                           {settingsDraft.updatedAt && (
-                            <span style={{ fontSize: '0.78rem', color: 'var(--text-3)' }}>
-                              Cập nhật gần nhất: {formatDateTimeVi(settingsDraft.updatedAt)}
+                            <span style={{ fontSize: '0.78rem', color: 'var(--text-3)' }}>{tr("Cập nhật gần nhất: ", "Last updated: ")}{formatDateTime(locale, settingsDraft.updatedAt)}
                             </span>
                           )}
                         </div>
@@ -2535,11 +2594,9 @@ export default function AdminControlDashboard({
                             disabled={!isSettingsDirty || isSavingSettings}
                             onClick={() => {
                               setSettingsDraft(sysSettings);
-                              onShowToast?.('Đã hoàn tác các thay đổi chưa lưu.');
+                              onShowToast?.(tr('Đã hoàn tác các thay đổi chưa lưu.', "Unsaved changes were reverted."));
                             }}
-                          >
-                            Hoàn tác
-                          </button>
+                          >{tr("Hoàn tác", "Revert")}</button>
                           <button
                             type="button"
                             className="admin-btn primary"
@@ -2547,7 +2604,7 @@ export default function AdminControlDashboard({
                             onClick={() => void handleSaveSystemSettings()}
                           >
                             {isSavingSettings ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
-                            <span>Lưu cài đặt hệ thống</span>
+                            <span>{tr("Lưu cài đặt hệ thống", "Save system settings")}</span>
                           </button>
                         </div>
                       </div>
@@ -2555,12 +2612,13 @@ export default function AdminControlDashboard({
                       <div className="admin-settings-grid">
                         <div className="admin-card">
                           <div className="admin-card-head">
-                            <h3 className="admin-card-title">Vận hành và bảo trì hệ thống</h3>
+                            <h3 className="admin-card-title">{tr("Vận hành và bảo trì hệ thống", "System operation and maintenance")}</h3>
                           </div>
 
                           <div className="admin-field" style={{ marginTop: 0 }}>
-                            <label>Tên hiển thị hệ thống</label>
+                            <label htmlFor="admin-system-name">{tr("Tên hiển thị hệ thống", "System display name")}</label>
                             <input
+                              id="admin-system-name"
                               type="text"
                               className="admin-input"
                               value={settingsDraft.systemName}
@@ -2570,22 +2628,21 @@ export default function AdminControlDashboard({
 
                           <div className="admin-setting-row">
                             <div className="admin-setting-info">
-                              <span className="admin-setting-title">Chế độ bảo trì</span>
-                              <span className="admin-setting-desc">
-                                Người dùng thường tạm thời không thể đăng nhập; quản trị viên vẫn truy cập bình thường.
-                              </span>
+                              <span className="admin-setting-title">{tr("Chế độ bảo trì", "Maintenance mode")}</span>
+                              <span className="admin-setting-desc">{tr("Người dùng thường tạm thời không thể đăng nhập; quản trị viên vẫn truy cập bình thường.", "Standard users temporarily cannot sign in. Administrators retain access.")}</span>
                             </div>
                             <button
                               type="button"
                               className={`admin-switch danger ${settingsDraft.maintenanceMode ? 'on' : ''}`}
-                              aria-label="Chế độ bảo trì"
+                              aria-label={tr("Chế độ bảo trì", "Maintenance mode")}
                               onClick={() => setSettingsDraft({ ...settingsDraft, maintenanceMode: !settingsDraft.maintenanceMode })}
                             />
                           </div>
 
                           <div className="admin-field">
-                            <label>Thông báo hiển thị khi bảo trì</label>
+                            <label htmlFor="admin-maintenance-message">{tr("Thông báo hiển thị khi bảo trì", "Maintenance message")}</label>
                             <textarea
+                              id="admin-maintenance-message"
                               className="admin-textarea"
                               value={settingsDraft.maintenanceMessage}
                               onChange={(e) => setSettingsDraft({ ...settingsDraft, maintenanceMessage: e.target.value })}
@@ -2593,11 +2650,12 @@ export default function AdminControlDashboard({
                           </div>
 
                           <div className="admin-field">
-                            <label>Thông báo biểu ngữ toàn hệ thống</label>
+                            <label htmlFor="admin-banner-message">{tr("Thông báo biểu ngữ toàn hệ thống", "System-wide banner message")}</label>
                             <input
+                              id="admin-banner-message"
                               type="text"
                               className="admin-input"
-                              placeholder="Để trống nếu không hiển thị biểu ngữ thông báo..."
+                              placeholder={tr("Để trống nếu không hiển thị biểu ngữ thông báo...", "Leave blank to hide the banner...")}
                               value={settingsDraft.globalAnnouncement}
                               onChange={(e) => setSettingsDraft({ ...settingsDraft, globalAnnouncement: e.target.value })}
                             />
@@ -2606,51 +2664,52 @@ export default function AdminControlDashboard({
 
                         <div className="admin-card">
                           <div className="admin-card-head">
-                            <h3 className="admin-card-title">Đăng ký, xác thực và phiên</h3>
+                            <h3 className="admin-card-title">{tr("Đăng ký, xác thực và phiên", "Registration, authentication, and sessions")}</h3>
                           </div>
 
                           <div className="admin-setting-row">
                             <div className="admin-setting-info">
-                              <span className="admin-setting-title">Cho phép đăng ký tài khoản mới</span>
-                              <span className="admin-setting-desc">Bật hoặc tắt cổng đăng ký tài khoản tại màn hình đăng nhập.</span>
+                              <span className="admin-setting-title">{tr("Cho phép đăng ký tài khoản mới", "Allow new account registration")}</span>
+                              <span className="admin-setting-desc">{tr("Bật hoặc tắt cổng đăng ký tài khoản tại màn hình đăng nhập.", "Show or hide account registration on the sign-in screen.")}</span>
                             </div>
                             <button
                               type="button"
                               className={`admin-switch ${settingsDraft.allowRegistration ? 'on' : ''}`}
-                              aria-label="Cho phép đăng ký"
+                              aria-label={tr("Cho phép đăng ký", "Allow registration")}
                               onClick={() => setSettingsDraft({ ...settingsDraft, allowRegistration: !settingsDraft.allowRegistration })}
                             />
                           </div>
 
                           <div className="admin-setting-row">
                             <div className="admin-setting-info">
-                              <span className="admin-setting-title">Cho phép đăng nhập Google</span>
-                              <span className="admin-setting-desc">Cho phép người dùng đăng nhập nhanh bằng tài khoản Google.</span>
+                              <span className="admin-setting-title">{tr("Cho phép đăng nhập Google", "Allow Google sign-in")}</span>
+                              <span className="admin-setting-desc">{tr("Cho phép người dùng đăng nhập nhanh bằng tài khoản Google.", "Let users sign in with their Google account.")}</span>
                             </div>
                             <button
                               type="button"
                               className={`admin-switch ${settingsDraft.allowGoogleLogin ? 'on' : ''}`}
-                              aria-label="Cho phép đăng nhập Google"
+                              aria-label={tr("Cho phép đăng nhập Google", "Allow Google sign-in")}
                               onClick={() => setSettingsDraft({ ...settingsDraft, allowGoogleLogin: !settingsDraft.allowGoogleLogin })}
                             />
                           </div>
 
                           <div className="admin-setting-row">
                             <div className="admin-setting-info">
-                              <span className="admin-setting-title">Yêu cầu xác minh email OTP</span>
-                              <span className="admin-setting-desc">Bắt buộc xác thực email để dùng thông báo tổng hợp công việc qua email.</span>
+                              <span className="admin-setting-title">{tr("Yêu cầu xác minh email OTP", "Require email OTP verification")}</span>
+                              <span className="admin-setting-desc">{tr("Bắt buộc xác thực email để dùng thông báo tổng hợp công việc qua email.", "Require users to verify their email to receive task summaries by email.")}</span>
                             </div>
                             <button
                               type="button"
                               className={`admin-switch ${settingsDraft.requireEmailVerification ? 'on' : ''}`}
-                              aria-label="Yêu cầu xác minh email OTP"
+                              aria-label={tr("Yêu cầu xác minh email OTP", "Require email OTP verification")}
                               onClick={() => setSettingsDraft({ ...settingsDraft, requireEmailVerification: !settingsDraft.requireEmailVerification })}
                             />
                           </div>
 
                           <div className="admin-field">
-                            <label>Số phiên đăng nhập tối đa mỗi tài khoản</label>
+                            <label htmlFor="admin-max-sessions">{tr("Số phiên đăng nhập tối đa mỗi tài khoản", "Maximum sign-in sessions per account")}</label>
                             <input
+                              id="admin-max-sessions"
                               type="number"
                               min={1}
                               max={100}
@@ -2666,39 +2725,40 @@ export default function AdminControlDashboard({
 
                         <div className="admin-card">
                           <div className="admin-card-head">
-                            <h3 className="admin-card-title">Quản trị trợ lý AI toàn cục</h3>
+                            <h3 className="admin-card-title">{tr("Quản trị trợ lý AI toàn cục", "Global AI settings")}</h3>
                           </div>
 
                           <div className="admin-setting-row">
                             <div className="admin-setting-info">
-                              <span className="admin-setting-title">Bật tính năng Gemini AI toàn hệ thống</span>
-                              <span className="admin-setting-desc">Cho phép người dùng gọi lập lịch tự động, phân rã việc và tóm tắt ghi chú.</span>
+                              <span className="admin-setting-title">{tr("Bật tính năng Gemini AI toàn hệ thống", "Enable Gemini AI system-wide")}</span>
+                              <span className="admin-setting-desc">{tr("Cho phép người dùng gọi lập lịch tự động, phân rã việc và tóm tắt ghi chú.", "Let users auto-schedule, break down tasks, and summarize notes.")}</span>
                             </div>
                             <button
                               type="button"
                               className={`admin-switch ${settingsDraft.aiEnabled ? 'on' : ''}`}
-                              aria-label="Bật tính năng AI"
+                              aria-label={tr("Bật tính năng AI", "Enable AI features")}
                               onClick={() => setSettingsDraft({ ...settingsDraft, aiEnabled: !settingsDraft.aiEnabled })}
                             />
                           </div>
 
                           <div className="admin-setting-row">
                             <div className="admin-setting-info">
-                              <span className="admin-setting-title">Bật tầng dự phòng Groq API</span>
-                              <span className="admin-setting-desc">Tự động chuyển sang Groq khi các model Gemini quá tải hoặc hết hạn mức.</span>
+                              <span className="admin-setting-title">{tr("Bật tầng dự phòng Groq API", "Enable Groq API fallback")}</span>
+                              <span className="admin-setting-desc">{tr("Tự động chuyển sang Groq khi các model Gemini quá tải hoặc hết hạn mức.", "Automatically switch to Groq when Gemini models are overloaded or out of quota.")}</span>
                             </div>
                             <button
                               type="button"
                               className={`admin-switch ${settingsDraft.groqFallbackEnabled ? 'on' : ''}`}
-                              aria-label="Bật tầng dự phòng Groq"
+                              aria-label={tr("Bật tầng dự phòng Groq", "Enable Groq fallback")}
                               onClick={() => setSettingsDraft({ ...settingsDraft, groqFallbackEnabled: !settingsDraft.groqFallbackEnabled })}
                             />
                           </div>
 
                           <div className="admin-equal-two-col" style={{ marginTop: 10 }}>
                             <div className="admin-field" style={{ marginTop: 0 }}>
-                              <label>Giới hạn lượt AI / người / ngày (0 = không giới hạn)</label>
+                              <label htmlFor="admin-daily-ai-limit">{tr("Giới hạn lượt AI / người / ngày (0 = không giới hạn)", "Daily AI request limit per user (0 = unlimited)")}</label>
                               <input
+                                id="admin-daily-ai-limit"
                                 type="number"
                                 min={0}
                                 max={10000}
@@ -2711,8 +2771,9 @@ export default function AdminControlDashboard({
                               />
                             </div>
                             <div className="admin-field" style={{ marginTop: 0 }}>
-                              <label>Giới hạn RPM nội bộ mỗi model</label>
+                              <label htmlFor="admin-model-rpm-limit">{tr("Giới hạn RPM nội bộ mỗi model", "Internal requests per minute per model")}</label>
                               <input
+                                id="admin-model-rpm-limit"
                                 type="number"
                                 min={1}
                                 max={500}
@@ -2729,39 +2790,40 @@ export default function AdminControlDashboard({
 
                         <div className="admin-card">
                           <div className="admin-card-head">
-                            <h3 className="admin-card-title">Lưu trữ, thông báo và biến môi trường</h3>
+                            <h3 className="admin-card-title">{tr("Lưu trữ, thông báo và biến môi trường", "Storage, notifications, and environment")}</h3>
                           </div>
 
                           <div className="admin-setting-row">
                             <div className="admin-setting-info">
-                              <span className="admin-setting-title">Bật email hệ thống (OTP &amp; Tổng hợp công việc)</span>
-                              <span className="admin-setting-desc">Điều phối tính năng gửi email OTP và tổng hợp công việc qua Gmail SMTP.</span>
+                              <span className="admin-setting-title">{tr("Bật email hệ thống (OTP & Tổng hợp công việc)", "Enable system emails (OTP & task summaries)")}</span>
+                              <span className="admin-setting-desc">{tr("Điều phối tính năng gửi email OTP và tổng hợp công việc qua Gmail SMTP.", "Send OTP emails and task summaries via Gmail SMTP.")}</span>
                             </div>
                             <button
                               type="button"
                               className={`admin-switch ${settingsDraft.systemEmailEnabled ? 'on' : ''}`}
-                              aria-label="Bật email hệ thống"
+                              aria-label={tr("Bật email hệ thống", "Enable system emails")}
                               onClick={() => setSettingsDraft({ ...settingsDraft, systemEmailEnabled: !settingsDraft.systemEmailEnabled })}
                             />
                           </div>
 
                           <div className="admin-setting-row">
                             <div className="admin-setting-info">
-                              <span className="admin-setting-title">Động cơ thông báo thông minh nền</span>
-                              <span className="admin-setting-desc">Quét định kỳ công việc sắp đến hạn và quá hạn để đẩy thông báo.</span>
+                              <span className="admin-setting-title">{tr("Động cơ thông báo thông minh nền", "Background notification engine")}</span>
+                              <span className="admin-setting-desc">{tr("Quét định kỳ công việc sắp đến hạn và quá hạn để đẩy thông báo.", "Regularly check for upcoming and overdue tasks and send notifications.")}</span>
                             </div>
                             <button
                               type="button"
                               className={`admin-switch ${settingsDraft.autoNotificationEnabled ? 'on' : ''}`}
-                              aria-label="Động cơ thông báo nền"
+                              aria-label={tr("Động cơ thông báo nền", "Background notification engine")}
                               onClick={() => setSettingsDraft({ ...settingsDraft, autoNotificationEnabled: !settingsDraft.autoNotificationEnabled })}
                             />
                           </div>
 
                           <div className="admin-equal-two-col" style={{ marginTop: 10, marginBottom: 14 }}>
                             <div className="admin-field" style={{ marginTop: 0 }}>
-                              <label>Dung lượng tải lên tối đa (MB)</label>
+                              <label htmlFor="admin-max-upload-size">{tr("Dung lượng tải lên tối đa (MB)", "Maximum upload size (MB)")}</label>
                               <input
+                                id="admin-max-upload-size"
                                 type="number"
                                 min={1}
                                 max={200}
@@ -2774,8 +2836,9 @@ export default function AdminControlDashboard({
                               />
                             </div>
                             <div className="admin-field" style={{ marginTop: 0 }}>
-                              <label>Số ngày lưu nhật ký hoạt động</label>
+                              <label htmlFor="admin-log-retention">{tr("Số ngày lưu nhật ký hoạt động", "Activity log retention (days)")}</label>
                               <input
+                                id="admin-log-retention"
                                 type="number"
                                 min={7}
                                 max={3650}
@@ -2791,25 +2854,25 @@ export default function AdminControlDashboard({
 
                           <div className="admin-health-grid">
                             <div className="admin-health-item">
-                              <span className="admin-health-k">Khóa API Gemini</span>
-                              <span className="admin-health-v">{settingsDraft.environmentStatus.geminiKeyMask}</span>
+                              <span className="admin-health-k">{tr("Khóa API Gemini", "Gemini API key")}</span>
+                              <span className="admin-health-v">{settingsDraft.environmentStatus.geminiKeyMask === 'Chưa cấu hình' ? tr('Chưa cấu hình', 'Not configured') : settingsDraft.environmentStatus.geminiKeyMask}</span>
                             </div>
                             <div className="admin-health-item">
-                              <span className="admin-health-k">Khóa API Groq</span>
-                              <span className="admin-health-v">{settingsDraft.environmentStatus.groqKeyMask}</span>
+                              <span className="admin-health-k">{tr("Khóa API Groq", "Groq API key")}</span>
+                              <span className="admin-health-v">{settingsDraft.environmentStatus.groqKeyMask === 'Chưa cấu hình' ? tr('Chưa cấu hình', 'Not configured') : settingsDraft.environmentStatus.groqKeyMask}</span>
                             </div>
                             <div className="admin-health-item">
                               <span className="admin-health-k">Gmail SMTP</span>
                               <span className="admin-health-v">
                                 {settingsDraft.environmentStatus.smtpConfigured
                                   ? settingsDraft.environmentStatus.smtpUser
-                                  : 'Chưa cấu hình mật khẩu ứng dụng'}
+                                  : tr('Chưa cấu hình mật khẩu ứng dụng', "App password not configured")}
                               </span>
                             </div>
                             <div className="admin-health-item">
-                              <span className="admin-health-k">Google OAuth và hệ thống</span>
+                              <span className="admin-health-k">{tr("Google OAuth và hệ thống", "Google OAuth and system")}</span>
                               <span className="admin-health-v">
-                                {settingsDraft.environmentStatus.googleOAuthConfigured ? 'OAuth sẵn sàng' : 'Chưa cấu hình'} · {settingsDraft.environmentStatus.timezone}
+                                {settingsDraft.environmentStatus.googleOAuthConfigured ? tr('OAuth sẵn sàng', "OAuth ready") : tr('Chưa cấu hình', "Not configured")} · {settingsDraft.environmentStatus.timezone}
                               </span>
                             </div>
                           </div>
@@ -2828,6 +2891,7 @@ export default function AdminControlDashboard({
       {showUserDetailModal && typeof document !== 'undefined' && createPortal(
         <div
           className={`admin-modal-backdrop ${isClosingUserDetail ? 'is-closing' : ''}`}
+          lang={isEnglish ? "en" : "vi"}
           onClick={() => !isLoadingUserDetail && setSelectedUserDetail(null)}
         >
           <div
@@ -2835,61 +2899,59 @@ export default function AdminControlDashboard({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="admin-modal-head">
-              <h3 className="admin-modal-title">Chi tiết tài khoản người dùng</h3>
-              <button type="button" className="admin-icon-btn" onClick={() => setSelectedUserDetail(null)}>
+              <h3 className="admin-modal-title">{tr("Chi tiết tài khoản người dùng", "User account details")}</h3>
+              <button type="button" className="admin-icon-btn" aria-label={tr("Đóng", "Close")} onClick={() => setSelectedUserDetail(null)}>
                 <X size={16} />
               </button>
             </div>
             <div className="admin-modal-body">
               {isLoadingUserDetail || !cachedUserDetail ? (
-                <div className="admin-loading-box"><Loader2 size={20} className="animate-spin" /> Đang tải...</div>
+                <div className="admin-loading-box"><Loader2 size={20} className="animate-spin" />{tr(" Đang tải...", " Loading...")}</div>
               ) : (
                 <>
                   <div className="admin-health-grid">
                     <div className="admin-health-item">
-                      <span className="admin-health-k">Họ tên và email</span>
+                      <span className="admin-health-k">{tr("Họ tên và email", "Full name and email")}</span>
                       <span className="admin-health-v">{cachedUserDetail.summary.fullName} · {cachedUserDetail.summary.email}</span>
                     </div>
                     <div className="admin-health-item">
-                      <span className="admin-health-k">Vai trò và trạng thái</span>
+                      <span className="admin-health-k">{tr("Vai trò và trạng thái", "Role and status")}</span>
                       <span className="admin-health-v">
-                        {cachedUserDetail.summary.admin ? 'Quản trị viên' : 'Người dùng'} · {cachedUserDetail.summary.active ? 'Hoạt động' : 'Đã khóa'}
+                        {cachedUserDetail.summary.admin ? tr('Quản trị viên', "Administrator") : tr('Người dùng', "User")} · {cachedUserDetail.summary.active ? tr('Hoạt động', "Active") : tr('Đã khóa', "Locked")}
                       </span>
                     </div>
                     <div className="admin-health-item">
-                      <span className="admin-health-k">Dữ liệu sở hữu</span>
+                      <span className="admin-health-k">{tr("Dữ liệu sở hữu", "Account data")}</span>
                       <span className="admin-health-v">
-                        {cachedUserDetail.summary.taskCount} công việc · {cachedUserDetail.noteCount} ghi chú · {cachedUserDetail.summary.workspaceCount} không gian
-                      </span>
+                        {isEnglish ? `${countLabel(cachedUserDetail.summary.taskCount, "task")} · ${countLabel(cachedUserDetail.noteCount, "note")} · ${countLabel(cachedUserDetail.summary.workspaceCount, "workspace")}` : <>{cachedUserDetail.summary.taskCount}{" công việc · "}{cachedUserDetail.noteCount}{" ghi chú · "}{cachedUserDetail.summary.workspaceCount}{" không gian"}</>}</span>
                     </div>
                     <div className="admin-health-item">
-                      <span className="admin-health-k">Phương tiện và AI</span>
+                      <span className="admin-health-k">{tr("Phương tiện và AI", "Media and AI")}</span>
                       <span className="admin-health-v">
-                        {cachedUserDetail.mediaCount} tệp ({cachedUserDetail.mediaSizeFormatted}) · {cachedUserDetail.summary.aiRequestCount} lượt AI
-                      </span>
+                        {isEnglish ? `${countLabel(cachedUserDetail.mediaCount, "file")} (${cachedUserDetail.mediaSizeFormatted}) · ${countLabel(cachedUserDetail.summary.aiRequestCount, "AI request")}` : <>{cachedUserDetail.mediaCount}{" tệp ("}{cachedUserDetail.mediaSizeFormatted}) · {cachedUserDetail.summary.aiRequestCount}{" lượt AI"}</>}</span>
                     </div>
                   </div>
 
                   <div>
-                    <strong style={{ fontSize: '0.84rem' }}>Phiên đăng nhập đang hoạt động ({cachedUserDetail.activeSessions.length})</strong>
+                    <strong style={{ fontSize: '0.84rem' }}>{tr("Phiên đăng nhập đang hoạt động (", "Active sign-in sessions (")}{cachedUserDetail.activeSessions.length})</strong>
                     <div className="admin-table-wrap" style={{ marginTop: 8 }}>
                       <table className="admin-table">
                         <thead>
                           <tr>
-                            <th>Thiết bị</th>
+                            <th>{tr("Thiết bị", "Device")}</th>
                             <th className="col-center">IP</th>
-                            <th className="col-center">Hoạt động cuối</th>
+                            <th className="col-center">{tr("Hoạt động cuối", "Last active")}</th>
                           </tr>
                         </thead>
                         <tbody>
                           {cachedUserDetail.activeSessions.length === 0 ? (
-                            <tr><td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-3)' }}>Không có phiên đang mở.</td></tr>
+                            <tr><td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-3)' }}>{tr("Không có phiên đang mở.", "No active sessions.")}</td></tr>
                           ) : (
                             cachedUserDetail.activeSessions.map((s) => (
                               <tr key={s.id}>
                                 <td>{s.deviceName} ({s.deviceType})</td>
                                 <td className="col-center">{s.ipAddress}</td>
-                                <td className="col-center">{formatDateTimeVi(s.lastActiveAt)}</td>
+                                <td className="col-center">{formatDateTime(locale, s.lastActiveAt)}</td>
                               </tr>
                             ))
                           )}
@@ -2899,25 +2961,25 @@ export default function AdminControlDashboard({
                   </div>
 
                   <div>
-                    <strong style={{ fontSize: '0.84rem' }}>Hoạt động gần đây của tài khoản</strong>
+                    <strong style={{ fontSize: '0.84rem' }}>{tr("Hoạt động gần đây của tài khoản", "Recent account activity")}</strong>
                     <div className="admin-table-wrap" style={{ marginTop: 8 }}>
                       <table className="admin-table">
                         <thead>
                           <tr>
-                            <th className="col-center">Thời gian</th>
-                            <th className="col-center">Hành động</th>
-                            <th>Mô tả</th>
+                            <th className="col-center">{tr("Thời gian", "Time")}</th>
+                            <th className="col-center">{tr("Hành động", "Actions")}</th>
+                            <th>{tr("Mô tả", "Description")}</th>
                           </tr>
                         </thead>
                         <tbody>
                           {cachedUserDetail.recentActivities.length === 0 ? (
-                            <tr><td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-3)' }}>Chưa có nhật ký.</td></tr>
+                            <tr><td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-3)' }}>{tr("Chưa có nhật ký.", "No logs yet.")}</td></tr>
                           ) : (
                             cachedUserDetail.recentActivities.slice(0, 8).map((a) => (
                               <tr key={a.id}>
-                                <td className="col-center" style={{ fontSize: '0.75rem', whiteSpace: 'nowrap' }}>{formatDateTimeVi(a.createdAt)}</td>
+                                <td className="col-center" style={{ fontSize: '0.75rem', whiteSpace: 'nowrap' }}>{formatDateTime(locale, a.createdAt)}</td>
                                 <td className="col-center"><span className="admin-pill neutral">{a.actionType}</span></td>
-                                <td>{a.description}</td>
+                                <td>{localizeAdminLogDescription(a.description, isEnglish)}</td>
                               </tr>
                             ))
                           )}
@@ -2929,7 +2991,7 @@ export default function AdminControlDashboard({
               )}
             </div>
             <div className="admin-modal-foot">
-              <button type="button" className="admin-btn" onClick={() => setSelectedUserDetail(null)}>Đóng</button>
+              <button type="button" className="admin-btn" onClick={() => setSelectedUserDetail(null)}>{tr("Đóng", "Close")}</button>
             </div>
           </div>
         </div>,
@@ -2940,6 +3002,7 @@ export default function AdminControlDashboard({
       {showCreateUserModal && typeof document !== 'undefined' && createPortal(
         <div
           className={`admin-modal-backdrop ${isClosingCreateUser ? 'is-closing' : ''}`}
+          lang={isEnglish ? "en" : "vi"}
           onClick={() => !isSubmittingUser && setIsCreateUserOpen(false)}
         >
           <div
@@ -2947,29 +3010,31 @@ export default function AdminControlDashboard({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="admin-modal-head">
-              <h3 className="admin-modal-title">Tạo tài khoản mới</h3>
-              <button type="button" className="admin-icon-btn" onClick={() => setIsCreateUserOpen(false)}>
+              <h3 className="admin-modal-title">{tr("Tạo tài khoản mới", "Create a new account")}</h3>
+              <button type="button" className="admin-icon-btn" aria-label={tr("Đóng", "Close")} onClick={() => setIsCreateUserOpen(false)}>
                 <X size={16} />
               </button>
             </div>
             <form onSubmit={handleCreateUserSubmit}>
               <div className="admin-modal-body">
                 <div className="admin-field" style={{ marginTop: 0 }}>
-                  <label>Họ và tên</label>
+                  <label htmlFor="admin-new-user-name">{tr("Họ và tên", "Full name")}</label>
                   <input
+                    id="admin-new-user-name"
                     type="text"
                     required
                     minLength={2}
                     maxLength={100}
                     className="admin-input"
-                    placeholder="Ví dụ: Nguyễn Văn A"
+                    placeholder={tr("Ví dụ: Nguyễn Văn A", "Example: Nguyễn Văn A")}
                     value={newUserForm.fullName}
                     onChange={(e) => setNewUserForm({ ...newUserForm, fullName: e.target.value })}
                   />
                 </div>
                 <div className="admin-field">
-                  <label>Địa chỉ email</label>
+                  <label htmlFor="admin-new-user-email">{tr("Địa chỉ email", "Email address")}</label>
                   <input
+                    id="admin-new-user-email"
                     type="email"
                     required
                     className="admin-input"
@@ -2979,22 +3044,23 @@ export default function AdminControlDashboard({
                   />
                 </div>
                 <div className="admin-field">
-                  <label>Mật khẩu (8 - 50 ký tự)</label>
+                  <label htmlFor="admin-new-user-password">{tr("Mật khẩu (8 - 50 ký tự)", "Password (8–50 characters)")}</label>
                   <input
+                    id="admin-new-user-password"
                     type="password"
                     required
                     minLength={8}
                     maxLength={50}
                     className="admin-input"
-                    placeholder="Nhập mật khẩu khởi tạo"
+                    placeholder={tr("Nhập mật khẩu khởi tạo", "Enter an initial password")}
                     value={newUserForm.password}
                     onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
                   />
                 </div>
                 <div className="admin-setting-row">
                   <div className="admin-setting-info">
-                    <span className="admin-setting-title">Cấp quyền quản trị viên (ROLE_ADMIN)</span>
-                    <span className="admin-setting-desc">Cho phép tài khoản này truy cập trang Admin Control.</span>
+                    <span className="admin-setting-title">{tr("Cấp quyền quản trị viên (ROLE_ADMIN)", "Grant administrator access (ROLE_ADMIN)")}</span>
+                    <span className="admin-setting-desc">{tr("Cho phép tài khoản này truy cập trang Admin Control.", "Allow this account to access Admin Control.")}</span>
                   </div>
                   <button
                     type="button"
@@ -3004,10 +3070,10 @@ export default function AdminControlDashboard({
                 </div>
               </div>
               <div className="admin-modal-foot">
-                <button type="button" className="admin-btn" onClick={() => setIsCreateUserOpen(false)}>Hủy</button>
+                <button type="button" className="admin-btn" onClick={() => setIsCreateUserOpen(false)}>{tr("Hủy", "Cancel")}</button>
                 <button type="submit" className="admin-btn primary" disabled={isSubmittingUser}>
                   {isSubmittingUser ? <Loader2 size={14} className="animate-spin" /> : <UserPlus size={14} />}
-                  <span>Tạo tài khoản</span>
+                  <span>{tr("Tạo tài khoản", "Create account")}</span>
                 </button>
               </div>
             </form>
@@ -3020,6 +3086,7 @@ export default function AdminControlDashboard({
       {showInspectAiModal && cachedAiLog && typeof document !== 'undefined' && createPortal(
         <div
           className={`admin-modal-backdrop ${isClosingInspectAi ? 'is-closing' : ''}`}
+          lang={isEnglish ? "en" : "vi"}
           onClick={() => setInspectAiLog(null)}
         >
           <div
@@ -3027,27 +3094,27 @@ export default function AdminControlDashboard({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="admin-modal-head">
-              <h3 className="admin-modal-title">Chi tiết yêu cầu AI #{cachedAiLog.id}</h3>
-              <button type="button" className="admin-icon-btn" onClick={() => setInspectAiLog(null)}>
+              <h3 className="admin-modal-title">{tr("Chi tiết yêu cầu AI #", "AI request details #")}{cachedAiLog.id}</h3>
+              <button type="button" className="admin-icon-btn" aria-label={tr("Đóng", "Close")} onClick={() => setInspectAiLog(null)}>
                 <X size={16} />
               </button>
             </div>
             <div className="admin-modal-body">
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <span className="admin-pill primary">{cachedAiLog.actionType}</span>
-                <span className={`admin-pill ${cachedAiLog.status === 'FAILED' ? 'danger' : 'success'}`}>{cachedAiLog.status}</span>
+                <span className="admin-pill primary">{isEnglish ? (EN_AI_ACTIONS[cachedAiLog.actionType] ?? cachedAiLog.actionType) : cachedAiLog.actionType}</span>
+                <span className={`admin-pill ${cachedAiLog.status === 'FAILED' ? 'danger' : 'success'}`}>{isEnglish ? (EN_STATUSES[cachedAiLog.status] ?? cachedAiLog.status) : cachedAiLog.status}</span>
                 <span className="admin-pill neutral">{cachedAiLog.tokenCount} tokens</span>
                 <span className="admin-pill neutral">{cachedAiLog.executionTimeMs} ms</span>
               </div>
               <div>
-                <strong style={{ fontSize: '0.82rem' }}>Câu lệnh đầu vào:</strong>
+                <strong style={{ fontSize: '0.82rem' }}>{tr("Câu lệnh đầu vào:", "Input prompt:")}</strong>
                 <pre className="admin-code-box" style={{ marginTop: 6 }}>{cachedAiLog.promptInput}</pre>
               </div>
               <div>
-                <strong style={{ fontSize: '0.82rem' }}>Phản hồi JSON từ AI:</strong>
+                <strong style={{ fontSize: '0.82rem' }}>{tr("Phản hồi JSON từ AI:", "AI JSON response:")}</strong>
                 <pre className="admin-code-box" style={{ marginTop: 6 }}>
                   {(() => {
-                    if (!cachedAiLog.aiResponse) return '(Không có dữ liệu)';
+                    if (!cachedAiLog.aiResponse) return tr('(Không có dữ liệu)', "(No data)");
                     try {
                       return JSON.stringify(JSON.parse(cachedAiLog.aiResponse), null, 2);
                     } catch {
@@ -3058,7 +3125,7 @@ export default function AdminControlDashboard({
               </div>
             </div>
             <div className="admin-modal-foot">
-              <button type="button" className="admin-btn" onClick={() => setInspectAiLog(null)}>Đóng</button>
+              <button type="button" className="admin-btn" onClick={() => setInspectAiLog(null)}>{tr("Đóng", "Close")}</button>
             </div>
           </div>
         </div>,
@@ -3069,6 +3136,7 @@ export default function AdminControlDashboard({
       {showInspectLogModal && cachedLogItem && typeof document !== 'undefined' && createPortal(
         <div
           className={`admin-modal-backdrop ${isClosingInspectLog ? 'is-closing' : ''}`}
+          lang={isEnglish ? "en" : "vi"}
           onClick={() => setInspectLogItem(null)}
         >
           <div
@@ -3076,37 +3144,37 @@ export default function AdminControlDashboard({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="admin-modal-head">
-              <h3 className="admin-modal-title">Chi tiết nhật ký #{cachedLogItem.id}</h3>
-              <button type="button" className="admin-icon-btn" onClick={() => setInspectLogItem(null)}>
+              <h3 className="admin-modal-title">{tr("Chi tiết nhật ký #", "Activity log details #")}{cachedLogItem.id}</h3>
+              <button type="button" className="admin-icon-btn" aria-label={tr("Đóng", "Close")} onClick={() => setInspectLogItem(null)}>
                 <X size={16} />
               </button>
             </div>
             <div className="admin-modal-body">
               <div className="admin-health-grid">
                 <div className="admin-health-item">
-                  <span className="admin-health-k">Người thực hiện</span>
-                  <span className="admin-health-v">{cachedLogItem.userEmail || 'Hệ thống'} ({cachedLogItem.actorRole})</span>
+                  <span className="admin-health-k">{tr("Người thực hiện", "Actor")}</span>
+                  <span className="admin-health-v">{cachedLogItem.userEmail || tr('Hệ thống', "System")} ({cachedLogItem.actorRole})</span>
                 </div>
                 <div className="admin-health-item">
-                  <span className="admin-health-k">Thời gian</span>
-                  <span className="admin-health-v">{formatDateTimeVi(cachedLogItem.createdAt)}</span>
+                  <span className="admin-health-k">{tr("Thời gian", "Time")}</span>
+                  <span className="admin-health-v">{formatDateTime(locale, cachedLogItem.createdAt)}</span>
                 </div>
                 <div className="admin-health-item">
-                  <span className="admin-health-k">API và đường dẫn</span>
+                  <span className="admin-health-k">{tr("API và đường dẫn", "API and path")}</span>
                   <span className="admin-health-v">{cachedLogItem.httpMethod} {cachedLogItem.endpoint}</span>
                 </div>
                 <div className="admin-health-item">
-                  <span className="admin-health-k">IP và thiết bị</span>
+                  <span className="admin-health-k">{tr("IP và thiết bị", "IP and device")}</span>
                   <span className="admin-health-v">{cachedLogItem.ipAddress} · {cachedLogItem.deviceInfo}</span>
                 </div>
               </div>
               <div>
-                <strong style={{ fontSize: '0.82rem' }}>Mô tả thao tác:</strong>
-                <p style={{ margin: '6px 0 0', fontSize: '0.88rem' }}>{cachedLogItem.description}</p>
+                <strong style={{ fontSize: '0.82rem' }}>{tr("Mô tả thao tác:", "Action description:")}</strong>
+                <p style={{ margin: '6px 0 0', fontSize: '0.88rem' }}>{localizeAdminLogDescription(cachedLogItem.description, isEnglish)}</p>
               </div>
               {cachedLogItem.detailsJson && (
                 <div>
-                  <strong style={{ fontSize: '0.82rem' }}>Dữ liệu bổ sung (JSON):</strong>
+                  <strong style={{ fontSize: '0.82rem' }}>{tr("Dữ liệu bổ sung (JSON):", "Additional data (JSON):")}</strong>
                   <pre className="admin-code-box" style={{ marginTop: 6 }}>
                     {(() => {
                       try {
@@ -3120,7 +3188,7 @@ export default function AdminControlDashboard({
               )}
             </div>
             <div className="admin-modal-foot">
-              <button type="button" className="admin-btn" onClick={() => setInspectLogItem(null)}>Đóng</button>
+              <button type="button" className="admin-btn" onClick={() => setInspectLogItem(null)}>{tr("Đóng", "Close")}</button>
             </div>
           </div>
         </div>,
@@ -3131,6 +3199,7 @@ export default function AdminControlDashboard({
       {showConfirmModal && cachedConfirmState && typeof document !== 'undefined' && createPortal(
         <div
           className={`admin-modal-backdrop ${isClosingConfirm ? 'is-closing' : ''}`}
+          lang={isEnglish ? "en" : "vi"}
           onClick={() => !isConfirmBusy && setConfirmState(null)}
         >
           <div
@@ -3138,18 +3207,16 @@ export default function AdminControlDashboard({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="admin-modal-head">
-              <h3 className="admin-modal-title">{cachedConfirmState.title}</h3>
-              <button type="button" className="admin-icon-btn" onClick={() => !isConfirmBusy && setConfirmState(null)}>
+              <h3 className="admin-modal-title">{tr(...cachedConfirmState.title)}</h3>
+              <button type="button" className="admin-icon-btn" aria-label={tr("Đóng", "Close")} onClick={() => !isConfirmBusy && setConfirmState(null)}>
                 <X size={16} />
               </button>
             </div>
             <div className="admin-modal-body">
-              <p style={{ margin: 0, lineHeight: 1.55 }}>{cachedConfirmState.message}</p>
+              <p style={{ margin: 0, lineHeight: 1.55 }}>{tr(...cachedConfirmState.message)}</p>
             </div>
             <div className="admin-modal-foot">
-              <button type="button" className="admin-btn" disabled={isConfirmBusy} onClick={() => setConfirmState(null)}>
-                Hủy
-              </button>
+              <button type="button" className="admin-btn" disabled={isConfirmBusy} onClick={() => setConfirmState(null)}>{tr("Hủy", "Cancel")}</button>
               <button
                 type="button"
                 className={`admin-btn ${cachedConfirmState.danger ? 'danger' : 'primary'}`}
@@ -3157,7 +3224,7 @@ export default function AdminControlDashboard({
                 onClick={() => void runConfirmAction()}
               >
                 {isConfirmBusy && <Loader2 size={14} className="animate-spin" />}
-                <span>{cachedConfirmState.confirmLabel}</span>
+                <span>{tr(...cachedConfirmState.confirmLabel)}</span>
               </button>
             </div>
           </div>

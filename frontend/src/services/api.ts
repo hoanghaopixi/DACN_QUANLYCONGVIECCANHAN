@@ -1,4 +1,5 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
+import { isEnglishActive } from '../i18n/locale';
 import { sanitizeRequestParams } from '../utils/inputSecurity';
 
 const AUTH_CREDENTIAL_PATHS = [
@@ -221,6 +222,12 @@ api.interceptors.request.use((config) => {
   }
   if (tracked.url?.includes('/ai/') && (!tracked.timeout || tracked.timeout <= 45000)) {
     tracked.timeout = 120000;
+  }
+  const appLangHeader = isEnglishActive() ? 'en' : 'vi';
+  if (typeof tracked.headers?.set === 'function') {
+    tracked.headers.set('X-App-Language', appLangHeader);
+  } else if (tracked.headers) {
+    (tracked.headers as Record<string, unknown>)['X-App-Language'] = appLangHeader;
   }
   const existingHeader =
     typeof tracked.headers?.get === 'function'

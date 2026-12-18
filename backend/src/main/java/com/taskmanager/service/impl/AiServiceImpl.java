@@ -18,6 +18,7 @@ import com.taskmanager.repository.*;
 import com.taskmanager.service.AiMemoryService;
 import com.taskmanager.service.AiService;
 import com.taskmanager.util.NoteHtmlSanitizer;
+import com.taskmanager.util.RequestLanguageResolver;
 import com.taskmanager.util.ScheduleSlotOptimizer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -132,15 +133,24 @@ public class AiServiceImpl implements AiService {
             "ừ|uk|uh|ok|oke|okie|được\\s+rồi|bạn\\s+là\\s+ai|bạn\\s+tên\\s+gì|có\\s+ai\\s+ở\\s+đây\\s+không)[\\s!?,.~-]*$"
     );
 
+    private boolean isEnglishRequest(Long userId, String payloadLanguage) {
+        CaiDatNguoiDung pref = (userId != null && userPreferenceRepository != null)
+                ? userPreferenceRepository.findByUserId(userId).orElse(null)
+                : null;
+        return RequestLanguageResolver.resolveIsEnglish(payloadLanguage, pref);
+    }
+
     /**
      * Kiểm tra nội dung câu lệnh: chặn nói bậy, câu chào hỏi, chuỗi vô nghĩa
      */
-    private AiParseTaskResponse validatePromptContent(String prompt) {
+    private AiParseTaskResponse validatePromptContent(String prompt, boolean isEnglish) {
         if (prompt == null || prompt.isBlank()) {
             return AiParseTaskResponse.builder()
                     .isValidTask(false)
                     .validationType("NONSENSE")
-                    .validationMessage("Vui lòng nhập hoặc nói công việc bạn muốn lên lịch (ví dụ: 'Học tiếng Anh lúc 8h tối mai').")
+                    .validationMessage(isEnglish
+                            ? "Please enter or speak the task you want to schedule (e.g. 'Study English tomorrow at 8 PM')."
+                            : "Vui lòng nhập hoặc nói công việc bạn muốn lên lịch (ví dụ: 'Học tiếng Anh lúc 8h tối mai').")
                     .build();
         }
 
@@ -151,7 +161,9 @@ public class AiServiceImpl implements AiService {
             return AiParseTaskResponse.builder()
                     .isValidTask(false)
                     .validationType("INAPPROPRIATE")
-                    .validationMessage("Nội dung chứa từ ngữ không phù hợp chuẩn mực để đưa vào lịch trình cá nhân. Vui lòng sử dụng ngôn từ lịch sự và nhập công việc bạn muốn thực hiện.")
+                    .validationMessage(isEnglish
+                            ? "This message contains inappropriate language for a personal schedule. Please use respectful wording and enter the task you want to plan."
+                            : "Nội dung chứa từ ngữ không phù hợp chuẩn mực để đưa vào lịch trình cá nhân. Vui lòng sử dụng ngôn từ lịch sự và nhập công việc bạn muốn thực hiện.")
                     .build();
         }
 
@@ -163,7 +175,9 @@ public class AiServiceImpl implements AiService {
             return AiParseTaskResponse.builder()
                     .isValidTask(false)
                     .validationType("CHAT")
-                    .validationMessage("Chào bạn! SmartTask AI đã sẵn sàng hỗ trợ. Hãy nhập hoặc nói cụ thể công việc cần lên lịch nhé (ví dụ: 'Học tiếng Anh lúc 8h tối mai').")
+                    .validationMessage(isEnglish
+                            ? "Hello! SmartTask AI is ready to help. Enter or speak a specific task to schedule (e.g. 'Study English tomorrow at 8 PM')."
+                            : "Chào bạn! SmartTask AI đã sẵn sàng hỗ trợ. Hãy nhập hoặc nói cụ thể công việc cần lên lịch nhé (ví dụ: 'Học tiếng Anh lúc 8h tối mai').")
                     .build();
         }
 
@@ -200,8 +214,10 @@ public class AiServiceImpl implements AiService {
             }
         }
 
+        boolean isEnglish = isEnglishRequest(userId, request.getLanguage());
+
         // 0. Kiểm tra tính hợp lệ trước (Chặn nói bậy, nói chơi, câu chào, chuỗi vô nghĩa)
-        AiParseTaskResponse preCheck = validatePromptContent(prompt);
+        AiParseTaskResponse preCheck = validatePromptContent(prompt, isEnglish);
         if (preCheck != null) {
             log.info("Yeu cau AI bi chan: type={}", preCheck.getValidationType());
             aiMemoryService.recordLog(
@@ -227,7 +243,7 @@ public class AiServiceImpl implements AiService {
 
         // 2. Thử gọi Google Gemini kèm trí nhớ cá nhân từ nhatkyai
         if (geminiApiClient.isConfigured() && !prompt.isBlank()) {
-            response = tryGeminiParse(prompt, refDateTime, userId);
+            response = tryGeminiParse(prompt, refDateTime, userId, isEnglish);
             if (response != null) {
                 usedGemini = true;
             }
@@ -236,7 +252,7 @@ public class AiServiceImpl implements AiService {
         // 3. Fallback Heuristic Parser nếu Gemini chưa cấu hình hoặc gọi API thất bại
         if (response == null) {
             log.info("Su dung Heuristic Fallback Parser cho yeu cau AI.");
-            response = fallbackHeuristicParse(prompt, refDateTime);
+            response = fallbackHeuristicParse(prompt, refDateTime, isEnglish);
         }
 
         // Nếu response xác định không phải task hợp lệ thì lưu nhật ký CHAT/MODERATION và trả về ngay
@@ -263,9 +279,9 @@ public class AiServiceImpl implements AiService {
                     if (t.getTitle() != null) {
                         t.setTitle(usedGemini
                                 ? t.getTitle().trim().replaceAll("\\s+", " ")
-                                : cleanTitle(t.getTitle()));
+                                : cleanTitle(t.getTitle(), isEnglish));
                     }
-                    checkAndResolveConflicts(t, userId);
+                    checkAndResolveConflicts(t, userId, isEnglish);
                 }
                 // Kiểm tra xung đột chéo giữa các công việc được bóc tách trong cùng câu lệnh
                 if (response.getTasks().size() > 1) {
@@ -282,8 +298,10 @@ public class AiServiceImpl implements AiService {
                                     OffsetDateTime e2 = OffsetDateTime.parse(t2.getEndTime()).atZoneSameInstant(VIETNAM_ZONE).toOffsetDateTime();
                                     if (s1.toInstant().isBefore(e2.toInstant()) && e1.toInstant().isAfter(s2.toInstant())) {
                                         t2.setHasConflict(true);
-                                        t2.setConflictMessage("Trùng khung giờ với '" + t1.getTitle() + "' ("
-                                                + s1.format(DateTimeFormatter.ofPattern("HH:mm")) + "–" + e1.format(DateTimeFormatter.ofPattern("HH:mm")) + ").");
+                                        String timeRange = s1.format(DateTimeFormatter.ofPattern("HH:mm")) + "–" + e1.format(DateTimeFormatter.ofPattern("HH:mm"));
+                                        t2.setConflictMessage(isEnglish
+                                                ? "Overlaps with '" + t1.getTitle() + "' (" + timeRange + ")."
+                                                : "Trùng khung giờ với '" + t1.getTitle() + "' (" + timeRange + ").");
                                     }
                                 } catch (Exception ignored) {}
                             }
@@ -293,11 +311,16 @@ public class AiServiceImpl implements AiService {
             } else if (response.getTitle() != null) {
                 response.setTitle(usedGemini
                         ? response.getTitle().trim().replaceAll("\\s+", " ")
-                        : cleanTitle(response.getTitle()));
-                if ("Việc".equalsIgnoreCase(response.getTitle()) || "Công việc mới".equalsIgnoreCase(response.getTitle()) || response.getTitle().length() < 2) {
+                        : cleanTitle(response.getTitle(), isEnglish));
+                if ("Việc".equalsIgnoreCase(response.getTitle())
+                        || "Công việc mới".equalsIgnoreCase(response.getTitle())
+                        || "New task".equalsIgnoreCase(response.getTitle())
+                        || response.getTitle().length() < 2) {
                     response.setIsValidTask(false);
                     response.setValidationType("GREETING");
-                    response.setValidationMessage("SmartTask AI chưa nhận diện được công việc cụ thể. Hãy nhập tên việc bạn muốn làm (ví dụ: 'Học tiếng Anh lúc 8h tối mai').");
+                    response.setValidationMessage(isEnglish
+                            ? "SmartTask AI could not identify a specific task yet. Enter what you need to do (e.g. 'Study English tomorrow at 8 PM')."
+                            : "SmartTask AI chưa nhận diện được công việc cụ thể. Hãy nhập tên việc bạn muốn làm (ví dụ: 'Học tiếng Anh lúc 8h tối mai').");
                     aiMemoryService.recordLog(
                             userId,
                             "AI_CHAT",
@@ -308,7 +331,7 @@ public class AiServiceImpl implements AiService {
                     );
                     return response;
                 }
-                checkAndResolveConflicts(response, userId);
+                checkAndResolveConflicts(response, userId, isEnglish);
             }
         }
 
@@ -328,66 +351,108 @@ public class AiServiceImpl implements AiService {
     /**
      * Gọi Gemini Flash bằng WebClient với JSON schema hỗ trợ 1 hoặc nhiều công việc + trí nhớ nhatkyai
      */
-    private AiParseTaskResponse tryGeminiParse(String prompt, OffsetDateTime refDateTime, Long userId) {
+    private AiParseTaskResponse tryGeminiParse(String prompt, OffsetDateTime refDateTime, Long userId, boolean isEnglish) {
         try {
-            String dayOfWeekName = getVietnameseDayOfWeek(refDateTime.getDayOfWeek());
+            String dayOfWeekName = isEnglish
+                    ? refDateTime.getDayOfWeek().getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH)
+                    : getVietnameseDayOfWeek(refDateTime.getDayOfWeek());
             String dateStr = refDateTime.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss"));
 
             // Lấy danh sách các ngày trong tuần hiện tại để Gemini tham chiếu chính xác
             DayOfWeek currentDow = refDateTime.getDayOfWeek();
-            String weekCalendar = buildWeekCalendarReference(refDateTime);
+            String weekCalendar = buildWeekCalendarReference(refDateTime, isEnglish);
             String userMemoryContext = aiMemoryService.buildPersonalizedMemoryContext(userId);
 
-            String systemInstruction = String.format(
-                    "Vai trò: Bạn là SmartTask Scheduler — trợ lý AI lập lịch công việc cá nhân thông minh hàng đầu cho người Việt Nam.\n"
-                            + "\n"
-                            + "═══ NGỮ CẢNH THỜI GIAN HIỆN TẠI ═══\n"
-                            + "• Bây giờ: %s, ngày %s (UTC+07:00, Asia/Ho_Chi_Minh)\n"
-                            + "• Thứ hiện tại: %s (ISO DayOfWeek = %d, trong đó 1=Thứ Hai, 7=Chủ Nhật)\n"
-                            + "• Bản đồ tuần hiện tại:\n%s\n"
-                            + "\n"
-                            + "═══ PHÂN LOẠI CÂU LỆNH & QUYẾT ĐỊNH CỜ FLAG (BẮT BUỘC) ═══\n"
-                            + "Bạn hãy phân tích câu lệnh của người dùng và quyết định cờ flag `validationType`:\n"
-                            + "1) 'INAPPROPRIATE': Nếu câu lệnh chứa từ ngữ thô tục, chửi thề, tục tĩu, lăng mạ, khiếm nhã. Đặt `isValidTask: false`, `validationType: 'INAPPROPRIATE'`, `tasks: []`, `validationMessage: 'Nội dung chứa từ ngữ không phù hợp chuẩn mực để đưa vào lịch trình cá nhân. Vui lòng sử dụng ngôn từ lịch sự và nhập công việc bạn muốn thực hiện.'`.\n"
-                            + "2) 'CHAT': Nếu câu lệnh là câu chào ('Hello', 'Xin chào', 'Hi', 'Alo'), hỏi thăm ('Bạn khỏe không?', 'Hôm nay thế nào?'), nói chuyện phiếm hoặc câu hỏi không liên quan đến lên lịch ('Thời tiết hôm nay', 'Bạn tên là gì', 'Bạn làm được gì', 'Cảm ơn nhé', v.v.). Đặt `isValidTask: false`, `validationType: 'CHAT'`, `tasks: []`. Trong `validationMessage`: Trả lời tự nhiên, thân thiện theo ngữ cảnh.\n"
-                            + "3) 'VALID': Nếu câu lệnh chứa 1 hoặc nhiều công việc cụ thể cần lên lịch. Đặt `isValidTask: true`, `validationType: 'VALID'`, `validationMessage: null`, `tasks: [danh sách các công việc]`.\n"
-                            + "\n"
-                            + "═══ NGUYÊN TẮC BÓC TÁCH MỘT LÈO NHIỀU CÔNG VIỆC (CỰC KỲ QUAN TRỌNG) ═══\n"
-                            + "Khi người dùng nói hoặc gõ MỘT LÈO NHIỀU CÔNG VIỆC TRONG CÙNG MỘT CÂU (ngăn cách bằng dấu phẩy ',', từ 'và', 'rồi', 'sau đó', 'tiếp theo', 'xong rồi', 'xong thì', 'chiều', 'tối', hoặc liệt kê các mốc giờ 8h..., 10h..., 15h...):\n"
-                            + "• TUYỆT ĐỐI KHÔNG ĐƯỢC GỘP TẤT CẢ THÀNH 1 CÔNG VIỆC DUY NHẤT!\n"
-                            + "• BẮT BUỘC PHẢI TÁCH RỜI TỪNG CÔNG VIỆC THÀNH TỪNG PHẦN TỬ RIÊNG BIỆT TRONG MẢNG `tasks`. Bao nhiêu công việc người dùng kể thì trả về bấy nhiêu khung tương ứng!\n"
-                            + "• Kế thừa ngày: Nếu đầu câu nói 'Sáng mai...' rồi kể 1 lèo các việc thì TOÀN BỘ các việc sau đó đều kế thừa ngày MAI (trừ khi có việc nói rõ ngày khác).\n"
-                            + "• Tiêu đề từng việc: Chỉ lấy phần hành động bản chất (Ví dụ: 'Học tiếng Anh', 'Họp nhóm đồ án', 'Đi bơi', 'Tập gym'). Tuyệt đối không chứa ngày, thứ, mốc giờ trong tiêu đề.\n"
-                            + "\n"
-                            + "═══ VÍ DỤ BÓC TÁCH NHIỀU VIỆC CHUẨN XÁC (FEW-SHOT EXAMPLES) ═══\n"
-                            + "• Ví dụ 1: Người dùng nói: 'Sáng mai 8h học Tiếng Anh 1 tiếng, sau đó 10h họp nhóm đồ án 2 tiếng, chiều 15h đi bơi'\n"
-                            + "  -> tasks gồm 3 phần tử riêng biệt:\n"
-                            + "     1. title: 'Học Tiếng Anh', categoryType: 'STUDY', startTime: '<ngày_mai>T08:00:00+07:00', estimatedDurationMinutes: 60, priority: 'MEDIUM'\n"
-                            + "     2. title: 'Họp nhóm đồ án', categoryType: 'WORK', startTime: '<ngày_mai>T10:00:00+07:00', estimatedDurationMinutes: 120, priority: 'HIGH'\n"
-                            + "     3. title: 'Đi bơi', categoryType: 'HEALTH', startTime: '<ngày_mai>T15:00:00+07:00', estimatedDurationMinutes: 60, priority: 'MEDIUM'\n"
-                            + "• Ví dụ 2: Người dùng nói: 'Hôm nay 9h làm báo cáo, chiều 2h gặp khách hàng, 5h chiều tập gym, tối 8h xem phim'\n"
-                            + "  -> tasks gồm ĐỦ 4 phần tử riêng biệt cho từng khung giờ 09:00, 14:00, 17:00, 20:00.\n"
-                            + "• Ví dụ 3: Người dùng nói: 'Mai 8h học bài rồi 10h đi đá bóng'\n"
-                            + "  -> tasks gồm ĐỦ 2 phần tử riêng biệt cho 08:00 và 10:00 ngày mai.\n"
-                            + "\n"
-                            + "═══ CẤU TRÚC CHO MỖI CÔNG VIỆC TRONG `tasks` ═══\n"
-                            + "   ▸ title (string, BẮT BUỘC): Tiêu đề ngắn gọn, bản chất công việc. Viết hoa chữ cái đầu. TUYỆT ĐỐI KHÔNG chứa: ngày/tháng, thứ, giờ, thời lượng.\n"
-                            + "   ▸ categoryType (string, BẮT BUỘC): chỉ 1 trong 4: 'WORK' | 'STUDY' | 'HEALTH' | 'ENTERTAINMENT'.\n"
-                            + "   ▸ startTime (string ISO-8601, BẮT BUỘC): YYYY-MM-DDTHH:mm:ss+07:00 theo đúng ngày và giờ suy luận từ câu lệnh.\n"
-                            + "   ▸ estimatedDurationMinutes (integer, BẮT BUỘC): Số phút ước tính. Nếu không nói rõ: HEALTH->45, STUDY->90, WORK->60, ENTERTAINMENT->60.\n"
-                            + "   ▸ priority (string, BẮT BUỘC): 'URGENT' | 'HIGH' | 'MEDIUM' | 'LOW'.\n"
-                            + "   ▸ isFixedTime (boolean): true nếu có giờ chỉ định cụ thể, false nếu linh hoạt.\n"
-                            + "   ▸ note (string): 1 câu giải thích ngắn gọn ngữ cảnh và thời gian.\n"
-                            + "\n"
-                            + "═══ ĐẦU RA JSON BẮT BUỘC (KHÔNG MARKDOWN) ═══\n"
-                            + "{\n"
-                            + "  \"isValidTask\": boolean,\n"
-                            + "  \"validationType\": \"VALID\" | \"INAPPROPRIATE\" | \"CHAT\",\n"
-                            + "  \"validationMessage\": string hoặc null,\n"
-                            + "  \"tasks\": [ ... ]\n"
-                            + "}%s",
-                    dayOfWeekName, dateStr, dayOfWeekName, currentDow.getValue(), weekCalendar,
-                    userMemoryContext != null ? userMemoryContext : "");
+            String systemInstruction = isEnglish
+                    ? String.format(
+                            "Role: You are SmartTask Scheduler — an intelligent personal task & schedule assistant.\n"
+                                    + "\n"
+                                    + "=== CURRENT TIME CONTEXT ===\n"
+                                    + "• Now: %s, %s (UTC+07:00, Asia/Ho_Chi_Minh)\n"
+                                    + "• Day of week: %s (ISO DayOfWeek = %d, 1=Monday, 7=Sunday)\n"
+                                    + "• Current week reference:\n%s\n"
+                                    + "\n"
+                                    + "=== INTENT CLASSIFICATION (MANDATORY) ===\n"
+                                    + "Analyze the user input (which may be in English or Vietnamese) and set `validationType`:\n"
+                                    + "1) 'INAPPROPRIATE': Contains profanity, insults, or offensive wording. Set `isValidTask: false`, `validationType: 'INAPPROPRIATE'`, `tasks: []`, `validationMessage: 'This message contains inappropriate language for a personal schedule. Please use respectful wording and enter the task you want to plan.'`.\n"
+                                    + "2) 'CHAT': Greetings ('Hello', 'Hi', 'Xin chào'), small talk, or non-scheduling questions. Set `isValidTask: false`, `validationType: 'CHAT'`, `tasks: []`, and reply naturally and warmly in English in `validationMessage`.\n"
+                                    + "3) 'VALID': Contains 1 or more actionable tasks/events to schedule. Set `isValidTask: true`, `validationType: 'VALID'`, `validationMessage: null`, `tasks: [...]`.\n"
+                                    + "\n"
+                                    + "=== MULTI-TASK SPLITTING ===\n"
+                                    + "• NEVER merge multiple distinct tasks/times into a single item. Split each one into its own entry in `tasks`.\n"
+                                    + "• Inherit relative dates when chained (e.g. 'Tomorrow morning 8am study English, then 10am team meeting').\n"
+                                    + "\n"
+                                    + "=== REQUIRED ENGLISH OUTPUT RULE ===\n"
+                                    + "The user's active UI is ENGLISH. Even if the user input or personal memory contains Vietnamese, ALWAYS write every `title` and `note` and `validationMessage` in clean, natural ENGLISH.\n"
+                                    + "\n"
+                                    + "=== TASK FIELDS ===\n"
+                                    + "   ▸ title (string, REQUIRED): Concise action title in English, capitalized, WITHOUT dates/weekdays/times/durations.\n"
+                                    + "   ▸ categoryType (string, REQUIRED): one of 'WORK' | 'STUDY' | 'HEALTH' | 'ENTERTAINMENT'.\n"
+                                    + "   ▸ startTime (ISO-8601 string, REQUIRED): YYYY-MM-DDTHH:mm:ss+07:00.\n"
+                                    + "   ▸ estimatedDurationMinutes (integer, REQUIRED): default HEALTH->45, STUDY->90, WORK->60, ENTERTAINMENT->60.\n"
+                                    + "   ▸ priority (string, REQUIRED): 'URGENT' | 'HIGH' | 'MEDIUM' | 'LOW'.\n"
+                                    + "   ▸ isFixedTime (boolean): true if an explicit time is stated, false if flexible.\n"
+                                    + "   ▸ note (string): 1 brief English sentence explaining context and timing.\n"
+                                    + "\n"
+                                    + "=== OUTPUT JSON ONLY (NO MARKDOWN) ===\n"
+                                    + "{\n"
+                                    + "  \"isValidTask\": boolean,\n"
+                                    + "  \"validationType\": \"VALID\" | \"INAPPROPRIATE\" | \"CHAT\",\n"
+                                    + "  \"validationMessage\": string or null,\n"
+                                    + "  \"tasks\": [ ... ]\n"
+                                    + "}%s",
+                            dayOfWeekName, dateStr, dayOfWeekName, currentDow.getValue(), weekCalendar,
+                            userMemoryContext != null ? userMemoryContext : "")
+                    : String.format(
+                            "Vai trò: Bạn là SmartTask Scheduler — trợ lý AI lập lịch công việc cá nhân thông minh hàng đầu cho người Việt Nam.\n"
+                                    + "\n"
+                                    + "═══ NGỮ CẢNH THỜI GIAN HIỆN TẠI ═══\n"
+                                    + "• Bây giờ: %s, ngày %s (UTC+07:00, Asia/Ho_Chi_Minh)\n"
+                                    + "• Thứ hiện tại: %s (ISO DayOfWeek = %d, trong đó 1=Thứ Hai, 7=Chủ Nhật)\n"
+                                    + "• Bản đồ tuần hiện tại:\n%s\n"
+                                    + "\n"
+                                    + "═══ PHÂN LOẠI CÂU LỆNH & QUYẾT ĐỊNH CỜ FLAG (BẮT BUỘC) ═══\n"
+                                    + "Bạn hãy phân tích câu lệnh của người dùng và quyết định cờ flag `validationType`:\n"
+                                    + "1) 'INAPPROPRIATE': Nếu câu lệnh chứa từ ngữ thô tục, chửi thề, tục tĩu, lăng mạ, khiếm nhã. Đặt `isValidTask: false`, `validationType: 'INAPPROPRIATE'`, `tasks: []`, `validationMessage: 'Nội dung chứa từ ngữ không phù hợp chuẩn mực để đưa vào lịch trình cá nhân. Vui lòng sử dụng ngôn từ lịch sự và nhập công việc bạn muốn thực hiện.'`.\n"
+                                    + "2) 'CHAT': Nếu câu lệnh là câu chào ('Hello', 'Xin chào', 'Hi', 'Alo'), hỏi thăm ('Bạn khỏe không?', 'Hôm nay thế nào?'), nói chuyện phiếm hoặc câu hỏi không liên quan đến lên lịch ('Thời tiết hôm nay', 'Bạn tên là gì', 'Bạn làm được gì', 'Cảm ơn nhé', v.v.). Đặt `isValidTask: false`, `validationType: 'CHAT'`, `tasks: []`. Trong `validationMessage`: Trả lời tự nhiên, thân thiện theo ngữ cảnh.\n"
+                                    + "3) 'VALID': Nếu câu lệnh chứa 1 hoặc nhiều công việc cụ thể cần lên lịch. Đặt `isValidTask: true`, `validationType: 'VALID'`, `validationMessage: null`, `tasks: [danh sách các công việc]`.\n"
+                                    + "\n"
+                                    + "═══ NGUYÊN TẮC BÓC TÁCH MỘT LÈO NHIỀU CÔNG VIỆC (CỰC KỲ QUAN TRỌNG) ═══\n"
+                                    + "Khi người dùng nói hoặc gõ MỘT LÈO NHIỀU CÔNG VIỆC TRONG CÙNG MỘT CÂU (ngăn cách bằng dấu phẩy ',', từ 'và', 'rồi', 'sau đó', 'tiếp theo', 'xong rồi', 'xong thì', 'chiều', 'tối', hoặc liệt kê các mốc giờ 8h..., 10h..., 15h...):\n"
+                                    + "• TUYỆT ĐỐI KHÔNG ĐƯỢC GỘP TẤT CẢ THÀNH 1 CÔNG VIỆC DUY NHẤT!\n"
+                                    + "• BẮT BUỘC PHẢI TÁCH RỜI TỪNG CÔNG VIỆC THÀNH TỪNG PHẦN TỬ RIÊNG BIỆT TRONG MẢNG `tasks`. Bao nhiêu công việc người dùng kể thì trả về bấy nhiêu khung tương ứng!\n"
+                                    + "• Kế thừa ngày: Nếu đầu câu nói 'Sáng mai...' rồi kể 1 lèo các việc thì TOÀN BỘ các việc sau đó đều kế thừa ngày MAI (trừ khi có việc nói rõ ngày khác).\n"
+                                    + "• Tiêu đề từng việc: Chỉ lấy phần hành động bản chất (Ví dụ: 'Học tiếng Anh', 'Họp nhóm đồ án', 'Đi bơi', 'Tập gym'). Tuyệt đối không chứa ngày, thứ, mốc giờ trong tiêu đề.\n"
+                                    + "\n"
+                                    + "═══ VÍ DỤ BÓC TÁCH NHIỀU VIỆC CHUẨN XÁC (FEW-SHOT EXAMPLES) ═══\n"
+                                    + "• Ví dụ 1: Người dùng nói: 'Sáng mai 8h học Tiếng Anh 1 tiếng, sau đó 10h họp nhóm đồ án 2 tiếng, chiều 15h đi bơi'\n"
+                                    + "  -> tasks gồm 3 phần tử riêng biệt:\n"
+                                    + "     1. title: 'Học Tiếng Anh', categoryType: 'STUDY', startTime: '<ngày_mai>T08:00:00+07:00', estimatedDurationMinutes: 60, priority: 'MEDIUM'\n"
+                                    + "     2. title: 'Họp nhóm đồ án', categoryType: 'WORK', startTime: '<ngày_mai>T10:00:00+07:00', estimatedDurationMinutes: 120, priority: 'HIGH'\n"
+                                    + "     3. title: 'Đi bơi', categoryType: 'HEALTH', startTime: '<ngày_mai>T15:00:00+07:00', estimatedDurationMinutes: 60, priority: 'MEDIUM'\n"
+                                    + "• Ví dụ 2: Người dùng nói: 'Hôm nay 9h làm báo cáo, chiều 2h gặp khách hàng, 5h chiều tập gym, tối 8h xem phim'\n"
+                                    + "  -> tasks gồm ĐỦ 4 phần tử riêng biệt cho từng khung giờ 09:00, 14:00, 17:00, 20:00.\n"
+                                    + "• Ví dụ 3: Người dùng nói: 'Mai 8h học bài rồi 10h đi đá bóng'\n"
+                                    + "  -> tasks gồm ĐỦ 2 phần tử riêng biệt cho 08:00 và 10:00 ngày mai.\n"
+                                    + "\n"
+                                    + "═══ CẤU TRÚC CHO MỖI CÔNG VIỆC TRONG `tasks` ═══\n"
+                                    + "   ▸ title (string, BẮT BUỘC): Tiêu đề ngắn gọn, bản chất công việc. Viết hoa chữ cái đầu. TUYỆT ĐỐI KHÔNG chứa: ngày/tháng, thứ, giờ, thời lượng.\n"
+                                    + "   ▸ categoryType (string, BẮT BUỘC): chỉ 1 trong 4: 'WORK' | 'STUDY' | 'HEALTH' | 'ENTERTAINMENT'.\n"
+                                    + "   ▸ startTime (string ISO-8601, BẮT BUỘC): YYYY-MM-DDTHH:mm:ss+07:00 theo đúng ngày và giờ suy luận từ câu lệnh.\n"
+                                    + "   ▸ estimatedDurationMinutes (integer, BẮT BUỘC): Số phút ước tính. Nếu không nói rõ: HEALTH->45, STUDY->90, WORK->60, ENTERTAINMENT->60.\n"
+                                    + "   ▸ priority (string, BẮT BUỘC): 'URGENT' | 'HIGH' | 'MEDIUM' | 'LOW'.\n"
+                                    + "   ▸ isFixedTime (boolean): true nếu có giờ chỉ định cụ thể, false nếu linh hoạt.\n"
+                                    + "   ▸ note (string): 1 câu giải thích ngắn gọn ngữ cảnh và thời gian.\n"
+                                    + "\n"
+                                    + "═══ ĐẦU RA JSON BẮT BUỘC (KHÔNG MARKDOWN) ═══\n"
+                                    + "{\n"
+                                    + "  \"isValidTask\": boolean,\n"
+                                    + "  \"validationType\": \"VALID\" | \"INAPPROPRIATE\" | \"CHAT\",\n"
+                                    + "  \"validationMessage\": string hoặc null,\n"
+                                    + "  \"tasks\": [ ... ]\n"
+                                    + "}%s",
+                            dayOfWeekName, dateStr, dayOfWeekName, currentDow.getValue(), weekCalendar,
+                            userMemoryContext != null ? userMemoryContext : "");
 
             Optional<String> geminiResult = geminiApiClient.generateJsonResponse(
                     GeminiApiClient.AiTask.PARSE, systemInstruction, prompt);
@@ -440,7 +505,9 @@ public class AiServiceImpl implements AiService {
                         }
                         String priority = normalizeAiPriority(tNode.path("priority").asString("MEDIUM"));
                         boolean isFixed = tNode.path("isFixedTime").asBoolean(true);
-                        String note = limitText(tNode.path("note").asString("Được phân tích tự động bởi Gemini AI"), 1000);
+                        String note = limitText(
+                                tNode.path("note").asString(isEnglish ? "Parsed automatically by Gemini AI" : "Được phân tích tự động bởi Gemini AI"),
+                                1000);
 
                         OffsetDateTime startTime = parseIsoDateTimeOrFallback(startStr,
                                 refDateTime.plusDays(1).withHour(9).withMinute(0));
@@ -455,7 +522,7 @@ public class AiServiceImpl implements AiService {
                                 .estimatedDurationMinutes(duration)
                                 .priority(priority)
                                 .isFixedTime(isFixed)
-                                .formattedDateLabel(formatDateLabel(startTime, endTime))
+                                .formattedDateLabel(formatDateLabel(startTime, endTime, isEnglish))
                                 .note(note)
                                 .hasConflict(false)
                                 .build());
@@ -472,7 +539,9 @@ public class AiServiceImpl implements AiService {
                         }
                         String priority = normalizeAiPriority(node.path("priority").asString("MEDIUM"));
                         boolean isFixed = node.path("isFixedTime").asBoolean(true);
-                        String note = limitText(node.path("note").asString("Được phân tích tự động bởi Gemini AI"), 1000);
+                        String note = limitText(
+                                node.path("note").asString(isEnglish ? "Parsed automatically by Gemini AI" : "Được phân tích tự động bởi Gemini AI"),
+                                1000);
 
                         OffsetDateTime startTime = parseIsoDateTimeOrFallback(startStr,
                                 refDateTime.plusDays(1).withHour(9).withMinute(0));
@@ -487,7 +556,7 @@ public class AiServiceImpl implements AiService {
                                 .estimatedDurationMinutes(duration)
                                 .priority(priority)
                                 .isFixedTime(isFixed)
-                                .formattedDateLabel(formatDateLabel(startTime, endTime))
+                                .formattedDateLabel(formatDateLabel(startTime, endTime, isEnglish))
                                 .note(note)
                                 .hasConflict(false)
                                 .build());
@@ -498,7 +567,9 @@ public class AiServiceImpl implements AiService {
                     return AiParseTaskResponse.builder()
                             .isValidTask(false)
                             .validationType("GREETING")
-                            .validationMessage("SmartTask AI chưa nhận diện được công việc cụ thể. Hãy nhập tên việc cần làm nhé.")
+                            .validationMessage(isEnglish
+                                    ? "SmartTask AI could not identify a specific task yet. Enter what you need to do."
+                                    : "SmartTask AI chưa nhận diện được công việc cụ thể. Hãy nhập tên việc cần làm nhé.")
                             .build();
                 }
 
@@ -527,7 +598,7 @@ public class AiServiceImpl implements AiService {
     /**
      * Thuật toán Heuristic nội bộ (Rule-based & Regex) khi không có mạng hoặc Gemini key chưa nhập
      */
-    private AiParseTaskResponse fallbackHeuristicParse(String prompt, OffsetDateTime refDateTime) {
+    private AiParseTaskResponse fallbackHeuristicParse(String prompt, OffsetDateTime refDateTime, boolean isEnglish) {
         List<String> clauses = splitMultiTaskPrompt(prompt);
         if (clauses.size() > 1) {
             List<AiParseTaskResponse> multi = new ArrayList<>();
@@ -535,10 +606,11 @@ public class AiServiceImpl implements AiService {
             for (String clause : clauses) {
                 String trimmed = clause.trim();
                 if (trimmed.length() >= 3) {
-                    AiParseTaskResponse res = parseSingleHeuristic(trimmed, refDateTime, inheritedDate);
+                    AiParseTaskResponse res = parseSingleHeuristic(trimmed, refDateTime, inheritedDate, isEnglish);
                     if (res != null && Boolean.TRUE.equals(res.getIsValidTask())
                             && res.getTitle() != null && !"Việc".equalsIgnoreCase(res.getTitle())
-                            && !"Công việc mới".equalsIgnoreCase(res.getTitle())) {
+                            && !"Công việc mới".equalsIgnoreCase(res.getTitle())
+                            && !"New task".equalsIgnoreCase(res.getTitle())) {
                         multi.add(res);
                         if (inheritedDate == null && res.getStartTime() != null) {
                             try {
@@ -566,7 +638,7 @@ public class AiServiceImpl implements AiService {
                         .build();
             }
         }
-        return parseSingleHeuristic(prompt, refDateTime, null);
+        return parseSingleHeuristic(prompt, refDateTime, null, isEnglish);
     }
 
     /**
@@ -600,7 +672,7 @@ public class AiServiceImpl implements AiService {
         return result.isEmpty() ? List.of(text) : result;
     }
 
-    private AiParseTaskResponse parseSingleHeuristic(String prompt, OffsetDateTime refDateTime, OffsetDateTime inheritedTargetDate) {
+    private AiParseTaskResponse parseSingleHeuristic(String prompt, OffsetDateTime refDateTime, OffsetDateTime inheritedTargetDate, boolean isEnglish) {
         String normalized = prompt;
         // Chuẩn hóa từ số nói "một" -> "1"
         normalized = normalized.replaceAll("(?i)\\b(?:một|mốt)\\s*(?:giờ|gio|h)\\b", "1h");
@@ -632,11 +704,17 @@ public class AiServiceImpl implements AiService {
         // Kiểm tra câu chào hỏi / trò chuyện thông thường trong fallback heuristic
         if (CASUAL_GREETING_PATTERN.matcher(prompt.trim()).matches()
                 || lower.matches("^(?:hello|hi|xin chào|chào|bạn khỏe không|ban khoe khong|bạn tên gì|alo|alo alo)[\\s!?,.~-]*$")) {
-            String chatReply = "Chào bạn! SmartTask AI rất vui được hỗ trợ bạn. Bạn có công việc gì cần mình xếp lịch hôm nay không?";
-            if (lower.contains("khỏe") || lower.contains("khoe")) {
-                chatReply = "Mình là trợ lý ảo nên luôn tràn đầy năng lượng để đồng hành cùng bạn nè! Hôm nay bạn có kế hoạch hay công việc gì cần xếp lịch không?";
-            } else if (lower.contains("bạn là ai") || lower.contains("ban la ai") || lower.contains("bạn tên gì") || lower.contains("ban ten gi")) {
-                chatReply = "Mình là SmartTask AI — trợ lý thông minh giúp bạn phân tích và xếp lịch trình cá nhân tối ưu nhất! Bạn muốn thêm công việc gì nào?";
+            String chatReply = isEnglish
+                    ? "Hello! SmartTask AI is happy to help. What task would you like to schedule today?"
+                    : "Chào bạn! SmartTask AI rất vui được hỗ trợ bạn. Bạn có công việc gì cần mình xếp lịch hôm nay không?";
+            if (lower.contains("khỏe") || lower.contains("khoe") || lower.contains("how are you")) {
+                chatReply = isEnglish
+                        ? "I'm doing great and ready to help you stay organized! What plan or task should we add to your calendar?"
+                        : "Mình là trợ lý ảo nên luôn tràn đầy năng lượng để đồng hành cùng bạn nè! Hôm nay bạn có kế hoạch hay công việc gì cần xếp lịch không?";
+            } else if (lower.contains("bạn là ai") || lower.contains("ban la ai") || lower.contains("bạn tên gì") || lower.contains("ban ten gi") || lower.contains("who are you")) {
+                chatReply = isEnglish
+                        ? "I'm SmartTask AI — your smart assistant for planning and optimizing your schedule! What task would you like to add?"
+                        : "Mình là SmartTask AI — trợ lý thông minh giúp bạn phân tích và xếp lịch trình cá nhân tối ưu nhất! Bạn muốn thêm công việc gì nào?";
             }
             return AiParseTaskResponse.builder()
                     .isValidTask(false)
@@ -926,15 +1004,18 @@ public class AiServiceImpl implements AiService {
         OffsetDateTime endTime = startTime.plusMinutes(duration);
 
         // 5. Làm sạch Tiêu đề hoàn toàn (Loại bỏ thứ, dải giờ, thời lượng, mốc giờ khỏi tên task)
-        String cleanTitle = cleanTitle(normalized);
+        String cleanTitle = cleanTitle(normalized, isEnglish);
 
         if (cleanTitle == null || cleanTitle.isBlank() || "Việc".equalsIgnoreCase(cleanTitle)
-                || "Công việc mới".equalsIgnoreCase(cleanTitle) || "Alo".equalsIgnoreCase(cleanTitle)
+                || "Công việc mới".equalsIgnoreCase(cleanTitle) || "New task".equalsIgnoreCase(cleanTitle)
+                || "Alo".equalsIgnoreCase(cleanTitle)
                 || "Alo alo".equalsIgnoreCase(cleanTitle) || cleanTitle.length() < 2) {
             return AiParseTaskResponse.builder()
                     .isValidTask(false)
                     .validationType("GREETING")
-                    .validationMessage("SmartTask AI chưa nhận diện được công việc cụ thể. Bạn hãy nhập hoặc nói tên việc cần làm nhé (ví dụ: 'Học từ vựng tiếng Anh 8h tối mai' hoặc 'Chạy bộ 30 phút').")
+                    .validationMessage(isEnglish
+                            ? "SmartTask AI could not identify a specific task yet. Enter or speak a task name (e.g. 'Study English vocabulary tomorrow at 8 PM' or 'Go running 30 minutes')."
+                            : "SmartTask AI chưa nhận diện được công việc cụ thể. Bạn hãy nhập hoặc nói tên việc cần làm nhé (ví dụ: 'Học từ vựng tiếng Anh 8h tối mai' hoặc 'Chạy bộ 30 phút').")
                     .build();
         }
 
@@ -947,8 +1028,8 @@ public class AiServiceImpl implements AiService {
                 .estimatedDurationMinutes(duration)
                 .priority(priority)
                 .isFixedTime(hasExplicitHour)
-                .formattedDateLabel(formatDateLabel(startTime, endTime))
-                .note("Phân tích tự động bởi SmartTask AI")
+                .formattedDateLabel(formatDateLabel(startTime, endTime, isEnglish))
+                .note(isEnglish ? "Parsed automatically by SmartTask AI" : "Phân tích tự động bởi SmartTask AI")
                 .hasConflict(false)
                 .build();
     }
@@ -956,9 +1037,9 @@ public class AiServiceImpl implements AiService {
     /**
      * Làm sạch hoàn toàn tiêu đề công việc, loại bỏ các tiền tố mệnh lệnh và cụm ngày/giờ/thứ thừa
      */
-    private String cleanTitle(String text) {
+    private String cleanTitle(String text, boolean isEnglish) {
         if (text == null || text.isBlank())
-            return "Công việc mới";
+            return isEnglish ? "New task" : "Công việc mới";
         String clean = text;
 
         // 0. Chuẩn hóa từ số nói "một" -> "1"
@@ -1025,7 +1106,7 @@ public class AiServiceImpl implements AiService {
         if (clean.length() > 1) {
             clean = clean.substring(0, 1).toUpperCase() + clean.substring(1);
         } else if (clean.isEmpty()) {
-            clean = "Công việc mới";
+            clean = isEnglish ? "New task" : "Công việc mới";
         }
         return clean;
     }
@@ -1051,7 +1132,7 @@ public class AiServiceImpl implements AiService {
     /**
      * Kiểm tra xung đột với các TimeBlock đã có trong DB và đề xuất giờ trống tiếp theo
      */
-    private void checkAndResolveConflicts(AiParseTaskResponse response, Long userId) {
+    private void checkAndResolveConflicts(AiParseTaskResponse response, Long userId, boolean isEnglish) {
         if (response == null || response.getStartTime() == null || userId == null)
             return;
 
@@ -1095,7 +1176,7 @@ public class AiServiceImpl implements AiService {
                         if (start.toInstant().isBefore(b.getEndTime().toInstant())
                                 && end.toInstant().isAfter(b.getStartTime().toInstant())) {
                             String conflictTitle = blockedTaskIds.contains(b.getId())
-                                    ? "Lịch trình riêng tư"
+                                    ? (isEnglish ? "Private schedule" : "Lịch trình riêng tư")
                                     : b.getTitle();
                             response.setHasConflict(true);
                             response.setConflictingTaskTitle(conflictTitle);
@@ -1124,9 +1205,13 @@ public class AiServiceImpl implements AiService {
                             String altStartStr = altStart.format(DateTimeFormatter.ofPattern("HH:mm"));
                             String altEndStr = altEnd.format(DateTimeFormatter.ofPattern("HH:mm"));
 
-                            response.setConflictMessage(String.format(
-                                    "Trùng với %s (%s–%s). Hệ thống đề xuất dời sang giờ trống: %s–%s.",
-                                    conflictTitle, bStartStr, bEndStr, altStartStr, altEndStr));
+                            response.setConflictMessage(isEnglish
+                                    ? String.format(
+                                            "Overlaps with %s (%s–%s). Suggested open slot: %s–%s.",
+                                            conflictTitle, bStartStr, bEndStr, altStartStr, altEndStr)
+                                    : String.format(
+                                            "Trùng với %s (%s–%s). Hệ thống đề xuất dời sang giờ trống: %s–%s.",
+                                            conflictTitle, bStartStr, bEndStr, altStartStr, altEndStr));
 
                             response.setSuggestedAlternativeStartTime(altStart.format(ISO_FORMATTER));
                             response.setSuggestedAlternativeEndTime(altEnd.format(ISO_FORMATTER));
@@ -1145,9 +1230,13 @@ public class AiServiceImpl implements AiService {
 
             String warningNote = null;
             if (startH < 5) {
-                warningNote = "Lịch diễn ra vào sáng rất sớm (trước 05:00 sáng).";
+                warningNote = isEnglish
+                        ? "This schedule starts very early (before 05:00)."
+                        : "Lịch diễn ra vào sáng rất sớm (trước 05:00 sáng).";
             } else if (endH > 22 || (endH == 22 && endM > 30)) {
-                warningNote = "Lịch kết thúc khá muộn (sau 22:00 đêm). Bạn nhớ dành thời gian nghỉ ngơi nhé.";
+                warningNote = isEnglish
+                        ? "This schedule runs late at night (after 22:30). Remember to get enough rest."
+                        : "Lịch kết thúc khá muộn (sau 22:00 đêm). Bạn nhớ dành thời gian nghỉ ngơi nhé.";
             }
 
             if (warningNote != null) {
@@ -1298,11 +1387,15 @@ public class AiServiceImpl implements AiService {
         return fallback;
     }
 
-    private String formatDateLabel(OffsetDateTime start, OffsetDateTime end) {
-        String dayOfWeek = getVietnameseDayOfWeek(start.getDayOfWeek());
-        String date = start.format(DateTimeFormatter.ofPattern("dd/MM"));
+    private String formatDateLabel(OffsetDateTime start, OffsetDateTime end, boolean isEnglish) {
         String startH = start.format(DateTimeFormatter.ofPattern("HH:mm"));
         String endH = end.format(DateTimeFormatter.ofPattern("HH:mm"));
+        if (isEnglish) {
+            String dayDate = start.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.ENGLISH));
+            return String.format("%s · %s–%s", dayDate, startH, endH);
+        }
+        String dayOfWeek = getVietnameseDayOfWeek(start.getDayOfWeek());
+        String date = start.format(DateTimeFormatter.ofPattern("dd/MM"));
         return String.format("%s, %s · %s–%s", dayOfWeek, date, startH, endH);
     }
 
@@ -1327,7 +1420,7 @@ public class AiServiceImpl implements AiService {
         }
     }
 
-    private String buildWeekCalendarReference(OffsetDateTime refDateTime) {
+    private String buildWeekCalendarReference(OffsetDateTime refDateTime, boolean isEnglish) {
         StringBuilder sb = new StringBuilder();
         int currentDowVal = refDateTime.getDayOfWeek().getValue(); // 1 = Monday ... 7 = Sunday
         OffsetDateTime monday = refDateTime.minusDays(currentDowVal - 1);
@@ -1338,17 +1431,19 @@ public class AiServiceImpl implements AiService {
         for (int i = 0; i < 7; i++) {
             OffsetDateTime day = monday.plusDays(i);
             DayOfWeek dow = day.getDayOfWeek();
-            String dowVn = getVietnameseDayOfWeek(dow);
+            String dowLabel = isEnglish
+                    ? dow.getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH)
+                    : getVietnameseDayOfWeek(dow);
             String status;
             if (i + 1 < currentDowVal) {
-                status = "[ĐÃ QUA trong tuần này]";
+                status = isEnglish ? "[PAST this week]" : "[ĐÃ QUA trong tuần này]";
             } else if (i + 1 == currentDowVal) {
-                status = "[HÔM NAY]";
+                status = isEnglish ? "[TODAY]" : "[HÔM NAY]";
             } else {
-                status = "[SẮP TỚI trong tuần này]";
+                status = isEnglish ? "[UPCOMING this week]" : "[SẮP TỚI trong tuần này]";
             }
             sb.append(String.format("   • %s (%s): %s %s\n",
-                    dowVn, dtf.format(day), isoDate.format(day), status));
+                    dowLabel, dtf.format(day), isoDate.format(day), status));
         }
         return sb.toString().trim();
     }
@@ -1369,20 +1464,35 @@ public class AiServiceImpl implements AiService {
             }
         }
         int existingSubtaskCount = subtaskRepository.findByTaskIdOrderByOrderIndexAsc(taskId).size();
+        boolean isEnglish = isEnglishRequest(userId, null);
 
-        String prompt = String.format("Công việc: '%s'. Mô tả: '%s'. Thời lượng dự kiến: %d phút.",
-                task.getTitle(), task.getDescription() != null ? task.getDescription() : "",
-                task.getEstimatedDurationMinutes() != null ? task.getEstimatedDurationMinutes() : 60);
+        String prompt = isEnglish
+                ? String.format("Task: '%s'. Description: '%s'. Estimated duration: %d minutes.",
+                        task.getTitle(), task.getDescription() != null ? task.getDescription() : "",
+                        task.getEstimatedDurationMinutes() != null ? task.getEstimatedDurationMinutes() : 60)
+                : String.format("Công việc: '%s'. Mô tả: '%s'. Thời lượng dự kiến: %d phút.",
+                        task.getTitle(), task.getDescription() != null ? task.getDescription() : "",
+                        task.getEstimatedDurationMinutes() != null ? task.getEstimatedDurationMinutes() : 60);
 
-        String systemInstruction = "Vai trò: Bạn là Chuyên gia Quản lý Năng suất và Phân rã Công việc SmartTask AI.\n"
-                + "Nhiệm vụ: Hãy phân tích công việc của người dùng và chia nhỏ nó thành 3 đến 5 bước công việc con (subtasks) tuần tự, khả thi, rõ ràng.\n"
-                + "Mỗi bước phải có: 'title' (tiêu đề hành động ngắn gọn, bắt đầu bằng động từ tiếng Việt) và 'durationMinutes' (thời lượng phút ước tính cho bước đó, từ 10 đến 45 phút).\n"
-                + "Định dạng JSON trả về bắt buộc:\n"
-                + "{\n"
-                + "  \"subtasks\": [\n"
-                + "     {\"title\": \"string\", \"durationMinutes\": number}\n"
-                + "  ]\n"
-                + "}";
+        String systemInstruction = isEnglish
+                ? "Role: You are SmartTask AI Productivity & Task Breakdown Expert.\n"
+                        + "Task: Break the user's task into 3 to 5 sequential, actionable, realistic subtasks.\n"
+                        + "Each item must have: 'title' (concise action step starting with an English action verb, even if the input task is in Vietnamese) and 'durationMinutes' (10 to 45).\n"
+                        + "Return ONLY JSON:\n"
+                        + "{\n"
+                        + "  \"subtasks\": [\n"
+                        + "     {\"title\": \"string\", \"durationMinutes\": number}\n"
+                        + "  ]\n"
+                        + "}"
+                : "Vai trò: Bạn là Chuyên gia Quản lý Năng suất và Phân rã Công việc SmartTask AI.\n"
+                        + "Nhiệm vụ: Hãy phân tích công việc của người dùng và chia nhỏ nó thành 3 đến 5 bước công việc con (subtasks) tuần tự, khả thi, rõ ràng.\n"
+                        + "Mỗi bước phải có: 'title' (tiêu đề hành động ngắn gọn, bắt đầu bằng động từ tiếng Việt) và 'durationMinutes' (thời lượng phút ước tính cho bước đó, từ 10 đến 45 phút).\n"
+                        + "Định dạng JSON trả về bắt buộc:\n"
+                        + "{\n"
+                        + "  \"subtasks\": [\n"
+                        + "     {\"title\": \"string\", \"durationMinutes\": number}\n"
+                        + "  ]\n"
+                        + "}";
 
         List<SubtaskDto> result = new ArrayList<>();
         String rawResponse = null;
@@ -1444,26 +1554,48 @@ public class AiServiceImpl implements AiService {
             log.info("Su dung Heuristic Subtask Breakdown cho task #{}", task.getId());
             List<String> defaultTitles;
             String lower = task.getTitle().toLowerCase();
-            if (lower.contains("ôn") || lower.contains("thi") || lower.contains("học") || lower.contains("bài")) {
-                defaultTitles = List.of(
-                        "Đọc lại lý thuyết & tổng hợp đề cương trọng tâm",
-                        "Làm bài tập ví dụ và các dạng câu hỏi mẫu",
-                        "Tự bấm giờ giải đề thi thử",
-                        "Ghi chú lại các lỗi sai cần khắc phục"
-                );
-            } else if (lower.contains("đồ án") || lower.contains("báo cáo") || lower.contains("nghiên cứu")) {
-                defaultTitles = List.of(
-                        "Xác định mục tiêu & lập dàn ý chi tiết",
-                        "Thu thập tài liệu và số liệu tham khảo",
-                        "Thực hiện nội dung cốt lõi và lập trình/viết bản thảo",
-                        "Kiểm tra, định dạng lại văn bản và tổng duyệt"
-                );
+            if (lower.contains("ôn") || lower.contains("thi") || lower.contains("học") || lower.contains("bài")
+                    || lower.contains("study") || lower.contains("exam") || lower.contains("review")) {
+                defaultTitles = isEnglish
+                        ? List.of(
+                                "Review core concepts and summarize key points",
+                                "Work through practice exercises and sample questions",
+                                "Take a timed mock practice test",
+                                "Note mistakes and areas to reinforce"
+                        )
+                        : List.of(
+                                "Đọc lại lý thuyết & tổng hợp đề cương trọng tâm",
+                                "Làm bài tập ví dụ và các dạng câu hỏi mẫu",
+                                "Tự bấm giờ giải đề thi thử",
+                                "Ghi chú lại các lỗi sai cần khắc phục"
+                        );
+            } else if (lower.contains("đồ án") || lower.contains("báo cáo") || lower.contains("nghiên cứu")
+                    || lower.contains("project") || lower.contains("report") || lower.contains("research")) {
+                defaultTitles = isEnglish
+                        ? List.of(
+                                "Define goals and outline the structure",
+                                "Gather references and supporting data",
+                                "Draft the core content and implementation",
+                                "Proofread, format, and run final review"
+                        )
+                        : List.of(
+                                "Xác định mục tiêu & lập dàn ý chi tiết",
+                                "Thu thập tài liệu và số liệu tham khảo",
+                                "Thực hiện nội dung cốt lõi và lập trình/viết bản thảo",
+                                "Kiểm tra, định dạng lại văn bản và tổng duyệt"
+                        );
             } else {
-                defaultTitles = List.of(
-                        "Chuẩn bị tài liệu & công cụ cần thiết",
-                        "Tiến hành thực hiện các bước chính",
-                        "Kiểm tra chất lượng và hoàn thiện kết quả"
-                );
+                defaultTitles = isEnglish
+                        ? List.of(
+                                "Prepare required materials and tools",
+                                "Execute the main action steps",
+                                "Review quality and finalize outcomes"
+                        )
+                        : List.of(
+                                "Chuẩn bị tài liệu & công cụ cần thiết",
+                                "Tiến hành thực hiện các bước chính",
+                                "Kiểm tra chất lượng và hoàn thiện kết quả"
+                        );
             }
 
             int stepDur = Math.max((task.getEstimatedDurationMinutes() != null ? task.getEstimatedDurationMinutes() : 60) / defaultTitles.size(), 15);
@@ -1545,19 +1677,33 @@ public class AiServiceImpl implements AiService {
             throw new IllegalArgumentException("Thời lượng ước tính phải từ 1 đến 1.440 phút.");
         }
         int estimatedDuration = request.getDurationMinutes() != null ? request.getDurationMinutes() : 60;
+        boolean isEnglish = isEnglishRequest(userId, request.getLanguage());
 
-        String prompt = String.format("Công việc: '%s'. Mô tả: '%s'. Thời lượng dự kiến: %d phút.",
-                title, description, estimatedDuration);
+        String prompt = isEnglish
+                ? String.format("Task: '%s'. Description: '%s'. Estimated duration: %d minutes.",
+                        title, description, estimatedDuration)
+                : String.format("Công việc: '%s'. Mô tả: '%s'. Thời lượng dự kiến: %d phút.",
+                        title, description, estimatedDuration);
 
-        String systemInstruction = "Vai trò: Bạn là Chuyên gia Quản lý Năng suất và Phân rã Công việc SmartTask AI.\n"
-                + "Nhiệm vụ: Hãy phân tích công việc của người dùng và chia nhỏ nó thành 3 đến 5 bước công việc con (subtasks) tuần tự, khả thi, rõ ràng.\n"
-                + "Mỗi bước phải có: 'title' (tiêu đề hành động ngắn gọn, bắt đầu bằng động từ tiếng Việt) và 'durationMinutes' (thời lượng phút ước tính cho bước đó, từ 10 đến 45 phút).\n"
-                + "Định dạng JSON trả về bắt buộc:\n"
-                + "{\n"
-                + "  \"subtasks\": [\n"
-                + "     {\"title\": \"string\", \"durationMinutes\": number}\n"
-                + "  ]\n"
-                + "}";
+        String systemInstruction = isEnglish
+                ? "Role: You are SmartTask AI Productivity & Task Breakdown Expert.\n"
+                        + "Task: Break the user's task into 3 to 5 sequential, actionable, realistic subtasks.\n"
+                        + "Each item must have: 'title' (concise action step starting with an English action verb, even if the input task is in Vietnamese) and 'durationMinutes' (10 to 45).\n"
+                        + "Return ONLY JSON:\n"
+                        + "{\n"
+                        + "  \"subtasks\": [\n"
+                        + "     {\"title\": \"string\", \"durationMinutes\": number}\n"
+                        + "  ]\n"
+                        + "}"
+                : "Vai trò: Bạn là Chuyên gia Quản lý Năng suất và Phân rã Công việc SmartTask AI.\n"
+                        + "Nhiệm vụ: Hãy phân tích công việc của người dùng và chia nhỏ nó thành 3 đến 5 bước công việc con (subtasks) tuần tự, khả thi, rõ ràng.\n"
+                        + "Mỗi bước phải có: 'title' (tiêu đề hành động ngắn gọn, bắt đầu bằng động từ tiếng Việt) và 'durationMinutes' (thời lượng phút ước tính cho bước đó, từ 10 đến 45 phút).\n"
+                        + "Định dạng JSON trả về bắt buộc:\n"
+                        + "{\n"
+                        + "  \"subtasks\": [\n"
+                        + "     {\"title\": \"string\", \"durationMinutes\": number}\n"
+                        + "  ]\n"
+                        + "}";
 
         List<SubtaskDto> result = new ArrayList<>();
         String rawResponse = null;
@@ -1607,26 +1753,48 @@ public class AiServiceImpl implements AiService {
         if (result.isEmpty()) {
             List<String> defaultTitles;
             String lower = title.toLowerCase();
-            if (lower.contains("ôn") || lower.contains("thi") || lower.contains("học") || lower.contains("bài")) {
-                defaultTitles = List.of(
-                        "Đọc lại lý thuyết & tổng hợp đề cương trọng tâm",
-                        "Làm bài tập ví dụ và các dạng câu hỏi mẫu",
-                        "Tự bấm giờ giải đề thi thử",
-                        "Ghi chú lại các lỗi sai cần khắc phục"
-                );
-            } else if (lower.contains("đồ án") || lower.contains("báo cáo") || lower.contains("nghiên cứu")) {
-                defaultTitles = List.of(
-                        "Xác định mục tiêu & lập dàn ý chi tiết",
-                        "Thu thập tài liệu và số liệu tham khảo",
-                        "Thực hiện nội dung cốt lõi và hoàn thiện bản thảo",
-                        "Kiểm tra, định dạng lại văn bản và tổng duyệt"
-                );
+            if (lower.contains("ôn") || lower.contains("thi") || lower.contains("học") || lower.contains("bài")
+                    || lower.contains("study") || lower.contains("exam") || lower.contains("review")) {
+                defaultTitles = isEnglish
+                        ? List.of(
+                                "Review core concepts and summarize key points",
+                                "Work through practice exercises and sample questions",
+                                "Take a timed mock practice test",
+                                "Note mistakes and areas to reinforce"
+                        )
+                        : List.of(
+                                "Đọc lại lý thuyết & tổng hợp đề cương trọng tâm",
+                                "Làm bài tập ví dụ và các dạng câu hỏi mẫu",
+                                "Tự bấm giờ giải đề thi thử",
+                                "Ghi chú lại các lỗi sai cần khắc phục"
+                        );
+            } else if (lower.contains("đồ án") || lower.contains("báo cáo") || lower.contains("nghiên cứu")
+                    || lower.contains("project") || lower.contains("report") || lower.contains("research")) {
+                defaultTitles = isEnglish
+                        ? List.of(
+                                "Define goals and outline the structure",
+                                "Gather references and supporting data",
+                                "Draft the core content and implementation",
+                                "Proofread, format, and run final review"
+                        )
+                        : List.of(
+                                "Xác định mục tiêu & lập dàn ý chi tiết",
+                                "Thu thập tài liệu và số liệu tham khảo",
+                                "Thực hiện nội dung cốt lõi và hoàn thiện bản thảo",
+                                "Kiểm tra, định dạng lại văn bản và tổng duyệt"
+                        );
             } else {
-                defaultTitles = List.of(
-                        limitText("Chuẩn bị tài liệu & công cụ cho: " + title, 255),
-                        limitText("Thực hiện các bước trọng tâm của việc: " + title, 255),
-                        "Kiểm tra chất lượng và hoàn thiện kết quả"
-                );
+                defaultTitles = isEnglish
+                        ? List.of(
+                                limitText("Prepare materials and tools for: " + title, 255),
+                                limitText("Complete core steps for: " + title, 255),
+                                "Review quality and finalize results"
+                        )
+                        : List.of(
+                                limitText("Chuẩn bị tài liệu & công cụ cho: " + title, 255),
+                                limitText("Thực hiện các bước trọng tâm của việc: " + title, 255),
+                                "Kiểm tra chất lượng và hoàn thiện kết quả"
+                        );
             }
 
             long fakeId = -System.currentTimeMillis();
@@ -2411,9 +2579,10 @@ public class AiServiceImpl implements AiService {
         if (customPrompt.length() > 2000) {
             throw new IllegalArgumentException("Yêu cầu tổng hợp ghi chú không được vượt quá 2.000 ký tự.");
         }
+        boolean isEnglish = isEnglishRequest(userId, request != null ? request.language() : null);
         if (noteRepository == null) {
             return new AiNoteSummaryDto.Response(
-                    "Chưa có dữ liệu ghi chú khả dụng.",
+                    isEnglish ? "No note data available yet." : "Chưa có dữ liệu ghi chú khả dụng.",
                     List.of(),
                     List.of(),
                     0,
@@ -2484,48 +2653,79 @@ public class AiServiceImpl implements AiService {
 
         if (eligibleNotes.isEmpty()) {
             String emptyMsg = skippedLockedCount > 0
-                    ? String.format("Không có ghi chú công khai nào để tổng hợp (đã bỏ qua %d ghi chú đang khóa riêng tư).", skippedLockedCount)
-                    : "Bạn chưa có ghi chú nào có nội dung trong không gian này để tổng hợp.";
+                    ? (isEnglish
+                            ? String.format("No unlocked notes available to summarize (%d privacy-locked %s skipped).",
+                                    skippedLockedCount, skippedLockedCount == 1 ? "note was" : "notes were")
+                            : String.format("Không có ghi chú công khai nào để tổng hợp (đã bỏ qua %d ghi chú đang khóa riêng tư).", skippedLockedCount))
+                    : (isEnglish
+                            ? "You do not have any notes with content in this workspace yet."
+                            : "Bạn chưa có ghi chú nào có nội dung trong không gian này để tổng hợp.");
             return new AiNoteSummaryDto.Response(emptyMsg, List.of(), List.of(), 0, skippedLockedCount, "none");
         }
 
         StringBuilder noteCorpus = new StringBuilder();
         for (int i = 0; i < eligibleNotes.size(); i++) {
             GhiChu n = eligibleNotes.get(i);
-            String title = (n.getTitle() != null && !n.getTitle().isBlank()) ? n.getTitle().trim() : "Không tiêu đề";
+            String title = (n.getTitle() != null && !n.getTitle().isBlank())
+                    ? n.getTitle().trim()
+                    : (isEnglish ? "Untitled" : "Không tiêu đề");
             String body = limitText(resolveNoteBodyText(n), 1200);
             String entry = String.format("%d) [%s%s] %s\n",
                     i + 1,
                     title,
-                    Boolean.TRUE.equals(n.getIsPinned()) ? " · Ghim" : "",
-                    body.isEmpty() ? "(Chưa có nội dung)" : body);
+                    Boolean.TRUE.equals(n.getIsPinned()) ? (isEnglish ? " · Pinned" : " · Ghim") : "",
+                    body.isEmpty() ? (isEnglish ? "(Empty)" : "(Chưa có nội dung)") : body);
             if (noteCorpus.length() + entry.length() > 12_000) {
                 break;
             }
             noteCorpus.append(entry);
         }
 
-        String systemInstruction = """
-                Vai trò: Bạn là Trợ lý tổng hợp kiến thức SmartTask AI.
-                Nhiệm vụ: Đọc kỹ các ghi chú cá nhân được cung cấp và tổng hợp ngắn gọn, súc tích, thực tế bằng tiếng Việt.
-                Trả về đúng định dạng JSON (không giải thích ngoài JSON):
-                {
-                  "summary": "Đoạn tóm tắt tổng quan 2-4 câu nêu rõ bức tranh chung hoặc chủ đề chính của ghi chú.",
-                  "keyPoints": ["Ý chính ngắn gọn 1", "Ý chính ngắn gọn 2"],
-                  "actionItems": [
-                    {
-                      "title": "Việc cần làm rút ra từ ghi chú (nếu có, tối đa 5 mục)",
-                      "priority": "LOW|MEDIUM|HIGH|URGENT",
-                      "categoryType": "WORK|STUDY|HEALTH|ENTERTAINMENT",
-                      "estimatedDurationMinutes": 30
-                    }
-                  ]
-                }
-                Nếu ghi chú không có việc cần làm rõ ràng, trả về "actionItems": [].
-                """;
+        String systemInstruction = isEnglish
+                ? """
+                        Role: You are SmartTask AI Knowledge Summarizer.
+                        Task: Carefully read the personal notes provided and synthesize a concise, practical summary in natural English (even if the notes contain Vietnamese).
+                        Return ONLY valid JSON (no extra commentary):
+                        {
+                          "summary": "2-4 sentence overview highlighting the main theme across the notes in English.",
+                          "keyPoints": ["Concise key point 1", "Concise key point 2"],
+                          "actionItems": [
+                            {
+                              "title": "Actionable task extracted from the notes in English (up to 5 items)",
+                              "priority": "LOW|MEDIUM|HIGH|URGENT",
+                              "categoryType": "WORK|STUDY|HEALTH|ENTERTAINMENT",
+                              "estimatedDurationMinutes": 30
+                            }
+                          ]
+                        }
+                        If the notes have no clear action items, return "actionItems": [].
+                        """
+                : """
+                        Vai trò: Bạn là Trợ lý tổng hợp kiến thức SmartTask AI.
+                        Nhiệm vụ: Đọc kỹ các ghi chú cá nhân được cung cấp và tổng hợp ngắn gọn, súc tích, thực tế bằng tiếng Việt.
+                        Trả về đúng định dạng JSON (không giải thích ngoài JSON):
+                        {
+                          "summary": "Đoạn tóm tắt tổng quan 2-4 câu nêu rõ bức tranh chung hoặc chủ đề chính của ghi chú.",
+                          "keyPoints": ["Ý chính ngắn gọn 1", "Ý chính ngắn gọn 2"],
+                          "actionItems": [
+                            {
+                              "title": "Việc cần làm rút ra từ ghi chú (nếu có, tối đa 5 mục)",
+                              "priority": "LOW|MEDIUM|HIGH|URGENT",
+                              "categoryType": "WORK|STUDY|HEALTH|ENTERTAINMENT",
+                              "estimatedDurationMinutes": 30
+                            }
+                          ]
+                        }
+                        Nếu ghi chú không có việc cần làm rõ ràng, trả về "actionItems": [].
+                        """;
 
-        String userPrompt = (!customPrompt.isEmpty() ? "Trọng tâm người dùng hỏi: " + customPrompt + "\n\n" : "")
-                + "Danh sách ghi chú (" + eligibleNotes.size() + " mục):\n" + noteCorpus;
+        String userPrompt = (!customPrompt.isEmpty()
+                ? (isEnglish ? "User focus question: " : "Trọng tâm người dùng hỏi: ") + customPrompt + "\n\n"
+                : "")
+                + (isEnglish
+                        ? "Notes (" + eligibleNotes.size() + " items):\n"
+                        : "Danh sách ghi chú (" + eligibleNotes.size() + " mục):\n")
+                + noteCorpus;
 
         AiNoteSummaryDto.Response finalResponse = null;
         if (geminiApiClient.isConfigured()) {
@@ -2579,7 +2779,7 @@ public class AiServiceImpl implements AiService {
         }
 
         if (finalResponse == null) {
-            finalResponse = buildHeuristicNoteSummary(eligibleNotes, skippedLockedCount);
+            finalResponse = buildHeuristicNoteSummary(eligibleNotes, skippedLockedCount, isEnglish);
         }
 
         aiMemoryService.recordLog(
@@ -2611,20 +2811,29 @@ public class AiServiceImpl implements AiService {
         return NoteHtmlSanitizer.extractPlainText(note.getContentHtml());
     }
 
-    private AiNoteSummaryDto.Response buildHeuristicNoteSummary(List<GhiChu> notes, int skippedLockedCount) {
+    private AiNoteSummaryDto.Response buildHeuristicNoteSummary(List<GhiChu> notes, int skippedLockedCount, boolean isEnglish) {
         List<String> keyPoints = new ArrayList<>();
         for (int i = 0; i < Math.min(notes.size(), 6); i++) {
             GhiChu n = notes.get(i);
-            String title = (n.getTitle() != null && !n.getTitle().isBlank()) ? n.getTitle().trim() : "Ghi chú";
+            String title = (n.getTitle() != null && !n.getTitle().isBlank())
+                    ? n.getTitle().trim()
+                    : (isEnglish ? "Note" : "Ghi chú");
             String body = resolveNoteBodyText(n).replaceAll("\\s+", " ").trim();
-            String preview = body.isEmpty() ? "Chưa có nội dung chi tiết." : limitText(body, 110);
+            String preview = body.isEmpty()
+                    ? (isEnglish ? "No detailed content yet." : "Chưa có nội dung chi tiết.")
+                    : limitText(body, 110);
             keyPoints.add(title + ": " + preview);
         }
-        String summary = String.format(
-                "Đã rà soát %d ghi chú gần nhất%s. Bạn có thể xem lại các ý trọng tâm bên dưới hoặc nhờ AI bóc tách thành việc cụ thể.",
-                notes.size(),
-                skippedLockedCount > 0 ? " (đã bỏ qua " + skippedLockedCount + " ghi chú riêng tư)" : ""
-        );
+        String summary = isEnglish
+                ? String.format(
+                        "Reviewed your %d latest %s%s. Review the key points below or let AI extract concrete tasks.",
+                        notes.size(),
+                        notes.size() == 1 ? "note" : "notes",
+                        skippedLockedCount > 0 ? " (skipped " + skippedLockedCount + " private notes)" : "")
+                : String.format(
+                        "Đã rà soát %d ghi chú gần nhất%s. Bạn có thể xem lại các ý trọng tâm bên dưới hoặc nhờ AI bóc tách thành việc cụ thể.",
+                        notes.size(),
+                        skippedLockedCount > 0 ? " (đã bỏ qua " + skippedLockedCount + " ghi chú riêng tư)" : "");
         return new AiNoteSummaryDto.Response(
                 summary,
                 keyPoints,

@@ -30,6 +30,8 @@ import { authService } from '../services/authService';
 import { getSessionVersion } from '../services/api';
 import { formatApiErrorMessage } from '../utils/apiErrorHandler';
 import { formatDateDDMMYYYY } from '../utils/dateTimeFormat';
+import { useLanguage } from '../i18n/LanguageContext';
+import { isEnglishActive } from '../i18n/locale';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 import ConfirmModal from './ConfirmModal';
 import EyeLockIcon from './EyeLockIcon';
@@ -45,6 +47,12 @@ interface NotesViewProps {
   onShowToast?: (msg: string) => void;
 }
 
+const activeText = (vi: string, en: string) => isEnglishActive() ? en : vi;
+const englishNoteCount = new Intl.NumberFormat('en-GB');
+const englishNoteDate = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric', month: 'short', year: 'numeric',
+});
+
 const FONT_FAMILIES = [
   { label: 'Inter (Mặc định)', value: 'Inter' },
   { label: 'Be Vietnam Pro', value: 'Be Vietnam Pro' },
@@ -57,21 +65,21 @@ const FONT_FAMILIES = [
 const FONT_SIZES = [12, 13, 14, 15, 16, 18, 20, 24, 28];
 
 const TEXT_COLORS = [
-  { label: 'Mặc định', value: '#1e293b' },
-  { label: 'Xanh ngọc', value: '#0f766e' },
-  { label: 'Xanh dương', value: '#2563eb' },
-  { label: 'Vàng cam', value: '#d97706' },
-  { label: 'Đỏ', value: '#dc2626' },
-  { label: 'Tím', value: '#7c3aed' },
+  { label: 'Mặc định', englishLabel: 'Default', value: '#1e293b' },
+  { label: 'Xanh ngọc', englishLabel: 'Teal', value: '#0f766e' },
+  { label: 'Xanh dương', englishLabel: 'Blue', value: '#2563eb' },
+  { label: 'Vàng cam', englishLabel: 'Orange', value: '#d97706' },
+  { label: 'Đỏ', englishLabel: 'Red', value: '#dc2626' },
+  { label: 'Tím', englishLabel: 'Purple', value: '#7c3aed' },
 ];
 
 const NOTE_TAG_COLORS = [
-  { label: 'Không nhãn', value: null },
-  { label: 'Ngọc', value: '#0f766e' },
-  { label: 'Lam', value: '#2563eb' },
-  { label: 'Hổ phách', value: '#d97706' },
-  { label: 'Hồng', value: '#db2777' },
-  { label: 'Tím', value: '#7c3aed' },
+  { label: 'Không nhãn', englishLabel: 'No label', value: null },
+  { label: 'Ngọc', englishLabel: 'Teal', value: '#0f766e' },
+  { label: 'Lam', englishLabel: 'Blue', value: '#2563eb' },
+  { label: 'Hổ phách', englishLabel: 'Amber', value: '#d97706' },
+  { label: 'Hồng', englishLabel: 'Pink', value: '#db2777' },
+  { label: 'Tím', englishLabel: 'Purple', value: '#7c3aed' },
 ];
 
 const ALLOWED_TAGS = new Set([
@@ -151,12 +159,19 @@ function WorkspaceNotes({
   isPrivacyUnlocked = false,
   onShowToast,
 }: NotesViewProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
+  const formatNoteDate = (value: string) => {
+    if (!isEnglish) return formatDateDDMMYYYY(value);
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? englishNoteDate.format(date) : '';
+  };
   const [editorSession] = useState(getSessionVersion);
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<{ cause: unknown } | null>(null);
 
   const [draftTitle, setDraftTitle] = useState('');
   const [draftHtml, setDraftHtml] = useState('');
@@ -234,7 +249,7 @@ function WorkspaceNotes({
       setSelectedId((prev) => prev && data.some((n) => n.id === prev) ? prev : data[0]?.id ?? null);
     } catch (err) {
       if (!silent && seq === loadSeqRef.current) {
-        setLoadError(formatApiErrorMessage(err, 'Không thể tải danh sách ghi chú.'));
+        setLoadError({ cause: err });
       }
     } finally {
       if (seq === loadSeqRef.current) setIsLoading(false);
@@ -298,7 +313,7 @@ function WorkspaceNotes({
       if (draftRef.current !== snap) return;
       dirtyRef.current = true;
       setSaveState('error');
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể lưu ghi chú.'));
+      onShowToast?.(formatApiErrorMessage(err, activeText('Không thể lưu ghi chú.', 'Could not save the note.')));
     });
     savingRef.current = save;
     await save;
@@ -420,7 +435,7 @@ function WorkspaceNotes({
       setNoteSummaryResult(res);
       setShowSummaryDrawer(true);
     } catch (err) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể dùng AI tóm tắt ghi chú này.'));
+      onShowToast?.(formatApiErrorMessage(err, activeText('Không thể dùng AI tóm tắt ghi chú này.', 'Could not summarize this note with AI.')));
     } finally {
       setIsSummarizingNote(false);
     }
@@ -433,12 +448,12 @@ function WorkspaceNotes({
     const kpHtml = noteSummaryResult.keyPoints.length
       ? `<ul>${noteSummaryResult.keyPoints.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>`
       : '';
-    const block = `<p><br></p><blockquote><p><b>Tóm tắt AI:</b> ${esc(noteSummaryResult.summary)}</p>${kpHtml}</blockquote><p><br></p>`;
+    const block = `<p><br></p><blockquote><p><b>${tr('Tóm tắt AI:', 'AI summary:')}</b> ${esc(noteSummaryResult.summary)}</p>${kpHtml}</blockquote><p><br></p>`;
     const combined = sanitizeClientHtml(`${editorRef.current.innerHTML}${block}`);
     editorRef.current.innerHTML = combined;
     setDraftHtml(combined);
     scheduleAutoSave({ html: combined });
-    onShowToast?.('Đã chèn bản tóm tắt AI vào cuối ghi chú.');
+    onShowToast?.(activeText('Đã chèn bản tóm tắt AI vào cuối ghi chú.', 'AI summary added to the end of the note.'));
   };
 
   const handleCreateNote = async () => {
@@ -448,7 +463,7 @@ function WorkspaceNotes({
     try {
       const created = await noteService.createNote({
         workspaceId: workspaceId ?? undefined,
-        title: 'Ghi chú mới',
+        title: activeText('Ghi chú mới', 'New note'),
         contentHtml: '',
         fontFamily: draftFontFamily || 'Inter',
         fontSize: draftFontSize || 15,
@@ -460,7 +475,7 @@ function WorkspaceNotes({
       setMobileShowEditor(true);
       window.setTimeout(() => editorRef.current?.focus(), 60);
     } catch (err) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể tạo ghi chú mới.'));
+      onShowToast?.(formatApiErrorMessage(err, activeText('Không thể tạo ghi chú mới.', 'Could not create a note.')));
     }
   };
 
@@ -521,7 +536,7 @@ function WorkspaceNotes({
         return [...mapped].sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
       });
     } catch (err) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể ghim ghi chú.'));
+      onShowToast?.(formatApiErrorMessage(err, activeText('Không thể ghim ghi chú.', 'Could not change the note pin.')));
     }
   };
 
@@ -546,12 +561,12 @@ function WorkspaceNotes({
           next.delete(note.id);
           return next;
         });
-        onShowToast?.('Đã khóa riêng tư ghi chú.');
+        onShowToast?.(activeText('Đã khóa riêng tư ghi chú.', 'Note locked for privacy.'));
       } else {
-        onShowToast?.('Đã tắt khóa riêng tư ghi chú.');
+        onShowToast?.(activeText('Đã tắt khóa riêng tư ghi chú.', 'Privacy lock turned off for this note.'));
       }
     } catch (err) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể thay đổi trạng thái khóa.'));
+      onShowToast?.(formatApiErrorMessage(err, activeText('Không thể thay đổi trạng thái khóa.', 'Could not change the privacy lock.')));
     }
   };
 
@@ -568,9 +583,9 @@ function WorkspaceNotes({
         setMobileShowEditor(false);
       }
       setDeleteTarget(null);
-      onShowToast?.('Đã xóa ghi chú.');
+      onShowToast?.(activeText('Đã xóa ghi chú.', 'Note deleted.'));
     } catch (err) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể xóa ghi chú.'));
+      onShowToast?.(formatApiErrorMessage(err, activeText('Không thể xóa ghi chú.', 'Could not delete the note.')));
     } finally {
       setIsDeleting(false);
     }
@@ -603,7 +618,8 @@ function WorkspaceNotes({
             <input
               type="text"
               className="notes-search-input"
-              placeholder="Tìm ghi chú..."
+              placeholder={tr('Tìm ghi chú...', 'Search notes…')}
+              aria-label={tr('Tìm ghi chú', 'Search notes')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
@@ -612,7 +628,7 @@ function WorkspaceNotes({
                 type="button"
                 className="notes-search-clear"
                 onClick={() => setSearchQuery('')}
-                aria-label="Xóa từ khóa tìm kiếm"
+                aria-label={tr('Xóa từ khóa tìm kiếm', 'Clear search')}
               >
                 <X size={13} />
               </button>
@@ -627,21 +643,21 @@ function WorkspaceNotes({
             onClick={handleCreateNote}
           >
             <Plus size={15} />
-            <span>Thêm ghi chú mới</span>
+            <span>{tr('Thêm ghi chú mới', 'Add a note')}</span>
           </button>
 
           {isLoading ? (
-            <div className="notes-empty-rail">Đang tải ghi chú...</div>
+            <div className="notes-empty-rail">{tr('Đang tải ghi chú...', 'Loading notes…')}</div>
           ) : loadError ? (
             <div className="notes-empty-rail">
-              <span>{loadError}</span>
+              <span role="alert">{formatApiErrorMessage(loadError.cause, tr('Không thể tải danh sách ghi chú.', 'Could not load notes.'))}</span>
               <button type="button" className="notes-tool-btn is-active" onClick={() => fetchNotes()}>
-                Thử lại
+                {tr('Thử lại', 'Try again')}
               </button>
             </div>
           ) : filteredNotes.length === 0 ? (
             <div className="notes-empty-rail">
-              <span>{searchQuery ? 'Không tìm thấy ghi chú phù hợp.' : 'Chưa có ghi chú nào.'}</span>
+              <span>{searchQuery ? tr('Không tìm thấy ghi chú phù hợp.', 'No matching notes.') : tr('Chưa có ghi chú nào.', 'No notes yet.')}</span>
             </div>
           ) : (
             filteredNotes.map((note) => {
@@ -668,7 +684,7 @@ function WorkspaceNotes({
                       )}
                       {note.isLocked && <EyeLockIcon locked={hiddenByLock} size={13} color={hiddenByLock ? '#ef4444' : '#0f766e'} />}
                       <span className="notes-list-item-title">
-                        {hiddenByLock ? 'Ghi chú riêng tư' : (note.title || 'Chưa có tiêu đề')}
+                        {hiddenByLock ? tr('Ghi chú riêng tư', 'Private note') : (note.title || tr('Chưa có tiêu đề', 'Untitled'))}
                       </span>
                     </div>
 
@@ -677,8 +693,8 @@ function WorkspaceNotes({
                         type="button"
                         className={`notes-item-icon-btn ${note.isPinned ? 'is-pinned' : ''}`}
                         onClick={() => void handleTogglePin(note)}
-                        title={note.isPinned ? 'Bỏ ghim' : 'Ghim ghi chú'}
-                        aria-label="Ghim ghi chú"
+                        title={note.isPinned ? tr('Bỏ ghim', 'Unpin note') : tr('Ghim ghi chú', 'Pin note')}
+                        aria-label={note.isPinned ? tr('Bỏ ghim', 'Unpin note') : tr('Ghim ghi chú', 'Pin note')}
                       >
                         <Pin size={13} />
                       </button>
@@ -686,8 +702,8 @@ function WorkspaceNotes({
                         type="button"
                         className="notes-item-icon-btn is-danger"
                         onClick={() => setDeleteTarget(note)}
-                        title="Xóa ghi chú"
-                        aria-label="Xóa ghi chú"
+                        title={tr('Xóa ghi chú', 'Delete note')}
+                        aria-label={tr('Xóa ghi chú', 'Delete note')}
                       >
                         <Trash2 size={13} />
                       </button>
@@ -696,13 +712,13 @@ function WorkspaceNotes({
 
                   <div className={`notes-list-item-snippet ${hiddenByLock ? 'is-locked-text' : ''}`}>
                     {hiddenByLock
-                      ? 'Nội dung đang được bảo vệ bằng mật khẩu riêng tư.'
-                      : (note.plainText || 'Ghi chú trống...')}
+                      ? tr('Nội dung đang được bảo vệ bằng mật khẩu riêng tư.', 'This content is protected by a privacy password.')
+                      : (note.plainText || tr('Ghi chú trống...', 'Empty note…'))}
                   </div>
 
                   <div className="notes-list-item-meta">
-                    <span>{formatDateDDMMYYYY(note.updatedAt)}</span>
-                    {note.isPinned && <span>Đã ghim</span>}
+                    <span>{formatNoteDate(note.updatedAt)}</span>
+                    {note.isPinned && <span>{tr('Đã ghim', 'Pinned')}</span>}
                   </div>
                 </div>
               );
@@ -717,14 +733,14 @@ function WorkspaceNotes({
           <div className="notes-empty-editor">
             <StickyNote size={42} strokeWidth={1.6} />
             <div>
-              <strong>Ghi chú cá nhân thông minh</strong>
+              <strong>{tr('Ghi chú cá nhân thông minh', 'Smart personal notes')}</strong>
               <p style={{ marginTop: 6, fontSize: '0.86rem' }}>
-                Lưu nhanh ý tưởng của bạn ở đây!
+                {tr('Lưu nhanh ý tưởng của bạn ở đây!', 'Capture your ideas here.')}
               </p>
             </div>
             <button type="button" className="notes-create-primary-btn" onClick={handleCreateNote}>
               <Plus size={16} />
-              <span>Tạo ghi chú đầu tiên</span>
+              <span>{tr('Tạo ghi chú đầu tiên', 'Create your first note')}</span>
             </button>
           </div>
         ) : (
@@ -738,11 +754,11 @@ function WorkspaceNotes({
                     className="notes-save-pill is-error"
                     onClick={() => void flushSave(selectedNote.id)}
                   >
-                    Lỗi lưu · Thử lại
+                    {tr('Lỗi lưu · Thử lại', 'Save failed · Try again')}
                   </button>
                 ) : (
                   <span className={`notes-save-pill ${saveState === 'saving' || saveState === 'dirty' ? 'is-saving' : ''}`}>
-                    {saveState === 'saving' ? 'Đang lưu...' : saveState === 'dirty' ? 'Chờ lưu...' : 'Đã lưu'}
+                    {saveState === 'saving' ? tr('Đang lưu...', 'Saving…') : saveState === 'dirty' ? tr('Chờ lưu...', 'Waiting to save…') : tr('Đã lưu', 'Saved')}
                   </span>
                 )}
 
@@ -751,17 +767,17 @@ function WorkspaceNotes({
                   className="notes-tool-btn notes-ai-summary-btn"
                   onClick={() => void handleSummarizeCurrentNote()}
                   disabled={isSelectedLocked || isSummarizingNote}
-                  title="Dùng SmartTask AI tóm tắt ghi chú này"
+                  title={tr('Dùng SmartTask AI tóm tắt ghi chú này', 'Summarize this note with SmartTask AI')}
                 >
                   {isSummarizingNote ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                  <span>AI Tóm tắt</span>
+                  <span>{isSummarizingNote && isEnglish ? 'Summarizing…' : tr('AI Tóm tắt', 'AI summary')}</span>
                 </button>
 
                 <button
                   type="button"
                   className={`notes-tool-btn ${selectedNote.isPinned ? 'is-active' : ''}`}
                   onClick={() => void handleTogglePin(selectedNote)}
-                  title={selectedNote.isPinned ? 'Bỏ ghim' : 'Ghim lên đầu'}
+                  title={selectedNote.isPinned ? tr('Bỏ ghim', 'Unpin note') : tr('Ghim lên đầu', 'Pin to top')}
                 >
                   <Pin size={15} />
                 </button>
@@ -772,10 +788,10 @@ function WorkspaceNotes({
                   onClick={() => void executeToggleLock(selectedNote)}
                   title={
                     isSelectedLocked
-                      ? 'Nhập mật khẩu để mở khóa'
+                      ? tr('Nhập mật khẩu để mở khóa', 'Enter password to unlock')
                       : selectedNote.isLocked
-                        ? 'Tắt khóa riêng tư'
-                        : 'Khóa riêng tư ghi chú'
+                        ? tr('Tắt khóa riêng tư', 'Turn off privacy lock')
+                        : tr('Khóa riêng tư ghi chú', 'Lock note for privacy')
                   }
                 >
                   <EyeLockIcon locked={isSelectedLocked} size={15} />
@@ -785,7 +801,7 @@ function WorkspaceNotes({
                   type="button"
                   className="notes-tool-btn is-danger"
                   onClick={() => setDeleteTarget(selectedNote)}
-                  title="Xóa ghi chú"
+                  title={tr('Xóa ghi chú', 'Delete note')}
                 >
                   <Trash2 size={15} />
                 </button>
@@ -796,7 +812,7 @@ function WorkspaceNotes({
                   type="button"
                   className="notes-tool-btn notes-mobile-back-btn"
                   onClick={() => setMobileShowEditor(false)}
-                  title="Quay lại danh sách"
+                  title={tr('Quay lại danh sách', 'Back to notes')}
                 >
                   <ChevronLeft size={16} />
                 </button>
@@ -807,11 +823,11 @@ function WorkspaceNotes({
                   value={draftFontFamily}
                   onChange={(e) => applyFontFamily(e.target.value)}
                   disabled={isSelectedLocked}
-                  title="Chọn font chữ"
-                  aria-label="Chọn font chữ"
+                  title={tr('Chọn font chữ', 'Choose a font')}
+                  aria-label={tr('Chọn font chữ', 'Choose a font')}
                 >
                   {FONT_FAMILIES.map((f) => (
-                    <option key={f.value} value={f.value}>{f.label}</option>
+                    <option key={f.value} value={f.value}>{f.value === 'Inter' ? tr(f.label, 'Inter (Default)') : f.label}</option>
                   ))}
                 </HoverSelect>
 
@@ -821,8 +837,8 @@ function WorkspaceNotes({
                   value={draftFontSize}
                   onChange={(e) => applyFontSizeToSelection(Number(e.target.value))}
                   disabled={isSelectedLocked}
-                  title="Cỡ chữ"
-                  aria-label="Cỡ chữ"
+                  title={tr('Cỡ chữ', 'Font size')}
+                  aria-label={tr('Cỡ chữ', 'Font size')}
                 >
                   {FONT_SIZES.map((sz) => (
                     <option key={sz} value={sz}>{sz}px</option>
@@ -837,7 +853,7 @@ function WorkspaceNotes({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyFormatCommand('bold')}
                   disabled={isSelectedLocked}
-                  title="In đậm (Ctrl+B)"
+                  title={tr('In đậm (Ctrl+B)', 'Bold (Ctrl+B)')}
                 >
                   <Bold size={14} />
                 </button>
@@ -847,7 +863,7 @@ function WorkspaceNotes({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyFormatCommand('italic')}
                   disabled={isSelectedLocked}
-                  title="In nghiêng (Ctrl+I)"
+                  title={tr('In nghiêng (Ctrl+I)', 'Italic (Ctrl+I)')}
                 >
                   <Italic size={14} />
                 </button>
@@ -857,7 +873,7 @@ function WorkspaceNotes({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyFormatCommand('underline')}
                   disabled={isSelectedLocked}
-                  title="Gạch chân (Ctrl+U)"
+                  title={tr('Gạch chân (Ctrl+U)', 'Underline (Ctrl+U)')}
                 >
                   <Underline size={14} />
                 </button>
@@ -867,7 +883,7 @@ function WorkspaceNotes({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyFormatCommand('strikeThrough')}
                   disabled={isSelectedLocked}
-                  title="Gạch ngang"
+                  title={tr('Gạch ngang', 'Strikethrough')}
                 >
                   <Strikethrough size={14} />
                 </button>
@@ -880,7 +896,7 @@ function WorkspaceNotes({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyFormatCommand('insertUnorderedList')}
                   disabled={isSelectedLocked}
-                  title="Danh sách chấm tròn"
+                  title={tr('Danh sách chấm tròn', 'Bulleted list')}
                 >
                   <List size={14} />
                 </button>
@@ -890,7 +906,7 @@ function WorkspaceNotes({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyFormatCommand('insertOrderedList')}
                   disabled={isSelectedLocked}
-                  title="Danh sách đánh số (1, 2, 3)"
+                  title={tr('Danh sách đánh số (1, 2, 3)', 'Numbered list (1, 2, 3)')}
                 >
                   <ListOrdered size={14} />
                 </button>
@@ -903,7 +919,7 @@ function WorkspaceNotes({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyFormatCommand('justifyLeft')}
                   disabled={isSelectedLocked}
-                  title="Căn trái"
+                  title={tr('Căn trái', 'Align left')}
                 >
                   <AlignLeft size={14} />
                 </button>
@@ -913,7 +929,7 @@ function WorkspaceNotes({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyFormatCommand('justifyCenter')}
                   disabled={isSelectedLocked}
-                  title="Căn giữa"
+                  title={tr('Căn giữa', 'Align center')}
                 >
                   <AlignCenter size={14} />
                 </button>
@@ -923,14 +939,14 @@ function WorkspaceNotes({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyFormatCommand('justifyRight')}
                   disabled={isSelectedLocked}
-                  title="Căn phải"
+                  title={tr('Căn phải', 'Align right')}
                 >
                   <AlignRight size={14} />
                 </button>
               </div>
 
               <div className="notes-tool-cluster">
-                <div className="notes-color-palette" title="Màu chữ vùng chọn">
+                <div className="notes-color-palette" title={tr('Màu chữ vùng chọn', 'Selected text color')}>
                   {TEXT_COLORS.map((c) => (
                     <button
                       key={c.value}
@@ -940,7 +956,7 @@ function WorkspaceNotes({
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => applyFormatCommand('foreColor', c.value)}
                       disabled={isSelectedLocked}
-                      title={c.label}
+                      title={tr(c.label, c.englishLabel)}
                     />
                   ))}
                 </div>
@@ -953,7 +969,7 @@ function WorkspaceNotes({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyFormatCommand('removeFormat')}
                   disabled={isSelectedLocked}
-                  title="Xóa định dạng vùng chọn"
+                  title={tr('Xóa định dạng vùng chọn', 'Clear selected text formatting')}
                 >
                   <RemoveFormatting size={14} />
                 </button>
@@ -963,7 +979,7 @@ function WorkspaceNotes({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyFormatCommand('undo')}
                   disabled={isSelectedLocked}
-                  title="Hoàn tác"
+                  title={tr('Hoàn tác', 'Undo')}
                 >
                   <Undo2 size={14} />
                 </button>
@@ -973,7 +989,7 @@ function WorkspaceNotes({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyFormatCommand('redo')}
                   disabled={isSelectedLocked}
-                  title="Làm lại"
+                  title={tr('Làm lại', 'Redo')}
                 >
                   <Redo2 size={14} />
                 </button>
@@ -985,7 +1001,7 @@ function WorkspaceNotes({
                 <div className="notes-summary-drawer-head">
                   <div className="notes-summary-drawer-title">
                     <Sparkles size={15} />
-                    <span>Tổng hợp AI</span>
+                    <span>{tr('Tổng hợp AI', 'AI summary')}</span>
                     {noteSummaryResult.modelUsed && noteSummaryResult.modelUsed !== 'none' && (
                       <span className="notes-summary-model-pill">{noteSummaryResult.modelUsed}</span>
                     )}
@@ -996,27 +1012,31 @@ function WorkspaceNotes({
                       className="notes-summary-action-btn is-primary"
                       onClick={handleInsertSummaryIntoNote}
                     >
-                      Chèn vào ghi chú
+                      {tr('Chèn vào ghi chú', 'Insert into note')}
                     </button>
                     <button
                       type="button"
                       className="notes-summary-action-btn"
-                      onClick={() => {
+                      onClick={async () => {
                         const text = [
                           noteSummaryResult.summary,
                           ...noteSummaryResult.keyPoints.map((k) => `- ${k}`),
                         ].join('\n');
-                        void navigator.clipboard?.writeText(text);
-                        onShowToast?.('Đã sao chép bản tóm tắt AI.');
+                        try {
+                          await navigator.clipboard.writeText(text);
+                          onShowToast?.(activeText('Đã sao chép bản tóm tắt AI.', 'AI summary copied.'));
+                        } catch {
+                          onShowToast?.(activeText('Không thể sao chép bản tóm tắt AI.', 'Could not copy the AI summary.'));
+                        }
                       }}
                     >
-                      <Copy size={13} /> Sao chép
+                      <Copy size={13} /> {tr('Sao chép', 'Copy')}
                     </button>
                     <button
                       type="button"
                       className="notes-item-icon-btn"
                       onClick={() => setShowSummaryDrawer(false)}
-                      aria-label="Đóng bản tóm tắt AI"
+                      aria-label={tr('Đóng bản tóm tắt AI', 'Close AI summary')}
                     >
                       <X size={14} />
                     </button>
@@ -1039,10 +1059,10 @@ function WorkspaceNotes({
                   <EyeLockIcon locked size={28} />
                 </div>
                 <strong style={{ fontSize: '1.05rem', color: 'var(--text-primary)' }}>
-                  Ghi chú đang được khóa riêng tư
+                  {tr('Ghi chú đang được khóa riêng tư', 'This note is locked for privacy')}
                 </strong>
                 <p style={{ maxWidth: 360, fontSize: '0.86rem' }}>
-                  Nhập mật khẩu tài khoản để xem và chỉnh sửa nội dung ghi chú này.
+                  {tr('Nhập mật khẩu tài khoản để xem và chỉnh sửa nội dung ghi chú này.', 'Enter your account password to view and edit this note.')}
                 </p>
                 <button
                   type="button"
@@ -1050,7 +1070,7 @@ function WorkspaceNotes({
                   onClick={() => setUnlockTargetId(selectedNote.id)}
                 >
                   <EyeLockIcon locked size={15} color="#ffffff" />
-                  <span>Mở khóa ghi chú</span>
+                  <span>{tr('Mở khóa ghi chú', 'Unlock note')}</span>
                 </button>
               </div>
             ) : (
@@ -1059,7 +1079,8 @@ function WorkspaceNotes({
                   <input
                     type="text"
                     className="notes-title-input"
-                    placeholder="Tiêu đề ghi chú..."
+                    placeholder={tr('Tiêu đề ghi chú...', 'Note title…')}
+                    aria-label={tr('Tiêu đề ghi chú', 'Note title')}
                     value={draftTitle}
                     maxLength={255}
                     onChange={(e) => {
@@ -1070,12 +1091,14 @@ function WorkspaceNotes({
                   />
                   <div className="notes-editor-subbar">
                     <span>
-                      {plainStats.words} từ · {plainStats.chars} ký tự · Cập nhật {formatDateDDMMYYYY(selectedNote.updatedAt)}
+                      {isEnglish
+                        ? `${englishNoteCount.format(plainStats.words)} ${plainStats.words === 1 ? 'word' : 'words'} · ${englishNoteCount.format(plainStats.chars)} ${plainStats.chars === 1 ? 'character' : 'characters'} · Updated ${formatNoteDate(selectedNote.updatedAt)}`
+                        : `${plainStats.words} từ · ${plainStats.chars} ký tự · Cập nhật ${formatNoteDate(selectedNote.updatedAt)}`}
                     </span>
-                    <div className="notes-tag-dots" title="Màu nhãn ghi chú">
+                    <div className="notes-tag-dots" title={tr('Màu nhãn ghi chú', 'Note label color')}>
                       {NOTE_TAG_COLORS.map((tag) => (
                         <button
-                          key={tag.label}
+                          key={tag.value ?? 'none'}
                           type="button"
                           className={`notes-tag-dot-btn ${draftColorTag === tag.value ? 'is-selected' : ''}`}
                           style={{
@@ -1086,7 +1109,7 @@ function WorkspaceNotes({
                             setDraftColorTag(tag.value);
                             scheduleAutoSave({ colorTag: tag.value });
                           }}
-                          title={tag.label}
+                          title={tr(tag.label, tag.englishLabel)}
                         />
                       ))}
                     </div>
@@ -1098,8 +1121,11 @@ function WorkspaceNotes({
                     ref={editorRef}
                     className="notes-editor-content"
                     contentEditable
+                    role="textbox"
+                    aria-multiline="true"
+                    aria-label={tr('Nội dung ghi chú', 'Note content')}
                     suppressContentEditableWarning
-                    data-placeholder="Viết ghi chú của bạn tại đây... (Hỗ trợ Ctrl+B, Ctrl+I, Ctrl+U, danh sách đánh số)"
+                    data-placeholder={tr('Viết ghi chú của bạn tại đây... (Hỗ trợ Ctrl+B, Ctrl+I, Ctrl+U, danh sách đánh số)', 'Write your note here… (Supports Ctrl+B, Ctrl+I, Ctrl+U, and numbered lists)')}
                     style={{
                       fontFamily: `'${draftFontFamily}', 'Inter', sans-serif`,
                       fontSize: `${draftFontSize}px`,
@@ -1158,9 +1184,9 @@ function WorkspaceNotes({
             try {
               const updated = await noteService.toggleLockNote(targetId, true);
               commitNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-              onShowToast?.('Đã liên kết mật khẩu SmartTask và khóa ghi chú!');
+              onShowToast?.(activeText('Đã liên kết mật khẩu SmartTask và khóa ghi chú!', 'SmartTask password linked and note locked!'));
             } catch (err) {
-              onShowToast?.(formatApiErrorMessage(err, 'Không thể khóa ghi chú.'));
+              onShowToast?.(formatApiErrorMessage(err, activeText('Không thể khóa ghi chú.', 'Could not lock the note.')));
             }
           }
         }}
@@ -1168,10 +1194,13 @@ function WorkspaceNotes({
 
       <ConfirmModal
         isOpen={deleteTarget !== null}
-        title="Xóa ghi chú"
-        message={`Bạn có chắc muốn xóa ghi chú "${deleteTarget?.title || 'Chưa có tiêu đề'}"?`}
-        confirmText="Xóa ghi chú"
-        cancelText="Hủy bỏ"
+        title={tr('Xóa ghi chú', 'Delete note')}
+        message={tr(
+          `Bạn có chắc muốn xóa ghi chú "${deleteTarget?.title || 'Chưa có tiêu đề'}"?`,
+          `Are you sure you want to delete the note "${deleteTarget?.title || 'Untitled'}"?`
+        )}
+        confirmText={tr('Xóa ghi chú', 'Delete note')}
+        cancelText={tr('Hủy bỏ', 'Cancel')}
         isDanger
         isLoading={isDeleting}
         onConfirm={handleConfirmDelete}

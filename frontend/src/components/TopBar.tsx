@@ -18,6 +18,7 @@ import {
 } from '../services/locationService';
 import { TimeBlock } from '../types';
 import { TeamIssueItem } from '../services/teamWorkspaceService';
+import { formatApiErrorMessage } from '../utils/apiErrorHandler';
 import { matchesSearch } from '../utils/vietnameseSearch';
 import { getStoredTimezone, getTimezoneOption } from '../utils/timezones';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -55,6 +56,8 @@ interface UnifiedSearchItem {
   isDone: boolean;
 }
 
+const englishTopBarCount = new Intl.NumberFormat('en-GB');
+
 function formatLiveClock(date: Date, timeZone: string, isEnglish: boolean): string {
   const tzOpt = getTimezoneOption(timeZone);
   const locale = isEnglish ? 'en-GB' : 'vi-VN';
@@ -91,10 +94,12 @@ export default function TopBar({
   workspaceScope = 'PERSONAL',
   isPrivacyUnlocked = false,
   unlockedScheduleIds,
-  workspaceName = 'Không gian cá nhân',
-  activeNavTitle = 'Lịch của tôi',
+  workspaceName,
+  activeNavTitle,
 }: TopBarProps) {
   const { t, isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
+  const formatCount = (count: number) => isEnglish ? englishTopBarCount.format(count) : String(count);
   const isTeamScope = workspaceScope === 'TEAM';
   const [userTimezone, setUserTimezone] = useState<string>(() => getStoredTimezone());
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
@@ -119,7 +124,7 @@ export default function TopBar({
   } = useModalAnimation(isLocationPopoverOpen, 190);
   const [manualAreaInput, setManualAreaInput] = useState('');
   const [isSavingManualArea, setIsSavingManualArea] = useState(false);
-  const [manualAreaError, setManualAreaError] = useState('');
+  const [manualAreaError, setManualAreaError] = useState<{ cause: unknown } | null>(null);
   const isMountedRef = useRef(true);
   const isLocatingRef = useRef(false);
   const geoPermSeqRef = useRef(0);
@@ -284,7 +289,7 @@ export default function TopBar({
     const manualSeq = ++manualPosSeqRef.current;
     isLocatingRef.current = true;
     setIsLocating(true);
-    setManualAreaError('');
+    setManualAreaError(null);
     const minDelay = new Promise<void>((resolve) => setTimeout(resolve, 400));
     try {
       const [coords] = await Promise.all([
@@ -339,7 +344,7 @@ export default function TopBar({
     const hasActiveArea = Boolean(hasManualCoords && geoAreaName) || (geoState === 'granted' && geoIssue === null);
     const hasKnownProblem = geoIssue !== null || geoState === 'denied' || geoState === 'unsupported';
     if (hasActiveArea || hasKnownProblem) {
-      setManualAreaError('');
+      setManualAreaError(null);
       setIsLocationPopoverOpen((prev) => !prev);
       return;
     }
@@ -351,7 +356,7 @@ export default function TopBar({
     const query = manualAreaInput.trim();
     if (!query || isSavingManualArea) return;
     setIsSavingManualArea(true);
-    setManualAreaError('');
+    setManualAreaError(null);
     try {
       const coords = await locationService.setManualArea(query);
       if (!isMountedRef.current) return;
@@ -361,14 +366,9 @@ export default function TopBar({
       setGeoNativeDetail('');
       setManualAreaInput('');
       setIsLocationPopoverOpen(false);
-    } catch (err: any) {
+    } catch (err) {
       if (!isMountedRef.current) return;
-      setManualAreaError(
-        err?.response?.data?.message ||
-          (isEnglish
-            ? 'Could not find this area. Try a clearer district/city name.'
-            : 'Không tìm thấy khu vực này. Hãy nhập rõ phường/quận hoặc tỉnh/thành.')
-      );
+      setManualAreaError({ cause: err });
     } finally {
       if (isMountedRef.current) {
         setIsSavingManualArea(false);
@@ -392,10 +392,11 @@ export default function TopBar({
     if (!value) return isEnglish ? 'Unscheduled' : 'Chưa có hạn';
     const date = new Date(value);
     if (!Number.isFinite(date.getTime())) return isEnglish ? 'Unscheduled' : 'Chưa có hạn';
-    const dateText = new Intl.DateTimeFormat('vi-VN', {
-      day: '2-digit', month: '2-digit', year: 'numeric',
+    const locale = isEnglish ? 'en-GB' : 'vi-VN';
+    const dateText = new Intl.DateTimeFormat(locale, {
+      day: '2-digit', month: isEnglish ? 'short' : '2-digit', year: 'numeric',
     }).format(date);
-    const timeText = new Intl.DateTimeFormat('vi-VN', {
+    const timeText = new Intl.DateTimeFormat(locale, {
       hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     }).format(date);
     return `${dateText} · ${timeText}`;
@@ -633,19 +634,17 @@ export default function TopBar({
     return () => window.removeEventListener('smarttask:timezone-changed', onTzChanged);
   }, []);
 
-  // Live Clock respecting user's selected timezone & language
-  const [timeText, setTimeText] = useState(() => formatLiveClock(new Date(), userTimezone, isEnglish));
+  // Keep the tick independent of display settings and notification animation timing.
+  const [clockDate, setClockDate] = useState(() => new Date());
+  const timeText = useMemo(() => formatLiveClock(clockDate, userTimezone, isEnglish), [clockDate, userTimezone, isEnglish]);
 
   useEffect(() => {
-    setTimeText(formatLiveClock(new Date(), userTimezone, isEnglish));
-    const interval = setInterval(() => {
-      setTimeText(formatLiveClock(new Date(), userTimezone, isEnglish));
-    }, 15000);
+    const interval = setInterval(() => setClockDate(new Date()), 15000);
     return () => {
       clearInterval(interval);
       if (notifTimerRef.current) clearTimeout(notifTimerRef.current);
     };
-  }, [userTimezone, isEnglish]);
+  }, []);
 
   // Close notification dropdown when clicking outside
   useEffect(() => {
@@ -664,13 +663,18 @@ export default function TopBar({
     ? (isEnglish ? 'Search team tasks, schedules...' : 'Tìm kiếm công việc, lịch nhóm...')
     : (isEnglish ? 'Search personal tasks, events...' : 'Tìm công việc, lịch hẹn cá nhân...');
 
+  const notificationLabel = tr('Thông báo', 'Notifications');
+  const unreadLabel = tr(`${unreadCount} thông báo chưa đọc`,
+    `${formatCount(unreadCount)} unread ${unreadCount === 1 ? 'notification' : 'notifications'}`);
+  const manageNotificationsLabel = tr('Quản lý thông báo', 'Manage notifications');
+
   return (
     <header className="top-bar top-bar-pill">
       {/* ── Left: Breadcrumb ── */}
       <div className="breadcrumb">
-        <span className="breadcrumb-ws">{workspaceName}</span>
+        <span className="breadcrumb-ws">{workspaceName ?? (isTeamScope ? tr('Không gian nhóm', 'Team workspace') : tr('Không gian cá nhân', 'Personal workspace'))}</span>
         <ChevronRight size={13} className="breadcrumb-sep" />
-        <span className="breadcrumb-current">{activeNavTitle}</span>
+        <span className="breadcrumb-current">{activeNavTitle ?? tr('Lịch của tôi', 'My calendar')}</span>
       </div>
 
       {/* ── Center: Scoped Pill Search ── */}
@@ -680,6 +684,7 @@ export default function TopBar({
           <input
             type="text"
             placeholder={searchPlaceholder}
+            aria-label={isTeamScope ? tr('Tìm công việc nhóm', 'Search team tasks') : tr('Tìm công việc cá nhân', 'Search personal tasks')}
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             onFocus={() => searchQuery.trim() && setIsSearchOpen(true)}
@@ -687,7 +692,9 @@ export default function TopBar({
             role="combobox"
             aria-autocomplete="list"
             aria-expanded={isSearchOpen && !!searchQuery.trim()}
-            aria-controls="task-search-results"
+            aria-controls={isSearchDropdownMounted ? 'task-search-results' : undefined}
+            aria-activedescendant={isSearchOpen && isSearchDropdownVisible && visibleSearchResults[activeSearchIndex]
+              ? `task-search-result-${visibleSearchResults[activeSearchIndex].id}` : undefined}
           />
           {searchQuery && (
             <button
@@ -704,7 +711,7 @@ export default function TopBar({
               className={`task-search-dropdown${isSearchDropdownVisible ? ' is-visible' : ''}`}
               id="task-search-results"
               role="listbox"
-              aria-label={isTeamScope ? 'Kết quả công việc nhóm' : 'Kết quả công việc cá nhân'}
+              aria-label={isTeamScope ? tr('Kết quả công việc nhóm', 'Team task results') : tr('Kết quả công việc cá nhân', 'Personal task results')}
               aria-hidden={!isSearchDropdownVisible}
             >
               {isSearchOpen && (
@@ -715,13 +722,14 @@ export default function TopBar({
                         ? (isEnglish ? 'Team tasks' : 'Công việc trong nhóm')
                         : (isEnglish ? 'Personal tasks' : 'Công việc cá nhân')}
                     </span>
-                    <span>{searchResults.length}</span>
+                    <span>{formatCount(searchResults.length)}</span>
                   </div>
                   {searchResults.length ? (
                     visibleSearchResults.map((item, index) => (
                       <button
                         type="button"
                         key={item.id}
+                        id={`task-search-result-${item.id}`}
                         className={`task-search-result${index === activeSearchIndex ? ' is-active' : ''}`}
                         role="option"
                         aria-selected={index === activeSearchIndex}
@@ -756,7 +764,7 @@ export default function TopBar({
                   {searchResults.length > 8 && (
                     <div className="task-search-more">
                       {isEnglish
-                        ? `Showing 8 of ${searchResults.length} results`
+                        ? `Showing 8 of ${formatCount(searchResults.length)} results`
                         : `Hiển thị 8 trong ${searchResults.length} kết quả`}
                     </div>
                   )}
@@ -827,7 +835,9 @@ export default function TopBar({
                 onClick={handleLocationPillClick}
                 disabled={isLocating}
                 title={locationBtnTitle}
-                aria-label="Cấp quyền vị trí hiện tại"
+                aria-label={locationBtnTitle}
+                aria-haspopup="dialog"
+                aria-expanded={isLocationPopoverOpen}
               >
                 {isLocating ? (
                   <>
@@ -890,7 +900,7 @@ export default function TopBar({
             <div
               className={`topbar-location-popover${isLocationPopoverClosing ? ' is-exiting' : ''}`}
               role="dialog"
-              aria-label="Thiết lập vị trí hiện tại"
+              aria-label={tr('Thiết lập vị trí hiện tại', 'Location settings')}
             >
               <div className="topbar-location-popover-head">
                 <span className="topbar-location-popover-title">
@@ -900,7 +910,7 @@ export default function TopBar({
                   type="button"
                   className="topbar-location-popover-close"
                   onClick={() => setIsLocationPopoverOpen(false)}
-                  aria-label="Đóng"
+                  aria-label={tr('Đóng', 'Close')}
                 >
                   <X size={13} />
                 </button>
@@ -930,7 +940,7 @@ export default function TopBar({
                         : (isEnglish
                             ? 'Automatic GPS is unavailable here. Enter your area below.'
                             : 'Định vị tự động không khả dụng. Hãy nhập khu vực bên dưới.')}
-                  {geoNativeDetail ? ` (${geoNativeDetail})` : ''}
+                  {!isEnglish && geoNativeDetail ? ` (${geoNativeDetail})` : ''}
                 </div>
               )}
 
@@ -938,9 +948,10 @@ export default function TopBar({
                 <input
                   type="text"
                   className="topbar-location-input"
+                  aria-label={tr('Khu vực tìm kiếm', 'Search area')}
                   placeholder={
                     isEnglish
-                      ? 'e.g. District 1, HCMC or Dong Hoa, Di An'
+                      ? 'e.g. District 1, HCMC or Đông Hòa, Dĩ An'
                       : 'VD: Đông Hòa, Dĩ An hoặc Quận 1, TP.HCM'
                   }
                   value={manualAreaInput}
@@ -955,14 +966,17 @@ export default function TopBar({
                   <Search size={13} />
                   <span>
                     {isSavingManualArea
-                      ? (isEnglish ? 'Searching...' : 'Đang tìm...')
+                      ? (isEnglish ? 'Searching…' : 'Đang tìm...')
                       : (isEnglish ? 'Search & apply' : 'Tìm kiếm và áp dụng')}
                   </span>
                 </button>
               </form>
 
               {manualAreaError && (
-                <div className="topbar-location-error">{manualAreaError}</div>
+                <div className="topbar-location-error" role="alert">{formatApiErrorMessage(manualAreaError.cause, tr(
+                  'Không tìm thấy khu vực này. Hãy nhập rõ phường/quận hoặc tỉnh/thành.',
+                  'Could not find this area. Try a clearer ward, district, or city name.'
+                ))}</div>
               )}
 
               <button
@@ -988,15 +1002,18 @@ export default function TopBar({
         >
           <button
             className="icon-btn top-bar-bell-btn"
-            title={unreadCount > 0 ? `Quản lý thông báo (${unreadCount} chưa đọc)` : 'Quản lý thông báo'}
-            aria-label="Thông báo"
+            title={unreadCount > 0 ? tr(
+              `${manageNotificationsLabel} (${unreadCount} chưa đọc)`,
+              `${manageNotificationsLabel} (${formatCount(unreadCount)} unread)`
+            ) : manageNotificationsLabel}
+            aria-label={unreadCount > 0 ? `${notificationLabel} · ${unreadLabel}` : notificationLabel}
             onClick={() => setIsNotificationOpen(!isNotificationOpen)}
           >
             <Bell size={16} />
             {unreadCount > 0 && (
               <span
                 className="notification-dot"
-                title={`${unreadCount} thông báo chưa đọc`}
+                title={unreadLabel}
               >
                 {unreadCount > 99 ? '99+' : unreadCount}
               </span>

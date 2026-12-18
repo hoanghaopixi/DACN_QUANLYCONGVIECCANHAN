@@ -1,4 +1,5 @@
 import { Sun, Moon } from 'lucide-react';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface ThemeToggleProps {
   theme: 'light' | 'dark';
@@ -8,12 +9,16 @@ interface ThemeToggleProps {
 export default function ThemeToggle({ theme, onToggle }: ThemeToggleProps) {
   const isDark = theme === 'dark';
 
+  const { isEnglish } = useLanguage();
+  const label = isDark
+    ? (isEnglish ? 'Switch to light theme' : 'Chuyển sang Giao diện Sáng')
+    : (isEnglish ? 'Switch to dark theme' : 'Chuyển sang Giao diện Tối');
   return (
     <button
       onClick={onToggle}
       className={`theme-toggle-btn ${isDark ? 'dark' : 'light'}`}
-      title={isDark ? 'Chuyển sang Giao diện Sáng' : 'Chuyển sang Giao diện Tối'}
-      aria-label="Toggle theme"
+      title={label}
+      aria-label={label}
     >
       <div className="toggle-track">
         <div className="track-icon track-sun">

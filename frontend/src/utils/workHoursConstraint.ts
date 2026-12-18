@@ -1,3 +1,5 @@
+import { isEnglishActive } from '../i18n/locale';
+
 /**
  * Tiện ích kiểm tra ràng buộc giờ làm việc & khoảng nghỉ theo thiết lập người dùng.
  * Hỗ trợ hiển thị cảnh báo: "Bạn có muốn tạo việc làm ngoài giờ nghỉ?"
@@ -6,6 +8,7 @@
 export interface WorkHoursValidationResult {
   isOutsideWorkHours: boolean;
   reason?: string;
+  reasonForLanguage: (isEnglish: boolean) => string;
   promptTitle: string;
   promptMessage: string;
   workStart: string;
@@ -98,6 +101,7 @@ export function checkWorkHoursConstraint(
 
   let isOutside = false;
   let reason = '';
+  let reasonEn = '';
 
   const isPersonalOrLeisure = categoryType === 'HEALTH' || categoryType === 'ENTERTAINMENT';
 
@@ -107,13 +111,16 @@ export function checkWorkHoursConstraint(
     if (taskStartMin < 300) { // Trước 05:00 sáng
       isOutside = true;
       reason = 'Lịch trình diễn ra vào sáng rất sớm (trước 05:00 sáng).';
+      reasonEn = "This event starts very early (before 05:00).";
     } else if (taskEndMin > 1350) { // Sau 22:30 đêm
       isOutside = true;
       reason = 'Lịch trình diễn ra khá muộn vào ban đêm (sau 22:30). Bạn nhớ dành thời gian ngủ đủ giấc nhé.';
+      reasonEn = "This event runs late at night (after 22:30). Remember to get enough sleep.";
     } else if (taskStartMin < lunchEndMin && taskEndMin > lunchStartMin && categoryType === 'HEALTH') {
       // Tập thể dục vào đúng 12:00 - 13:00 trưa
       isOutside = true;
       reason = `Thời gian vận động rơi vào giờ nghỉ trưa (${lunchStart} – ${lunchEnd}).`;
+      reasonEn = `This activity overlaps your lunch break (${lunchStart} – ${lunchEnd}).`;
     }
   } else {
     // Đối với WORK và STUDY (Công việc & Học tập chính):
@@ -122,30 +129,39 @@ export function checkWorkHoursConstraint(
       isOutside = true;
       const taskEndStr = `${String(Math.floor(taskEndMin / 60)).padStart(2, '0')}:${String(taskEndMin % 60).padStart(2, '0')}`;
       reason = `Công việc kết thúc lúc ${taskEndStr}, sau khung giờ làm việc thông thường (${workEnd}).`;
+      reasonEn = `The task ends at ${taskEndStr}, after your normal working hours (${workEnd}).`;
     }
     // 2. Bắt đầu trước giờ làm việc
     else if (taskStartMin < workStartMin) {
       isOutside = true;
       const taskStartStr = `${String(Math.floor(taskStartMin / 60)).padStart(2, '0')}:${String(taskStartMin % 60).padStart(2, '0')}`;
       reason = `Công việc bắt đầu lúc ${taskStartStr}, sớm hơn giờ làm việc thông thường (${workStart}).`;
+      reasonEn = `The task starts at ${taskStartStr}, before your normal working hours (${workStart}).`;
     }
     // 3. Trùng giờ nghỉ trưa
     else if (taskStartMin < lunchEndMin && taskEndMin > lunchStartMin) {
       isOutside = true;
       reason = `Công việc rơi vào khung giờ nghỉ trưa (${lunchStart} – ${lunchEnd}).`;
+      reasonEn = `The task overlaps your lunch break (${lunchStart} – ${lunchEnd}).`;
     }
     // 4. Ngày nghỉ cuối tuần (T7, CN) cho công việc
     else if (!isWorkingDay && isWeekend && categoryType === 'WORK') {
       isOutside = true;
       reason = 'Hôm nay là ngày nghỉ cuối tuần. Bạn có muốn xếp thêm việc làm không?';
+      reasonEn = "This is a weekend day. Do you want to schedule work anyway?";
     }
   }
 
+  const isEnglish = isEnglishActive();
+  const reasonForLanguage = (english: boolean) => english ? reasonEn : reason;
   return {
     isOutsideWorkHours: isOutside,
-    reason,
-    promptTitle: 'Lưu ý về thời gian',
-    promptMessage: isOutside ? 'Bạn có muốn tiếp tục lưu lịch vào khung giờ này không?' : '',
+    reason: reasonForLanguage(isEnglish),
+    reasonForLanguage,
+    promptTitle: isEnglish ? 'Scheduling warning' : 'Lưu ý về thời gian',
+    promptMessage: isOutside
+      ? (isEnglish ? 'Do you want to save the schedule in this time slot anyway?' : 'Bạn có muốn tiếp tục lưu lịch vào khung giờ này không?')
+      : '',
     workStart,
     workEnd,
     lunchStart,

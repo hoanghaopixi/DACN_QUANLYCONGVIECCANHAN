@@ -92,6 +92,10 @@ function createTab(shared) {
       }
       return {
         useLanguage: () => ({ t: (k) => k, isEnglish: false }),
+        isEnglishActive: () => false,
+        localizeNotificationText: (item) => ({ title: item.title, message: item.message }),
+        localizeBuiltInCategory: (s) => s,
+        localizeBuiltInWorkspace: (s) => s,
         realtimeService: { subscribe: () => () => {} },
         useModalAnimation: (open) => ({ shouldRender: open }),
         formatApiErrorMessage: (_, s) => s,

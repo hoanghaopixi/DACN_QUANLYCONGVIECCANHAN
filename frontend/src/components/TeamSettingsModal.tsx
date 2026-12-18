@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { getTeamLabels, useTeamTranslation } from './teamWorkspaceUtils';
 import { createPortal } from 'react-dom';
 import { X, Loader2, Save, Trash2, LogOut, Settings, Crown, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { TeamWorkspaceSummary, teamWorkspaceService } from '../services/teamWorkspaceService';
@@ -25,6 +26,8 @@ export default function TeamSettingsModal({
   onRequestLeaveWorkspace,
   onShowToast,
 }: TeamSettingsModalProps) {
+  const { tr } = useTeamTranslation();
+  const { roles } = getTeamLabels(tr);
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 200);
   const [name, setName] = useState(workspace.name);
   const [projectKey, setProjectKey] = useState(workspace.projectKey);
@@ -61,12 +64,12 @@ export default function TeamSettingsModal({
       onUpdated(updated);
       onShowToast?.(
         next
-          ? `Đã bật quyền Trợ lý AI cho nhóm "${updated.name}".`
-          : `Đã khóa quyền Trợ lý AI đối với nhóm "${updated.name}".`,
+          ? tr(`Đã bật quyền Trợ lý AI cho nhóm "${updated.name}".`, `Enabled AI Assistant access for "${updated.name}".`)
+          : tr(`Đã khóa quyền Trợ lý AI đối với nhóm "${updated.name}".`, `Disabled AI Assistant access for "${updated.name}".`),
       );
     } catch (err: any) {
       setAiAllowed(!next);
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể cập nhật quyền AI của nhóm.'));
+      onShowToast?.(formatApiErrorMessage(err, tr('Không thể cập nhật quyền AI của nhóm.', 'Could not update AI Assistant access for this team.')));
     } finally {
       setIsUpdatingAi(false);
     }
@@ -78,10 +81,10 @@ export default function TeamSettingsModal({
     try {
       const updated = await teamWorkspaceService.transferOwnership(workspace.id, Number(transferTargetId));
       onUpdated(updated);
-      onShowToast?.('Đã chuyển nhượng quyền Trưởng nhóm thành công.');
+      onShowToast?.(tr('Đã chuyển nhượng quyền Trưởng nhóm thành công.', 'Transferred team ownership.'));
       onClose();
     } catch (err: any) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể chuyển quyền Trưởng nhóm.'));
+      onShowToast?.(formatApiErrorMessage(err, tr('Không thể chuyển quyền Trưởng nhóm.', 'Could not transfer team ownership.')));
     } finally {
       setIsTransferring(false);
     }
@@ -93,15 +96,15 @@ export default function TeamSettingsModal({
     e.preventDefault();
     if (!canEdit || !name.trim() || isSaving) return;
     if (name.trim().length > 100) {
-      onShowToast?.('Tên dự án / nhóm không được vượt quá 100 ký tự.');
+      onShowToast?.(tr('Tên dự án / nhóm không được vượt quá 100 ký tự.', 'The project or team name cannot exceed 100 characters.'));
       return;
     }
     if (projectKey.trim() && projectKey.trim().length < 2) {
-      onShowToast?.('Mã dự án cần tối thiểu 2 ký tự chữ hoặc số.');
+      onShowToast?.(tr('Mã dự án cần tối thiểu 2 ký tự chữ hoặc số.', 'The project key needs at least two letters or digits.'));
       return;
     }
     if (description.trim().length > 500) {
-      onShowToast?.('Mô tả nhóm không được vượt quá 500 ký tự.');
+      onShowToast?.(tr('Mô tả nhóm không được vượt quá 500 ký tự.', 'The team description cannot exceed 500 characters.'));
       return;
     }
     setIsSaving(true);
@@ -112,10 +115,10 @@ export default function TeamSettingsModal({
         description: description.trim(),
       });
       onUpdated(updated);
-      onShowToast?.(`Đã lưu thông tin dự án nhóm "${updated.name}" (${updated.projectKey}).`);
+      onShowToast?.(tr(`Đã lưu thông tin dự án nhóm "${updated.name}" (${updated.projectKey}).`, `Saved team workspace "${updated.name}" (${updated.projectKey}).`));
       onClose();
     } catch (err: any) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể cập nhật thông tin nhóm.'));
+      onShowToast?.(formatApiErrorMessage(err, tr('Không thể cập nhật thông tin nhóm.', 'Could not update the team workspace.')));
     } finally {
       setIsSaving(false);
     }
@@ -130,7 +133,7 @@ export default function TeamSettingsModal({
         className={`team-modal team-settings-modal${isClosing ? ' is-closing' : ''}`}
         role="dialog"
         aria-modal="true"
-        aria-label="Cài đặt không gian nhóm"
+        aria-label={tr('Cài đặt không gian nhóm', 'Team workspace settings')}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="team-modal-header">
@@ -140,14 +143,14 @@ export default function TeamSettingsModal({
             </div>
             <div>
               <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 700, color: 'var(--text)' }}>
-                Cài đặt không gian nhóm
+                {tr('Cài đặt không gian nhóm', 'Team workspace settings')}
               </h3>
               <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
-                Vai trò của bạn: {isOwner ? 'Trưởng nhóm' : workspace.myRole === 'ADMIN' ? 'Phó nhóm' : 'Thành viên'}
+                {tr('Vai trò của bạn: ', 'Your role: ')}{isOwner ? roles.OWNER : workspace.myRole === 'ADMIN' ? roles.ADMIN : roles.MEMBER}
               </span>
             </div>
           </div>
-          <button type="button" className="team-col-add-btn" onClick={onClose} aria-label="Đóng">
+          <button type="button" className="team-col-add-btn" onClick={onClose} aria-label={tr('Đóng', 'Close')}>
             <X size={16} />
           </button>
         </div>
@@ -156,43 +159,46 @@ export default function TeamSettingsModal({
           <div className="team-modal-body">
             <div className="team-modal-grid-2">
               <div className="team-form-field">
-                <label className="team-form-label">Tên dự án / nhóm *</label>
+                <label className="team-form-label" htmlFor="team-settings-name">{tr('Tên dự án / nhóm *', 'Project / team name *')}</label>
                 <input
                   type="text"
                   required
                   maxLength={100}
                   disabled={!canEdit}
                   className="team-form-input"
+                  id="team-settings-name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="VD: Đồ án Chuyên ngành"
+                  placeholder={tr('VD: Đồ án Chuyên ngành', 'e.g. Capstone project')}
                 />
               </div>
 
               <div className="team-form-field">
-                <label className="team-form-label">Mã dự án (tiền tố mã việc)</label>
+                <label className="team-form-label" htmlFor="team-settings-key">{tr('Mã dự án (tiền tố mã việc)', 'Project key (work item prefix)')}</label>
                 <input
                   type="text"
                   maxLength={8}
                   disabled={!canEdit}
                   className="team-form-input"
+                  id="team-settings-key"
                   value={projectKey}
                   onChange={(e) => setProjectKey(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
-                  placeholder="VD: SMT"
+                  placeholder={tr('VD: SMT', 'e.g. SMT')}
                 />
               </div>
             </div>
 
             <div className="team-form-field">
-              <label className="team-form-label">Mô tả mục tiêu dự án</label>
+              <label className="team-form-label" htmlFor="team-settings-description">{tr('Mô tả mục tiêu dự án', 'Project goals')}</label>
               <textarea
                 maxLength={500}
                 disabled={!canEdit}
                 className="team-form-textarea"
                 style={{ minHeight: 72 }}
+                id="team-settings-description"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Mô tả ngắn phạm vi công việc, sprint hiện tại hoặc link tài liệu nhóm..."
+                placeholder={tr('Mô tả ngắn phạm vi công việc, sprint hiện tại hoặc link tài liệu nhóm...', 'Briefly describe the scope, current sprint, or team document links...')}
               />
             </div>
 
@@ -209,6 +215,7 @@ export default function TeamSettingsModal({
                 className="team-schedule-toggle-row"
                 role="switch"
                 aria-checked={aiAllowed}
+                aria-labelledby="team-settings-ai-label"
                 tabIndex={canEdit ? 0 : -1}
                 style={{ opacity: canEdit ? 1 : 0.72, cursor: canEdit ? 'pointer' : 'default' }}
                 onClick={() => {
@@ -228,12 +235,12 @@ export default function TeamSettingsModal({
                     ) : (
                       <ShieldAlert size={15} style={{ color: '#EF4444', flexShrink: 0 }} />
                     )}
-                    <span>Quyền truy cập Trợ lý AI</span>
+                    <span id="team-settings-ai-label">{tr('Quyền truy cập Trợ lý AI', 'AI Assistant access')}</span>
                   </span>
                   <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
                     {aiAllowed
-                      ? 'Trợ lý AI được phép đọc danh sách công việc và hỗ trợ phân công trong nhóm này.'
-                      : 'Trợ lý AI đang bị khóa và không thể đọc hay tạo công việc trong nhóm này.'}
+                      ? tr('Trợ lý AI được phép đọc danh sách công việc và hỗ trợ phân công trong nhóm này.', 'The AI Assistant can read the work item list and help assign work in this team.')
+                      : tr('Trợ lý AI đang bị khóa và không thể đọc hay tạo công việc trong nhóm này.', 'The AI Assistant cannot read or create work items in this team.')}
                   </span>
                 </div>
                 <span className={`team-switch-track${aiAllowed ? ' is-on' : ''}`}>
@@ -242,7 +249,7 @@ export default function TeamSettingsModal({
               </div>
               {!canEdit && (
                 <div style={{ marginTop: 6, fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                  Chỉ Trưởng nhóm hoặc Phó nhóm mới có thể thay đổi cài đặt này.
+                  {tr('Chỉ Trưởng nhóm hoặc Phó nhóm mới có thể thay đổi cài đặt này.', 'Only the owner or a team admin can change this setting.')}
                 </div>
               )}
             </div>
@@ -251,10 +258,10 @@ export default function TeamSettingsModal({
               <div className="team-transfer-box">
                 <div className="team-transfer-head">
                   <Crown size={14} />
-                  <span>Chuyển nhượng quyền Trưởng nhóm (Owner)</span>
+                  <span>{tr('Chuyển nhượng quyền Trưởng nhóm (Owner)', 'Transfer team ownership')}</span>
                 </div>
                 <p className="team-transfer-desc">
-                  Sau khi chuyển nhượng, bạn sẽ trở thành Phó nhóm của nhóm này.
+                  {tr('Sau khi chuyển nhượng, bạn sẽ trở thành Phó nhóm của nhóm này.', 'You will become a team admin after the transfer.')}
                 </p>
                 <div className="team-transfer-controls">
                   <HoverSelect
@@ -264,9 +271,9 @@ export default function TeamSettingsModal({
                       setTransferTargetId(e.target.value);
                       setIsTransferConfirm(false);
                     }}
-                    aria-label="Chọn thành viên nhận quyền Trưởng nhóm"
+                    aria-label={tr('Chọn thành viên nhận quyền Trưởng nhóm', 'Choose the new team owner')}
                   >
-                    <option value="">-- Chọn thành viên nhận quyền --</option>
+                    <option value="">{tr('-- Chọn thành viên nhận quyền --', '-- Select a member --')}</option>
                     {transferableMembers.map((m) => (
                       <option key={m.userId} value={String(m.userId)}>
                         {m.fullName} ({m.email})
@@ -280,7 +287,7 @@ export default function TeamSettingsModal({
                       disabled={!transferTargetId}
                       onClick={() => setIsTransferConfirm(true)}
                     >
-                      Chuyển quyền
+                      {tr('Chuyển quyền', 'Transfer ownership')}
                     </button>
                   ) : (
                     <button
@@ -290,7 +297,7 @@ export default function TeamSettingsModal({
                       onClick={handleTransferOwnership}
                     >
                       {isTransferring ? <Loader2 size={13} className="auth-spin" /> : null}
-                      <span>Xác nhận chuyển</span>
+                      <span>{tr('Xác nhận chuyển', 'Confirm transfer')}</span>
                     </button>
                   )}
                 </div>
@@ -299,7 +306,7 @@ export default function TeamSettingsModal({
 
             {!canEdit && (
               <div className="team-settings-note">
-                Chỉ Trưởng nhóm hoặc Phó nhóm mới có thể chỉnh sửa tên, mã dự án và mô tả nhóm.
+                {tr('Chỉ Trưởng nhóm hoặc Phó nhóm mới có thể chỉnh sửa tên, mã dự án và mô tả nhóm.', 'Only the owner or a team admin can edit the team name, project key, and description.')}
               </div>
             )}
           </div>
@@ -313,7 +320,7 @@ export default function TeamSettingsModal({
                   onClick={onRequestDeleteWorkspace}
                 >
                   <Trash2 size={14} />
-                  <span>Xóa nhóm</span>
+                  <span>{tr('Xóa nhóm', 'Delete team')}</span>
                 </button>
               ) : (
                 <button
@@ -322,19 +329,19 @@ export default function TeamSettingsModal({
                   onClick={onRequestLeaveWorkspace}
                 >
                   <LogOut size={14} />
-                  <span>Rời nhóm</span>
+                  <span>{tr('Rời nhóm', 'Leave team')}</span>
                 </button>
               )}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <button type="button" className="team-btn-secondary" onClick={onClose}>
-                {canEdit ? 'Hủy' : 'Đóng'}
+                {canEdit ? tr('Hủy', 'Cancel') : tr('Đóng', 'Close')}
               </button>
               {canEdit && (
                 <button type="submit" className="team-btn-primary" disabled={isSaving || !name.trim()}>
                   {isSaving ? <Loader2 size={14} className="auth-spin" /> : <Save size={14} />}
-                  <span>Lưu thay đổi</span>
+                  <span>{tr('Lưu thay đổi', 'Save changes')}</span>
                 </button>
               )}
             </div>

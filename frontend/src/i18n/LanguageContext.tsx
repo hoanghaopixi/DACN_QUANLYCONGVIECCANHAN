@@ -1,19 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 
-export type AppLang = 'vi' | 'en';
+import { codeToLanguageLabel, getActiveLanguage, languageLabelToCode, persistActiveLanguage } from './locale';
+import type { AppLang } from './locale';
 
-const STORAGE_KEY = 'smarttask_language';
-
-export function languageLabelToCode(label?: string | null): AppLang {
-  if (!label) return 'vi';
-  const norm = label.trim().toLowerCase();
-  if (norm === 'en' || norm === 'english' || norm.startsWith('en-')) return 'en';
-  return 'vi';
-}
-
-export function codeToLanguageLabel(lang: AppLang): string {
-  return lang === 'en' ? 'English' : 'Tiếng Việt';
-}
+export { codeToLanguageLabel, languageLabelToCode } from './locale';
+export type { AppLang } from './locale';
 
 const VI_DICT: Record<string, string> = {
   // Navigation & App Shell
@@ -540,35 +531,21 @@ const LanguageContext = createContext<LanguageContextValue>({
 });
 
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
-  const [lang, setLangState] = useState<AppLang>(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) return languageLabelToCode(stored);
-      const settingsRaw = localStorage.getItem('smarttask_settings_full');
-      if (settingsRaw) {
-        const parsed = JSON.parse(settingsRaw);
-        if (parsed?.language) return languageLabelToCode(parsed.language);
-      }
-    } catch {
-      // ignore
-    }
-    return 'vi';
-  });
+  const [lang, setLangState] = useState<AppLang>(getActiveLanguage);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.lang = lang;
+      document.title = lang === 'en'
+        ? 'SmartTask AI - Task Management and Automatic Scheduling'
+        : 'SmartTask AI - Quản lý và Tự động Lập lịch Công việc';
     }
   }, [lang]);
 
   const setLanguage = useCallback((langOrLabel: string) => {
     const code = languageLabelToCode(langOrLabel);
     setLangState(code);
-    try {
-      localStorage.setItem(STORAGE_KEY, codeToLanguageLabel(code));
-    } catch {
-      // ignore
-    }
+    persistActiveLanguage(code);
   }, []);
 
   const t = useCallback(

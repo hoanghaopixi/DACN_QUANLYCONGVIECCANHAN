@@ -5,7 +5,11 @@ import java.util.List;
 public final class AiNoteSummaryDto {
     private AiNoteSummaryDto() {}
 
-    public record Request(Long noteId, Long workspaceId, String prompt) {}
+    public record Request(Long noteId, Long workspaceId, String prompt, String language) {
+        public Request(Long noteId, Long workspaceId, String prompt) {
+            this(noteId, workspaceId, prompt, null);
+        }
+    }
 
     public record ActionItem(
             String title,
