@@ -98,6 +98,8 @@ public class AuthDto {
         private String email;
         private String fullName;
         private String role;
+        private java.util.List<String> roles;
+        private Boolean isAdmin;
         private String avatarUrl;
         private String phone;
         private String authProvider;

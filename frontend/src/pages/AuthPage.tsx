@@ -6,6 +6,7 @@ import {
   RefreshCw, ArrowLeft, Check, UserPlus, X, Loader2, Clock, ChevronRight
 } from 'lucide-react';
 import { authService, AuthResponse, LoginHistoryAccount } from '../services/authService';
+import { getSessionVersion } from '../services/api';
 import { validateLoginForm, validateRegisterForm, formatAuthErrorMessage } from '../utils/authValidation';
 import ForgotPasswordModal from '../components/ForgotPasswordModal';
 import BrandLogo from '../components/BrandLogo';
@@ -210,9 +211,11 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
     // Chỉ tài khoản đã tick "Lưu thông tin đăng nhập" mới được đăng nhập thẳng
     if (account.remembered && account.savedToken) {
       setBusyAccountEmail(account.email);
+      const session = getSessionVersion();
       const restored = await authService.quickLoginFromHistory(account);
       setBusyAccountEmail(null);
-      setHistoryAccounts(authService.getLoginHistory());
+      const history = authService.getLoginHistory();
+      setHistoryAccounts(history);
 
       if (restored) {
         setSuccessMessage(`Chào mừng trở lại, ${restored.fullName}!`);
@@ -222,6 +225,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
         return;
       }
 
+      if (session !== getSessionVersion() || !history.some((item) => item.email === account.email)) return;
       // Phiên đã lưu trước đó bị hết hạn
       if (isGoogleAccount) {
         await handleGoogleLogin(true, account.email);

@@ -3,6 +3,7 @@ package com.taskmanager.config;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -19,19 +20,25 @@ import jakarta.servlet.http.HttpServletResponse;
 
 import java.util.List;
 import com.taskmanager.security.JwtAuthenticationFilter;
+import com.taskmanager.security.RequestSecurityFilter;
 import org.springframework.beans.factory.annotation.Value;
 
 @Configuration
 @EnableWebSecurity
+@EnableMethodSecurity
 public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+    private final RequestSecurityFilter requestSecurityFilter;
 
     @Value("${app.cors.allowed-origins:http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173}")
     private List<String> allowedOrigins;
 
-    public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter) {
+    public SecurityConfig(
+            JwtAuthenticationFilter jwtAuthenticationFilter,
+            RequestSecurityFilter requestSecurityFilter) {
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
+        this.requestSecurityFilter = requestSecurityFilter;
     }
 
     @Bean
@@ -49,8 +56,8 @@ public class SecurityConfig {
                 .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                 .requestMatchers("/auth/login", "/auth/register/**", "/auth/register", "/auth/google", "/auth/forgot-password", "/auth/verify-otp", "/auth/reset-password").permitAll()
-                .requestMatchers(HttpMethod.GET, "/uploads/**", "/brand/**").permitAll()
-                .requestMatchers("/system/**").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.GET, "/uploads/**", "/brand/**", "/system/public-status").permitAll()
+                .requestMatchers("/system/**", "/admin/**").hasRole("ADMIN")
                 .anyRequest().authenticated()
             )
             .exceptionHandling(exceptions -> exceptions
@@ -69,7 +76,8 @@ public class SecurityConfig {
                 .contentTypeOptions(options -> {})
                 .frameOptions(frame -> frame.deny())
             )
-            .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
+            .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+            .addFilterBefore(requestSecurityFilter, JwtAuthenticationFilter.class);
 
         return http.build();
     }

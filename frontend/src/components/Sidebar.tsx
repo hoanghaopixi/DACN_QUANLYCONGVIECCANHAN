@@ -6,6 +6,7 @@ import {
   User, Users, Kanban, CalendarRange, ListTodo, Link2, StickyNote
 } from 'lucide-react';
 import { Category } from '../types';
+import { isAdminUser } from '../services/authService';
 import { workspaceService, WorkspaceItem } from '../services/workspaceService';
 import { aiPrivacyService } from '../services/aiPrivacyService';
 import { teamWorkspaceService, TeamWorkspaceSummary, TeamIssueItem } from '../services/teamWorkspaceService';
@@ -28,7 +29,7 @@ interface SidebarProps {
   onAddCategory: () => void;
   onEditCategory: (cat: Category) => void;
   onDeleteCategory: (id: number) => void;
-  currentUser: { email: string; fullName: string; role: string; avatarUrl?: string } | null;
+  currentUser: { email: string; fullName: string; role: string; roles?: string[]; isAdmin?: boolean; avatarUrl?: string } | null;
   onOpenAuthModal: () => void;
   onOpenSettingsModal: () => void;
   onLogout: () => void;
@@ -70,6 +71,7 @@ export default function Sidebar({
   onShowToast,
 }: SidebarProps) {
   const { t, isEnglish } = useLanguage();
+  const isWebsiteAdmin = isAdminUser(currentUser);
   const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('smarttask_sidebar_collapsed') === 'true';
@@ -1451,25 +1453,57 @@ export default function Sidebar({
         </div>
       ))}
 
-      {/* ── Settings Link (mt-auto pushes to bottom) ── */}
-      <button
-        className={`nav-item settings-link ${activeNav === 'settings' ? 'active' : ''}`}
-        onClick={() => {
-          onNavChange('settings');
-          onOpenSettingsModal?.();
-        }}
-        title="Tài khoản & Thiết lập"
-        style={{ cursor: 'pointer', marginTop: 'auto' }}
-      >
-        <Settings size={18} className="settings-gear-icon" />
-        <span>Tài khoản & Thiết lập</span>
-      </button>
+      {/* ── Admin Control Portal Link (Only visible for website admins) ── */}
+      {isWebsiteAdmin && (
+        <button
+          type="button"
+          className={`nav-item settings-link admin-portal-link ${activeNav === 'admin' ? 'active' : ''}`}
+          onClick={() => onNavChange('admin')}
+          title={t('sidebar.adminPortal')}
+          style={{ cursor: 'pointer', marginTop: 'auto' }}
+        >
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            className="admin-portal-icon"
+            style={{ flexShrink: 0 }}
+            aria-hidden="true"
+          >
+            <circle
+              cx="12"
+              cy="12"
+              r="9.25"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeDasharray="3.2 2.4"
+              strokeLinecap="round"
+              className="settings-gear-icon"
+              style={{ transformOrigin: '12px 12px' }}
+            />
+            <circle cx="12" cy="9.2" r="2.6" stroke="currentColor" strokeWidth="1.75" />
+            <path
+              d="M7.6 17.2c.65-2.15 2.4-3.3 4.4-3.3s3.75 1.15 4.4 3.3"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+            />
+          </svg>
+          <span>{t('sidebar.adminPortal')}</span>
+        </button>
+      )}
 
       {/* ── User Profile ── */}
       <div
         className="profile-hover-container"
         ref={profileMenuRef}
-        style={{ position: 'relative', width: '100%', flexShrink: 0 }}
+        style={{
+          position: 'relative',
+          width: '100%',
+          flexShrink: 0,
+          marginTop: isWebsiteAdmin ? undefined : 'auto',
+        }}
         onMouseEnter={handleProfileMouseEnter}
         onMouseLeave={handleProfileMouseLeave}
       >
@@ -1528,7 +1562,11 @@ export default function Sidebar({
             <button
               onClick={() => {
                 setShowProfileMenu(false);
-                onNavChange('settings');
+                if (onOpenSettingsModal) {
+                  onOpenSettingsModal();
+                } else {
+                  onNavChange('settings');
+                }
               }}
               className="dropdown-item"
             >

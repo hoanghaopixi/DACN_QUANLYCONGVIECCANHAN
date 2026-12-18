@@ -14,6 +14,8 @@ import java.util.Optional;
 @Repository
 public interface NotificationRepository extends JpaRepository<ThongBao, Long> {
 
+    List<ThongBao> findByUserId(Long userId);
+
     @Query("SELECT n FROM ThongBao n WHERE n.userId = :userId AND (n.isDeleted IS NULL OR n.isDeleted = false) ORDER BY n.createdAt DESC")
     List<ThongBao> findActiveByUserId(@Param("userId") Long userId);
 

@@ -1,9 +1,11 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Bell, CheckCheck, Clock, Sparkles, CheckCircle2,
   AlertTriangle, Trash2, X, RefreshCw
 } from 'lucide-react';
 import { notificationService, NotificationItem } from '../services/notificationService';
+import { getSessionVersion } from '../services/api';
+import { authService } from '../services/authService';
 import { realtimeService } from '../services/realtimeService';
 import { formatDateDDMMYYYY } from '../utils/dateTimeFormat';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -13,6 +15,8 @@ import './NotificationDropdown.css';
 export type { NotificationItem };
 
 interface NotificationDropdownProps {
+  sessionToken: string | undefined;
+  sessionVersion?: number;
   isOpen: boolean;
   onClose: () => void;
   onSelectTask?: (taskId: number) => void;
@@ -63,6 +67,8 @@ function getKindMeta(type: string, t: (key: string) => string): { label: string;
 }
 
 export default function NotificationDropdown({
+  sessionToken,
+  sessionVersion,
   isOpen,
   onClose,
   onSelectTask,
@@ -70,45 +76,82 @@ export default function NotificationDropdown({
   lockedTaskIds,
 }: NotificationDropdownProps) {
   const { t, isEnglish } = useLanguage();
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [list, setList] = useState<NotificationItem[] | null>(null);
+  const notifications = list ?? [];
+  const sessionScope =
+    sessionVersion !== undefined
+      ? (sessionToken ? `v:${sessionVersion}` : undefined)
+      : sessionToken;
+  const activeScope = useRef(sessionScope);
+  const latestLoad = useRef(0);
+  const mutationRevision = useRef(0);
   const [loading, setLoading] = useState(false);
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [activeFilter, setActiveFilter] = useState<'ALL' | 'UNREAD'>('ALL');
   const { shouldRender, isClosing: isExiting } = useModalAnimation(isOpen, 190);
 
-  const fetchNotifications = useCallback(async (silent = false) => {
+  useLayoutEffect(() => {
+    activeScope.current = sessionScope;
+    setList(null);
+    setIsEvaluating(false);
+    return () => {
+      activeScope.current = undefined;
+      latestLoad.current++;
+    };
+  }, [sessionScope]);
+
+  const isCurrent = useCallback(() => {
+    if (!sessionScope || activeScope.current !== sessionScope) return false;
+    const storedToken = authService.getCurrentUser()?.token;
+    if (!storedToken) return false;
+    return sessionVersion !== undefined
+      ? sessionVersion === getSessionVersion()
+      : storedToken === sessionScope;
+  }, [sessionScope, sessionVersion]);
+
+  const fetchNotifications = useCallback(async (mode: 'open' | 'silent' | 'evaluate') => {
+    if (!isCurrent()) return;
+    const request = ++latestLoad.current;
+    const revision = mutationRevision.current;
+    if (mode === 'open') setLoading(true);
+    if (mode === 'evaluate') setIsEvaluating(true);
     try {
-      if (!silent) setLoading(true);
-      const list = await notificationService.getNotifications();
-      setNotifications(list);
-      onUnreadCountChange?.(list.filter((n) => !n.isRead).length);
+      const updated = mode === 'evaluate'
+        ? await notificationService.evaluateNotifications()
+        : await notificationService.getNotifications();
+      if (!isCurrent() || request !== latestLoad.current) return;
+      // A write committed during the read. Reconcile new arrivals without replaying a stale snapshot.
+      if (mutationRevision.current !== revision) {
+        void fetchNotifications('silent');
+        return;
+      }
+      setList(updated);
     } catch (err) {
-      console.error('Lỗi khi tải thông báo từ CSDL:', err);
+      console.error(mode === 'evaluate' ? 'Lỗi đánh giá thông báo:' : 'Lỗi khi tải thông báo từ CSDL:', err);
     } finally {
-      if (!silent) setLoading(false);
+      if (isCurrent() && mode === 'open') setLoading(false);
+      if (isCurrent() && mode === 'evaluate') setIsEvaluating(false);
     }
-  }, [onUnreadCountChange]);
+  }, [isCurrent]);
 
   useEffect(() => {
     if (!isOpen) return;
-    const unsubscribe = realtimeService.subscribe((event) => {
+    void fetchNotifications('open');
+    return realtimeService.subscribe((event) => {
       if (event.domain === 'NOTIFICATIONS' || event.domain === 'SHARES') {
-        void fetchNotifications(true);
+        void fetchNotifications('silent');
       }
     });
-    return () => unsubscribe();
-  }, [isOpen, fetchNotifications]);
-
-  useEffect(() => {
-    if (isOpen) {
-      fetchNotifications();
-    }
   }, [isOpen, fetchNotifications]);
 
   const unreadCount = useMemo(
     () => notifications.filter((n) => !n.isRead).length,
     [notifications]
   );
+
+  useLayoutEffect(() => {
+    if (list && isCurrent()) onUnreadCountChange?.(unreadCount);
+  }, [list, unreadCount, isCurrent, onUnreadCountChange]);
 
   const visibleNotifications = useMemo(
     () => (activeFilter === 'UNREAD' ? notifications.filter((n) => !n.isRead) : notifications),
@@ -117,43 +160,37 @@ export default function NotificationDropdown({
 
   if (!shouldRender) return null;
 
-  const handleEvaluateNow = async () => {
-    if (isEvaluating) return;
-    setIsEvaluating(true);
-    try {
-      const updated = await notificationService.evaluateNotifications();
-      setNotifications(updated);
-      onUnreadCountChange?.(updated.filter((n) => !n.isRead).length);
-    } catch (err) {
-      console.error('Lỗi đánh giá thông báo:', err);
-    } finally {
-      setIsEvaluating(false);
-    }
+  // Read/delete are monotonic: patch only the original targets in the latest list.
+  const applyConfirmed = (ids: Set<number>, action: 'read' | 'delete') => {
+    if (!isCurrent()) return;
+    mutationRevision.current++;
+    setList((prev) => {
+      if (!prev) return prev;
+      return action === 'delete'
+        ? prev.filter((n) => !ids.has(n.id))
+        : prev.map((n) => ids.has(n.id) ? { ...n, isRead: true } : n);
+    });
   };
 
   const handleMarkAllRead = async () => {
+    if (!isCurrent()) return;
+    const ids = new Set(notifications.map((n) => n.id));
     try {
       await notificationService.markAllAsRead();
-      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
-      onUnreadCountChange?.(0);
+      applyConfirmed(ids, 'read');
     } catch (err) {
       console.error('Lỗi đánh dấu tất cả thông báo là đã đọc:', err);
     }
   };
 
-  const handleItemClick = async (item: NotificationItem) => {
+  const handleItemClick = (item: NotificationItem) => {
+    if (!isCurrent()) return;
     if (!item.isRead) {
-      try {
-        await notificationService.markAsRead(item.id);
-        const updated = notifications.map((n) =>
-          n.id === item.id ? { ...n, isRead: true } : n
-        );
-        setNotifications(updated);
-        onUnreadCountChange?.(updated.filter((n) => !n.isRead).length);
-      } catch (err) {
-        console.error('Lỗi cập nhật trạng thái đọc:', err);
-      }
+      void notificationService.markAsRead(item.id)
+        .then(() => applyConfirmed(new Set([item.id]), 'read'))
+        .catch((err) => console.error('Lỗi cập nhật trạng thái đọc:', err));
     }
+    // Navigate on the click, not from a potentially stale workspace callback after the write.
     if (item.taskId && onSelectTask) {
       onSelectTask(item.taskId);
       onClose();
@@ -162,21 +199,21 @@ export default function NotificationDropdown({
 
   const handleDeleteItem = async (e: React.MouseEvent, id: number) => {
     e.stopPropagation();
+    if (!isCurrent()) return;
     try {
       await notificationService.deleteNotification(id);
-      const updated = notifications.filter((n) => n.id !== id);
-      setNotifications(updated);
-      onUnreadCountChange?.(updated.filter((n) => !n.isRead).length);
+      applyConfirmed(new Set([id]), 'delete');
     } catch (err) {
       console.error('Lỗi xóa thông báo khỏi CSDL:', err);
     }
   };
 
   const handleClearAll = async () => {
+    if (!isCurrent()) return;
+    const ids = new Set(notifications.map((n) => n.id));
     try {
       await notificationService.clearAll();
-      setNotifications([]);
-      onUnreadCountChange?.(0);
+      applyConfirmed(ids, 'delete');
     } catch (err) {
       console.error('Lỗi xóa toàn bộ thông báo khỏi CSDL:', err);
     }
@@ -215,7 +252,7 @@ export default function NotificationDropdown({
           <button
             type="button"
             className="notif-icon-btn"
-            onClick={handleEvaluateNow}
+            onClick={() => void fetchNotifications('evaluate')}
             disabled={isEvaluating}
             title="Quét & cập nhật thông báo theo lịch trình mới nhất"
             aria-label="Quét lại thông báo"

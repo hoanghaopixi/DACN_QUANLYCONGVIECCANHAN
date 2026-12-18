@@ -7,6 +7,7 @@ import {
   Mail, Send, BellRing, ShieldAlert, Monitor, Smartphone, Tablet, Globe, MapPin
 } from 'lucide-react';
 import { authService, AuthResponse, UserSessionItem } from '../../services/authService';
+import { getSessionVersion } from '../../services/api';
 import { preferenceService } from '../../services/preferenceService';
 import { mediaService, MediaHistoryItem } from '../../services/mediaService';
 import { WorkspaceItem, workspaceService } from '../../services/workspaceService';
@@ -197,10 +198,18 @@ export default function SettingsPage({
 
   // Load saved settings or fall back to default + currentUser
   const [initialSettings, setInitialSettings] = useState<UserSettingsData>(() => {
+    const defaults = {
+      ...DEFAULT_SETTINGS,
+      fullName: currentUser?.fullName || DEFAULT_SETTINGS.fullName,
+      email: currentUser?.email || DEFAULT_SETTINGS.email,
+      phone: currentUser?.phone || DEFAULT_SETTINGS.phone,
+      avatarUrl: currentUser?.avatarUrl || DEFAULT_SETTINGS.avatarUrl,
+    };
     const saved = localStorage.getItem('smarttask_settings_full');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
+        if (currentUser && parsed?.email?.toLowerCase() !== currentUser.email.toLowerCase()) return defaults;
         if (currentUser) {
           parsed.fullName = currentUser.fullName || parsed.fullName;
           parsed.email = currentUser.email || parsed.email;
@@ -217,13 +226,7 @@ export default function SettingsPage({
         console.error('Error parsing settings:', e);
       }
     }
-    return {
-      ...DEFAULT_SETTINGS,
-      fullName: currentUser?.fullName || DEFAULT_SETTINGS.fullName,
-      email: currentUser?.email || DEFAULT_SETTINGS.email,
-      phone: currentUser?.phone || DEFAULT_SETTINGS.phone,
-      avatarUrl: currentUser?.avatarUrl || DEFAULT_SETTINGS.avatarUrl,
-    };
+    return defaults;
   });
 
   const [settings, setSettings] = useState<UserSettingsData>(initialSettings);
@@ -630,12 +633,13 @@ export default function SettingsPage({
     let cancelled = false;
 
     const loadAllSettings = async () => {
+      const session = getSessionVersion();
       const [profileRes, prefRes] = await Promise.allSettled([
         authService.getProfile(),
         preferenceService.getPreferences(),
       ]);
 
-      if (cancelled) return;
+      if (cancelled || session !== getSessionVersion()) return;
 
       const profile = profileRes.status === 'fulfilled' ? profileRes.value : null;
       const pref = prefRes.status === 'fulfilled' ? prefRes.value : null;
@@ -1051,6 +1055,7 @@ export default function SettingsPage({
   };
 
   const handleSave = async (): Promise<boolean> => {
+    const session = getSessionVersion();
     if (isSaving) return false;
 
     const nameValidation = validateFullName(settings.fullName);
@@ -1167,6 +1172,7 @@ export default function SettingsPage({
         await new Promise((resolve) => setTimeout(resolve, 420 - elapsed));
       }
 
+      if (session !== getSessionVersion()) return false;
       const syncedSlots = (updatedSlots || normalizedSlotsPayload).map((s, idx) => ({
         ...s,
         orderIndex: s.orderIndex ?? idx + 1,
@@ -1198,10 +1204,6 @@ export default function SettingsPage({
       setInitialTheme(theme);
       setIsDirty(false);
       setIsSavedRecently(true);
-
-      if (onUpdateProfile) {
-        onUpdateProfile({ fullName: settings.fullName, phone: settings.phone, avatarUrl: settings.avatarUrl }, true);
-      }
 
       if (onUpdateBackground) {
         onUpdateBackground({

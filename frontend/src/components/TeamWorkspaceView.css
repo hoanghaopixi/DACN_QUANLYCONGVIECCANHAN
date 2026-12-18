@@ -330,19 +330,21 @@
   position: relative;
   display: flex;
   align-items: center;
+  background: transparent;
 }
 
 .team-search-wrap svg {
   position: absolute;
   left: 10px;
+  z-index: 2;
   color: var(--text-muted);
   pointer-events: none;
 }
 
 .team-search-input {
   height: 34px;
-  width: clamp(175px, 18vw, 225px);
-  padding: 0 10px 0 30px;
+  width: clamp(232px, 23vw, 275px);
+  padding: 0 12px 0 30px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg);
@@ -355,7 +357,7 @@
 .team-search-input:focus {
   border-color: var(--primary);
   background: var(--surface);
-  width: clamp(200px, 21vw, 255px);
+  width: clamp(252px, 25vw, 305px);
 }
 
 .team-filter-select,
@@ -3642,7 +3644,7 @@
   background: rgba(255, 255, 255, 0.55) !important;
 }
 
-.app-layout.has-custom-bg .team-search-wrap,
+.app-layout.has-custom-bg .team-search-input,
 .app-layout.has-custom-bg .team-btn-secondary,
 .app-layout.has-custom-bg .team-my-filter-btn:not(.is-active),
 .app-layout.has-custom-bg .team-this-week-btn,
@@ -3652,6 +3654,11 @@
   backdrop-filter: blur(12px) saturate(145%);
   -webkit-backdrop-filter: blur(12px) saturate(145%);
   border-color: rgba(213, 222, 231, 0.78) !important;
+}
+
+.app-layout.has-custom-bg .team-search-input:focus {
+  background: rgba(255, 255, 255, 0.86) !important;
+  border-color: var(--primary) !important;
 }
 
 /* ─── Dark Mode Personalized Wallpaper Glassmorphism ─── */
@@ -3714,7 +3721,7 @@
   background: rgba(255, 255, 255, 0.06) !important;
 }
 
-[data-theme='dark'] .app-layout.has-custom-bg .team-search-wrap,
+[data-theme='dark'] .app-layout.has-custom-bg .team-search-input,
 [data-theme='dark'] .app-layout.has-custom-bg .team-btn-secondary,
 [data-theme='dark'] .app-layout.has-custom-bg .team-my-filter-btn:not(.is-active),
 [data-theme='dark'] .app-layout.has-custom-bg .team-this-week-btn,
@@ -3722,4 +3729,9 @@
 [data-theme='dark'] .app-layout.has-custom-bg .team-analytics-chip {
   background: rgba(20, 29, 44, 0.62) !important;
   border-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+[data-theme='dark'] .app-layout.has-custom-bg .team-search-input:focus {
+  background: rgba(20, 29, 44, 0.88) !important;
+  border-color: var(--primary) !important;
 }

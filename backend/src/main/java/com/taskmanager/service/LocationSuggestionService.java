@@ -44,6 +44,9 @@ public class LocationSuggestionService {
             "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/reverseGeocode";
     private static final String PHOTON_API_URL = "https://photon.komoot.io/api/";
     private static final String NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search";
+    private static final String NOMINATIM_REVERSE_URL = "https://nominatim.openstreetmap.org/reverse";
+    private static final String BIGDATACLOUD_REVERSE_URL =
+            "https://api.bigdatacloud.net/data/reverse-geocode-client";
 
     private static final double EARTH_RADIUS_METERS = 6_371_000.0;
     private static final double URBAN_ROAD_FACTOR = 1.25; // Hệ số quy đổi đường chim bay sang lộ trình đô thị VN
@@ -695,23 +698,85 @@ public class LocationSuggestionService {
                     double lng = first.path("location").path("x").asDouble(Double.NaN);
                     double lat = first.path("location").path("y").asDouble(Double.NaN);
                     if (!Double.isNaN(lat) && !Double.isNaN(lng) && isValidCoordinate(lat, lng)) {
+                        String placeName = cleanVietnameseAddress(textOrEmpty(first.path("attributes").path("PlaceName")));
                         String matchAddr = cleanVietnameseAddress(textOrEmpty(first.path("address")));
                         ReverseGeocodeResponse rev = reverseGeocode(lat, lng);
-                        String displayArea = (rev != null && rev.getAreaName() != null && !rev.getAreaName().isBlank())
-                                ? rev.getAreaName()
-                                : (!matchAddr.isBlank() ? matchAddr : query.trim());
+                        String revArea = (rev != null && rev.getAreaName() != null) ? rev.getAreaName().trim() : "";
+                        String displayArea;
+                        if (!placeName.isBlank() && !revArea.isBlank() && !revArea.toLowerCase(Locale.ROOT).contains(placeName.toLowerCase(Locale.ROOT))) {
+                            displayArea = placeName + ", " + revArea;
+                        } else if (!matchAddr.isBlank()) {
+                            displayArea = shortenVietnameseDisplayArea(matchAddr);
+                        } else if (!revArea.isBlank()) {
+                            displayArea = revArea;
+                        } else {
+                            displayArea = query.trim();
+                        }
                         return ReverseGeocodeResponse.builder()
                                 .latitude(lat)
                                 .longitude(lng)
                                 .areaName(displayArea)
-                                .fullAddress(matchAddr)
+                                .fullAddress(!matchAddr.isBlank() ? matchAddr : (rev != null ? rev.getFullAddress() : displayArea))
                                 .build();
                     }
                 }
             }
         } catch (Exception e) {
-            log.warn("Loi geocode khu vuc '{}': {}", query, e.getMessage());
+            log.warn("Loi geocode ArcGIS khu vuc '{}': {}", query, e.getMessage());
         }
+
+        // Tầng dự phòng: Nominatim OpenStreetMap Search (hỗ trợ tốt tên viết tắt / không dấu ở Việt Nam như "KTX Khu B DHQG")
+        try {
+            URI nomUri = UriComponentsBuilder.fromUriString(NOMINATIM_SEARCH_URL)
+                    .queryParam("format", "jsonv2")
+                    .queryParam("countrycodes", "vn")
+                    .queryParam("limit", 1)
+                    .queryParam("accept-language", "vi")
+                    .queryParam("q", query.trim())
+                    .encode()
+                    .build()
+                    .toUri();
+
+            String nomBody = webClient.get()
+                    .uri(nomUri)
+                    .header("User-Agent", "SmartTaskAI/1.0")
+                    .retrieve()
+                    .bodyToMono(String.class)
+                    .timeout(Duration.ofSeconds(5))
+                    .block();
+
+            if (nomBody != null && !nomBody.isBlank()) {
+                JsonNode arr = jsonMapper.readTree(nomBody);
+                if (arr.isArray() && !arr.isEmpty()) {
+                    JsonNode first = arr.get(0);
+                    double lat = Double.parseDouble(textOrEmpty(first.path("lat")));
+                    double lng = Double.parseDouble(textOrEmpty(first.path("lon")));
+                    if (isValidCoordinate(lat, lng)) {
+                        String fullDisplay = cleanVietnameseAddress(textOrEmpty(first.path("display_name")));
+                        String name = cleanVietnameseAddress(textOrEmpty(first.path("name")));
+                        ReverseGeocodeResponse rev = reverseGeocode(lat, lng);
+                        String revArea = (rev != null && rev.getAreaName() != null) ? rev.getAreaName().trim() : "";
+                        String displayArea;
+                        if (!name.isBlank() && !revArea.isBlank() && !revArea.toLowerCase(Locale.ROOT).contains(name.toLowerCase(Locale.ROOT))) {
+                            displayArea = name + ", " + revArea;
+                        } else if (!revArea.isBlank()) {
+                            displayArea = revArea;
+                        } else {
+                            displayArea = shortenVietnameseDisplayArea(fullDisplay);
+                        }
+                        return ReverseGeocodeResponse.builder()
+                                .latitude(lat)
+                                .longitude(lng)
+                                .areaName(!displayArea.isBlank() ? displayArea : query.trim())
+                                .fullAddress(!fullDisplay.isBlank() ? fullDisplay : displayArea)
+                                .build();
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Loi geocode Nominatim khu vuc '{}': {}", query, e.getMessage());
+        }
+
         throw new IllegalArgumentException("Không tìm thấy tọa độ cho khu vực \"" + query.trim() + "\". Hãy thử nhập rõ tên phường/quận/thành phố.");
     }
 
@@ -720,23 +785,100 @@ public class LocationSuggestionService {
             return ReverseGeocodeResponse.builder()
                     .latitude(lat)
                     .longitude(lng)
-                    .areaName("Vị trí hiện tại")
+                    .areaName("")
                     .fullAddress("")
                     .build();
         }
 
-        String key = String.format(Locale.ROOT, "%.3f|%.3f", lat, lng);
+        String key = String.format(Locale.ROOT, "%.4f|%.4f", lat, lng);
         CacheEntry<ReverseGeocodeResponse> cached = reverseCache.get(key);
         if (cached != null && cached.expiresAtMs() > System.currentTimeMillis()) {
             return cached.value();
         }
 
+        // Tầng 1: Nominatim OpenStreetMap tiếng Việt (chi tiết phường/xã, đường, quận/thành phố thực tế)
+        ReverseGeocodeResponse resolved = tryReverseNominatim(lat, lng);
+
+        // Tầng 2: ArcGIS World GeocodeService (đã sửa encode chuẩn cho dấu phẩy tọa độ)
+        if (resolved == null || resolved.getAreaName() == null || resolved.getAreaName().isBlank()) {
+            resolved = tryReverseArcGis(lat, lng);
+        }
+
+        // Tầng 3: BigDataCloud Reverse Geocode tiếng Việt
+        if (resolved == null || resolved.getAreaName() == null || resolved.getAreaName().isBlank()) {
+            resolved = tryReverseBigDataCloud(lat, lng);
+        }
+
+        if (resolved != null && resolved.getAreaName() != null && !resolved.getAreaName().isBlank()) {
+            if (reverseCache.size() >= MAX_CACHE_SIZE) {
+                reverseCache.clear();
+            }
+            reverseCache.put(key, new CacheEntry<>(resolved, System.currentTimeMillis() + CACHE_TTL_MS * 3));
+            return resolved;
+        }
+
+        // Ngoại tuyến hoàn toàn: trả tọa độ thực, tuyệt đối không trả tên giả.
+        String coordLabel = String.format(Locale.ROOT, "%.4f, %.4f", lat, lng);
+        return ReverseGeocodeResponse.builder()
+                .latitude(lat)
+                .longitude(lng)
+                .areaName(coordLabel)
+                .fullAddress(coordLabel)
+                .build();
+    }
+
+    public ReverseGeocodeResponse networkLocate() {
         try {
-            URI uri = UriComponentsBuilder.fromUriString(ARCGIS_REVERSE_URL)
-                    .queryParam("location", String.format(Locale.ROOT, "%.6f,%.6f", lng, lat))
-                    .queryParam("langCode", "vi")
-                    .queryParam("f", "json")
-                    .build(true)
+            URI uri = UriComponentsBuilder.fromUriString(BIGDATACLOUD_REVERSE_URL)
+                    .queryParam("localityLanguage", "vi")
+                    .encode()
+                    .build()
+                    .toUri();
+
+            String body = webClient.get()
+                    .uri(uri)
+                    .header("User-Agent", "SmartTaskAI/1.0")
+                    .retrieve()
+                    .bodyToMono(String.class)
+                    .timeout(Duration.ofSeconds(5))
+                    .block();
+
+            if (body != null && !body.isBlank()) {
+                JsonNode root = jsonMapper.readTree(body);
+                double lat = root.path("latitude").asDouble(Double.NaN);
+                double lng = root.path("longitude").asDouble(Double.NaN);
+                if (!Double.isNaN(lat) && !Double.isNaN(lng) && isValidCoordinate(lat, lng)) {
+                    String bdcArea = extractBigDataCloudArea(root);
+                    ReverseGeocodeResponse precise = reverseGeocode(lat, lng);
+                    String areaName = !bdcArea.isBlank()
+                            ? bdcArea
+                            : (precise.getAreaName() != null ? precise.getAreaName() : "");
+                    String fullAddr = (precise.getFullAddress() != null && !precise.getFullAddress().isBlank())
+                            ? precise.getFullAddress()
+                            : areaName;
+                    return ReverseGeocodeResponse.builder()
+                            .latitude(lat)
+                            .longitude(lng)
+                            .areaName(areaName)
+                            .fullAddress(fullAddr)
+                            .build();
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Network geolocation khong kha dung tam thoi: {}", e.getMessage());
+        }
+        throw new IllegalArgumentException("Không thể xác định vị trí mạng hiện tại. Vui lòng nhập khu vực thủ công.");
+    }
+
+    private ReverseGeocodeResponse tryReverseNominatim(double lat, double lng) {
+        try {
+            URI uri = UriComponentsBuilder.fromUriString(NOMINATIM_REVERSE_URL)
+                    .queryParam("format", "jsonv2")
+                    .queryParam("lat", String.format(Locale.ROOT, "%.6f", lat))
+                    .queryParam("lon", String.format(Locale.ROOT, "%.6f", lng))
+                    .queryParam("accept-language", "vi")
+                    .encode()
+                    .build()
                     .toUri();
 
             String body = webClient.get()
@@ -747,48 +889,196 @@ public class LocationSuggestionService {
                     .timeout(Duration.ofSeconds(4))
                     .block();
 
-            if (body != null && !body.isBlank()) {
-                JsonNode root = jsonMapper.readTree(body);
-                JsonNode addr = root.path("address");
-                String neighborhood = textOrEmpty(addr.path("Neighborhood"));
-                String district = textOrEmpty(addr.path("District"));
-                String city = textOrEmpty(addr.path("City"));
-                String region = textOrEmpty(addr.path("Region"));
-                String longLabel = textOrEmpty(addr.path("LongLabel"));
+            if (body == null || body.isBlank()) return null;
+            JsonNode root = jsonMapper.readTree(body);
+            JsonNode addr = root.path("address");
+            if (addr.isMissingNode() || addr.isNull()) return null;
 
-                List<String> parts = new ArrayList<>();
-                if (!neighborhood.isBlank()) parts.add(neighborhood);
-                if (!district.isBlank() && !district.equalsIgnoreCase(neighborhood)) parts.add(district);
-                if (!city.isBlank() && !city.equalsIgnoreCase(district)) parts.add(city);
-                else if (!region.isBlank() && parts.size() < 2) parts.add(region);
+            String wardOrQuarter = firstNonBlank(
+                    textOrEmpty(addr.path("suburb")),
+                    textOrEmpty(addr.path("quarter")),
+                    textOrEmpty(addr.path("ward")),
+                    textOrEmpty(addr.path("village")),
+                    textOrEmpty(addr.path("town")),
+                    textOrEmpty(addr.path("neighbourhood")),
+                    textOrEmpty(addr.path("hamlet"))
+            );
+            String roadOrPoi = firstNonBlank(
+                    textOrEmpty(addr.path("amenity")),
+                    textOrEmpty(addr.path("road")),
+                    textOrEmpty(addr.path("office")),
+                    textOrEmpty(addr.path("building"))
+            );
+            String districtOrCity = firstNonBlank(
+                    textOrEmpty(addr.path("city_district")),
+                    textOrEmpty(addr.path("district")),
+                    textOrEmpty(addr.path("county")),
+                    textOrEmpty(addr.path("municipality")),
+                    textOrEmpty(addr.path("city")),
+                    textOrEmpty(addr.path("state"))
+            );
+            String cityOrState = firstNonBlank(
+                    textOrEmpty(addr.path("city")),
+                    textOrEmpty(addr.path("state"))
+            );
 
-                String areaName = parts.isEmpty()
-                        ? (!longLabel.isBlank() ? longLabel : "Vị trí hiện tại")
-                        : String.join(", ", parts.subList(0, Math.min(2, parts.size())));
-
-                ReverseGeocodeResponse result = ReverseGeocodeResponse.builder()
-                        .latitude(lat)
-                        .longitude(lng)
-                        .areaName(areaName)
-                        .fullAddress(longLabel)
-                        .build();
-
-                if (reverseCache.size() >= MAX_CACHE_SIZE) {
-                    reverseCache.clear();
-                }
-                reverseCache.put(key, new CacheEntry<>(result, System.currentTimeMillis() + CACHE_TTL_MS * 3));
-                return result;
+            List<String> parts = new ArrayList<>();
+            if (!wardOrQuarter.isBlank()) {
+                parts.add(wardOrQuarter);
+            } else if (!roadOrPoi.isBlank()) {
+                parts.add(roadOrPoi);
             }
-        } catch (Exception e) {
-            log.debug("Reverse geocode khong kha dung tam thoi: {}", e.getMessage());
-        }
+            if (!districtOrCity.isBlank() && !containsIgnoreCaseNormalized(parts, districtOrCity)) {
+                parts.add(districtOrCity);
+            } else if (!cityOrState.isBlank() && !containsIgnoreCaseNormalized(parts, cityOrState)) {
+                parts.add(cityOrState);
+            }
 
-        return ReverseGeocodeResponse.builder()
-                .latitude(lat)
-                .longitude(lng)
-                .areaName("Vị trí của bạn")
-                .fullAddress("")
-                .build();
+            String fullDisplay = cleanVietnameseAddress(textOrEmpty(root.path("display_name")));
+            String areaName = !parts.isEmpty()
+                    ? String.join(", ", parts.subList(0, Math.min(2, parts.size())))
+                    : shortenVietnameseDisplayArea(fullDisplay);
+            if (areaName.isBlank()) return null;
+
+            return ReverseGeocodeResponse.builder()
+                    .latitude(lat)
+                    .longitude(lng)
+                    .areaName(areaName)
+                    .fullAddress(!fullDisplay.isBlank() ? fullDisplay : areaName)
+                    .build();
+        } catch (Exception e) {
+            log.debug("Nominatim reverse geocode loi: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private ReverseGeocodeResponse tryReverseArcGis(double lat, double lng) {
+        try {
+            URI uri = UriComponentsBuilder.fromUriString(ARCGIS_REVERSE_URL)
+                    .queryParam("location", String.format(Locale.ROOT, "%.6f,%.6f", lng, lat))
+                    .queryParam("langCode", "vi")
+                    .queryParam("f", "json")
+                    .encode()
+                    .build()
+                    .toUri();
+
+            String body = webClient.get()
+                    .uri(uri)
+                    .header("User-Agent", "SmartTaskAI/1.0")
+                    .retrieve()
+                    .bodyToMono(String.class)
+                    .timeout(Duration.ofSeconds(4))
+                    .block();
+
+            if (body == null || body.isBlank()) return null;
+            JsonNode root = jsonMapper.readTree(body);
+            JsonNode addr = root.path("address");
+            if (addr.isMissingNode() || addr.isNull()) return null;
+
+            String neighborhood = textOrEmpty(addr.path("Neighborhood"));
+            String district = firstNonBlank(textOrEmpty(addr.path("District")), textOrEmpty(addr.path("Subregion")));
+            String shortLabel = cleanVietnameseAddress(firstNonBlank(textOrEmpty(addr.path("PlaceName")), textOrEmpty(addr.path("ShortLabel"))));
+            String city = firstNonBlank(textOrEmpty(addr.path("City")), textOrEmpty(addr.path("Region")));
+            String longLabel = cleanVietnameseAddress(firstNonBlank(textOrEmpty(addr.path("LongLabel")), textOrEmpty(addr.path("Match_addr"))));
+
+            List<String> parts = new ArrayList<>();
+            if (!neighborhood.isBlank()) parts.add(neighborhood);
+            if (!district.isBlank() && !containsIgnoreCaseNormalized(parts, district)) parts.add(district);
+            if (parts.isEmpty() && !shortLabel.isBlank()) parts.add(shortLabel);
+            if (!city.isBlank() && !containsIgnoreCaseNormalized(parts, city)) parts.add(city);
+
+            String areaName = !parts.isEmpty()
+                    ? String.join(", ", parts.subList(0, Math.min(2, parts.size())))
+                    : shortenVietnameseDisplayArea(longLabel);
+            if (areaName.isBlank()) return null;
+
+            return ReverseGeocodeResponse.builder()
+                    .latitude(lat)
+                    .longitude(lng)
+                    .areaName(areaName)
+                    .fullAddress(!longLabel.isBlank() ? longLabel : areaName)
+                    .build();
+        } catch (Exception e) {
+            log.debug("ArcGIS reverse geocode loi: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private ReverseGeocodeResponse tryReverseBigDataCloud(double lat, double lng) {
+        try {
+            URI uri = UriComponentsBuilder.fromUriString(BIGDATACLOUD_REVERSE_URL)
+                    .queryParam("latitude", String.format(Locale.ROOT, "%.6f", lat))
+                    .queryParam("longitude", String.format(Locale.ROOT, "%.6f", lng))
+                    .queryParam("localityLanguage", "vi")
+                    .encode()
+                    .build()
+                    .toUri();
+
+            String body = webClient.get()
+                    .uri(uri)
+                    .header("User-Agent", "SmartTaskAI/1.0")
+                    .retrieve()
+                    .bodyToMono(String.class)
+                    .timeout(Duration.ofSeconds(4))
+                    .block();
+
+            if (body == null || body.isBlank()) return null;
+            JsonNode root = jsonMapper.readTree(body);
+            String areaName = extractBigDataCloudArea(root);
+            if (areaName.isBlank()) return null;
+
+            return ReverseGeocodeResponse.builder()
+                    .latitude(lat)
+                    .longitude(lng)
+                    .areaName(areaName)
+                    .fullAddress(areaName)
+                    .build();
+        } catch (Exception e) {
+            log.debug("BigDataCloud reverse geocode loi: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private static String extractBigDataCloudArea(JsonNode root) {
+        String locality = textOrEmpty(root.path("locality"));
+        String city = firstNonBlank(textOrEmpty(root.path("city")), textOrEmpty(root.path("principalSubdivision")));
+        List<String> parts = new ArrayList<>();
+        if (!locality.isBlank()) parts.add(locality);
+        if (!city.isBlank() && !containsIgnoreCaseNormalized(parts, city)) parts.add(city);
+        return String.join(", ", parts);
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String v : values) {
+            if (v != null && !v.isBlank()) return v.trim();
+        }
+        return "";
+    }
+
+    private static boolean containsIgnoreCaseNormalized(List<String> existing, String candidate) {
+        String normCandidate = normalizeVietnamese(candidate);
+        if (normCandidate.isBlank()) return true;
+        for (String item : existing) {
+            String normItem = normalizeVietnamese(item);
+            if (normItem.equals(normCandidate) || normItem.contains(normCandidate) || normCandidate.contains(normItem)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String shortenVietnameseDisplayArea(String cleanedFull) {
+        if (cleanedFull == null || cleanedFull.isBlank()) return "";
+        String[] segments = cleanedFull.split(",");
+        List<String> picked = new ArrayList<>();
+        for (String seg : segments) {
+            String trimmed = seg.trim();
+            if (!trimmed.isBlank() && !trimmed.matches("\\d{4,6}")) {
+                picked.add(trimmed);
+                if (picked.size() == 2) break;
+            }
+        }
+        return String.join(", ", picked);
     }
 
     private List<NearbyPlaceItem> fetchFromArcGis(
@@ -1212,6 +1502,7 @@ public class LocationSuggestionService {
                 .replaceAll(",?\\s*\\b\\d{5,6}\\b", "")
                 .replaceAll(",?\\s*Việt Nam$", "")
                 .replaceAll(",?\\s*Vietnam$", "")
+                .replaceAll(",?\\s*VNM$", "")
                 .replaceAll("\\s*,\\s*,\\s*", ", ")
                 .trim();
         if (cleaned.endsWith(",")) {

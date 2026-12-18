@@ -1,6 +1,7 @@
 package com.taskmanager.controller;
 
 import com.taskmanager.dto.AuthDto;
+import com.taskmanager.service.ActivityLogService;
 import com.taskmanager.service.AuthService;
 import com.taskmanager.service.UserSessionService;
 import com.taskmanager.util.UserResolver;
@@ -18,6 +19,7 @@ public class AuthController {
     private final AuthService authService;
     private final UserSessionService userSessionService;
     private final UserResolver userResolver;
+    private final ActivityLogService activityLogService;
 
     @PostMapping("/login")
     public ResponseEntity<AuthDto.AuthResponse> login(
@@ -154,8 +156,24 @@ public class AuthController {
 
     @PostMapping("/logout")
     public ResponseEntity<?> logout(HttpServletRequest servletRequest) {
+        Long userId = null;
+        try {
+            userId = userResolver.resolveUserId(servletRequest);
+        } catch (Exception ignored) {
+        }
         String currentSid = (String) servletRequest.getAttribute("smarttask.sessionId");
         userSessionService.revokeCurrentSession(currentSid);
+        if (userId != null) {
+            activityLogService.logAuthEvent(
+                    userId,
+                    null,
+                    null,
+                    "LOGOUT",
+                    "Đăng xuất phiên làm việc khỏi hệ thống",
+                    "SUCCESS",
+                    servletRequest
+            );
+        }
         return ResponseEntity.ok(java.util.Map.of("success", true, "message", "Đăng xuất thành công"));
     }
 }

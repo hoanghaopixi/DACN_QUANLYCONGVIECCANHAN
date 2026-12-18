@@ -55,8 +55,9 @@ const NotesView = createPreloadableComponent(() => import('./components/NotesVie
 const SettingsPage = createPreloadableComponent(() => import('./pages/settings/SettingsPage'));
 const ProductivityDashboard = createPreloadableComponent(() => import('./components/ProductivityDashboard'));
 const TeamWorkspaceView = createPreloadableComponent(() => import('./components/TeamWorkspaceView'));
+const AdminControlDashboard = createPreloadableComponent(() => import('./components/AdminControlDashboard'));
 
-function preloadRouteChunk(key: 'month' | 'tasks' | 'notes' | 'settings' | 'productivity' | 'team'): Promise<void> | null {
+function preloadRouteChunk(key: 'month' | 'tasks' | 'notes' | 'settings' | 'productivity' | 'team' | 'admin'): Promise<void> | null {
   switch (key) {
     case 'month':
       return MonthCalendar.preload();
@@ -70,6 +71,8 @@ function preloadRouteChunk(key: 'month' | 'tasks' | 'notes' | 'settings' | 'prod
       return ProductivityDashboard.preload();
     case 'team':
       return TeamWorkspaceView.preload();
+    case 'admin':
+      return AdminControlDashboard.preload();
   }
 }
 
@@ -84,16 +87,21 @@ const ScheduleInvitationsModal = lazy(() =>
 );
 
 import { taskService } from './services/taskService';
+import { useWorkspaceTasks } from './hooks/useWorkspaceTasks';
 import { categoryService } from './services/categoryService';
 import { habitService } from './services/habitService';
-import { authService, AuthResponse } from './services/authService';
+import { authService, AuthResponse, isAdminUser } from './services/authService';
+import { getSessionVersion } from './services/api';
+import { adminService, PublicSystemStatus } from './services/adminService';
 import { preferenceService } from './services/preferenceService';
+import { locationService } from './services/locationService';
 import { browserNotificationService } from './services/browserNotificationService';
 import { WorkspaceItem } from './services/workspaceService';
 import { teamWorkspaceService, TeamWorkspaceSummary, TeamJoinPreview } from './services/teamWorkspaceService';
 import { scheduleShareService, ScheduleShareLinkPreview } from './services/scheduleShareService';
 import { ViewMode, TimeBlock, Category, UserStats, TaskStatus } from './types';
 import { matchesSearch } from './utils/vietnameseSearch';
+import { buildByIdMap } from './utils/lookupMaps';
 import { formatDateDDMMYYYY } from './utils/dateTimeFormat';
 import { setStoredTimezone } from './utils/timezones';
 import { useLanguage } from './i18n/LanguageContext';
@@ -103,6 +111,21 @@ import { useSafeMediaBlob } from './utils/safeMedia';
 import { useModalAnimation } from './hooks/useModalAnimation';
 
 export default function App() {
+  // Discard all account-bound React state (including unlocked items and pending
+  // rollbacks) on expiry as well as manual logout, even for a remembered login.
+  const [boundary, setBoundary] = useState({ key: 0, message: '' });
+  const resetView = useCallback((message = '') => {
+    realtimeService.stop();
+    setBoundary((prev) => ({ key: prev.key + 1, message }));
+  }, []);
+  return <SessionApp key={boundary.key} initial={boundary.key === 0} message={boundary.message} resetView={resetView} />;
+}
+
+function SessionApp({ initial, message, resetView }: {
+  initial: boolean;
+  message: string;
+  resetView: (message?: string) => void;
+}) {
   const { t, isEnglish, setLanguage } = useLanguage();
   // ── Theme State (Light / Dark) ──
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -133,25 +156,66 @@ export default function App() {
     return authService.getCurrentUser();
   });
 
+  const sessionVersion = useMemo(() => getSessionVersion(), [currentUser?.token]);
+  const endSession = useCallback((expired: boolean) => {
+    if (expired) authService.clearLocalSession();
+    else authService.logout();
+    try {
+      localStorage.removeItem('smarttask_auto_schedule');
+      localStorage.removeItem('smarttask_workspace_scope');
+      localStorage.removeItem('smarttask_settings_full');
+    } catch {}
+    locationService.clearCachedCoords();
+    resetView(expired ? '' : (isEnglish ? 'Signed out successfully.' : 'Đã đăng xuất thành công.'));
+  }, [isEnglish, resetView]);
+
   useEffect(() => {
-    const handleExpiredSession = () => {
-      realtimeService.stop();
-      authService.clearLocalSession();
-      setCurrentUser(null);
+    const handleExpiredSession = () => endSession(true);
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== 'smarttask_current_user' && event.key !== null) return;
+      if (sessionVersion !== getSessionVersion()) {
+        resetView();
+        return;
+      }
+      const active = authService.getCurrentUser();
+      const activeEmail = active?.email?.trim().toLowerCase() ?? null;
+      const currentEmail = currentUser?.email?.trim().toLowerCase() ?? null;
+      if (activeEmail !== currentEmail) {
+        resetView();
+      } else {
+        setCurrentUser(active);
+      }
     };
+    window.addEventListener('storage', handleStorage);
     window.addEventListener('smarttask:session-expired', handleExpiredSession);
     const handleUserUpdated = (e: Event) => {
       const updated = (e as CustomEvent<AuthResponse>).detail;
-      if (updated) {
-        setCurrentUser((prev) => (prev ? { ...prev, ...updated } : updated));
+      if (updated && sessionVersion === getSessionVersion()) {
+        setCurrentUser(updated);
       }
     };
     window.addEventListener('smarttask:user-updated', handleUserUpdated);
     return () => {
+      window.removeEventListener('storage', handleStorage);
       window.removeEventListener('smarttask:session-expired', handleExpiredSession);
       window.removeEventListener('smarttask:user-updated', handleUserUpdated);
     };
+  }, [currentUser?.email, endSession, resetView, sessionVersion]);
+
+  const [publicSystemStatus, setPublicSystemStatus] = useState<PublicSystemStatus | null>(null);
+  const [dismissedAnnouncement, setDismissedAnnouncement] = useState<string>('');
+
+  const loadPublicSystemStatus = useCallback(() => {
+    adminService.getPublicStatus().then((st) => setPublicSystemStatus(st)).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    loadPublicSystemStatus();
+    window.addEventListener('smarttask:system-status-updated', loadPublicSystemStatus);
+    return () => {
+      window.removeEventListener('smarttask:system-status-updated', loadPublicSystemStatus);
+    };
+  }, [loadPublicSystemStatus]);
 
   // ── Custom Personalized Background State ──
   const [backgroundSettings, setBackgroundSettings] = useState<{
@@ -169,52 +233,56 @@ export default function App() {
     true
   );
 
-  // Load preferences (including custom background, theme, language, timezone, OS notifications, AI rules) from PostgreSQL on startup
-  useEffect(() => {
-    if (currentUser) {
-      preferenceService.getPreferences().then((pref) => {
-        if (pref) {
-          setBackgroundSettings({
-            backgroundUrl: pref.backgroundUrl || '',
-            backgroundType: (pref.backgroundType as any) || 'NONE',
-            overlayDarkness: pref.overlayDarkness !== undefined ? pref.overlayDarkness : 50,
-          });
-          if (pref.theme) {
-            const dbTheme = pref.theme.toLowerCase() === 'dark' ? 'dark' : 'light';
-            setTheme(dbTheme);
-            document.documentElement.setAttribute('data-theme', dbTheme);
-            localStorage.setItem('smarttask_theme', dbTheme);
-          }
-          if (pref.language) {
-            setLanguage(pref.language);
-          }
-          if (pref.timeZone) {
-            setStoredTimezone(pref.timeZone);
-          }
-          browserNotificationService.savePrefSnapshot({
-            enabled: pref.enableDeviceNotifications !== false,
-            reminderMinutesBefore: pref.reminderMinutesBefore ?? 15,
-            dndStartTime: pref.dndStartTime || '22:00',
-            dndEndTime: pref.dndEndTime || '07:00',
-          });
-          if (pref.enableDeviceNotifications !== false && browserNotificationService.getPermission() === 'granted') {
-            void browserNotificationService.ensureServiceWorker();
-          }
-          if (typeof pref.aiAlwaysAskBeforeChange === 'boolean') {
-            const autoAdd = !pref.aiAlwaysAskBeforeChange;
-            try {
-              localStorage.setItem('smarttask_auto_schedule', String(autoAdd));
-            } catch {}
-            window.dispatchEvent(
-              new CustomEvent('smarttask:ai-prefs-changed', {
-                detail: { alwaysAskBeforeChange: pref.aiAlwaysAskBeforeChange },
-              })
-            );
-          }
+  // Load preferences (including custom background, theme, language, timezone, location, OS notifications, AI rules) from PostgreSQL
+  const syncPreferencesFromServer = useCallback(() => {
+    if (!currentUser) return;
+    preferenceService.getPreferences().then((pref) => {
+      if (pref && sessionVersion === getSessionVersion()) {
+        setBackgroundSettings({
+          backgroundUrl: pref.backgroundUrl || '',
+          backgroundType: (pref.backgroundType as any) || 'NONE',
+          overlayDarkness: pref.overlayDarkness !== undefined ? pref.overlayDarkness : 50,
+        });
+        if (pref.theme) {
+          const dbTheme = pref.theme.toLowerCase() === 'dark' ? 'dark' : 'light';
+          setTheme(dbTheme);
+          document.documentElement.setAttribute('data-theme', dbTheme);
+          localStorage.setItem('smarttask_theme', dbTheme);
         }
-      }).catch(() => {});
-    }
-  }, [currentUser?.email, setLanguage]);
+        if (pref.language) {
+          setLanguage(pref.language);
+        }
+        if (pref.timeZone) {
+          setStoredTimezone(pref.timeZone);
+        }
+        locationService.hydrateFromPreferences(pref);
+        browserNotificationService.savePrefSnapshot({
+          enabled: pref.enableDeviceNotifications !== false,
+          reminderMinutesBefore: pref.reminderMinutesBefore ?? 15,
+          dndStartTime: pref.dndStartTime || '22:00',
+          dndEndTime: pref.dndEndTime || '07:00',
+        });
+        if (pref.enableDeviceNotifications !== false && browserNotificationService.getPermission() === 'granted') {
+          void browserNotificationService.ensureServiceWorker();
+        }
+        if (typeof pref.aiAlwaysAskBeforeChange === 'boolean') {
+          const autoAdd = !pref.aiAlwaysAskBeforeChange;
+          try {
+            localStorage.setItem('smarttask_auto_schedule', String(autoAdd));
+          } catch {}
+          window.dispatchEvent(
+            new CustomEvent('smarttask:ai-prefs-changed', {
+              detail: { alwaysAskBeforeChange: pref.aiAlwaysAskBeforeChange },
+            })
+          );
+        }
+      }
+    }).catch(() => {});
+  }, [currentUser, setLanguage, sessionVersion]);
+
+  useEffect(() => {
+    syncPreferencesFromServer();
+  }, [currentUser?.email, syncPreferencesFromServer]);
 
   // ── Active Workspace State (Personal & Team) ──
   const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceItem | null>(null);
@@ -233,7 +301,10 @@ export default function App() {
 
   const currentUserEmail = currentUser?.email ?? null;
 
+  const teamLoadSeq = useRef(0);
   const loadTeamWorkspaces = useCallback(async () => {
+    if (sessionVersion !== getSessionVersion()) return;
+    const request = ++teamLoadSeq.current;
     if (!currentUserEmail) {
       setTeamWorkspaces([]);
       setActiveTeamWorkspace(null);
@@ -241,6 +312,7 @@ export default function App() {
     }
     try {
       const list = await teamWorkspaceService.getTeamWorkspaces();
+      if (request !== teamLoadSeq.current || sessionVersion !== getSessionVersion()) return;
       setTeamWorkspaces(list);
       setActiveTeamWorkspace((prev) => {
         if (prev) {
@@ -252,7 +324,7 @@ export default function App() {
     } catch (err) {
       console.error('Lỗi tải không gian nhóm:', err);
     }
-  }, [currentUserEmail]);
+  }, [currentUserEmail, sessionVersion]);
 
   useEffect(() => {
     loadTeamWorkspaces();
@@ -283,18 +355,23 @@ export default function App() {
   }, [deepLinkTeamPreview]);
   const [isJoiningDeepLink, setIsJoiningDeepLink] = useState(false);
 
+  const invitationLoadSeq = useRef(0);
   const loadPendingInvitationsCount = useCallback(async () => {
+    if (sessionVersion !== getSessionVersion()) return;
+    const request = ++invitationLoadSeq.current;
     if (!currentUserEmail) {
       setPendingInvitationsCount(0);
       return;
     }
     try {
       const count = await scheduleShareService.getPendingInvitationCount();
-      setPendingInvitationsCount(count);
+      if (request === invitationLoadSeq.current && sessionVersion === getSessionVersion()) {
+        setPendingInvitationsCount(count);
+      }
     } catch {
       // ignore background badge refresh failures
     }
-  }, [currentUserEmail]);
+  }, [currentUserEmail, sessionVersion]);
 
   useEffect(() => {
     loadPendingInvitationsCount();
@@ -328,6 +405,10 @@ export default function App() {
       }, 250);
     }, 2800);
   }, []);
+
+  useEffect(() => {
+    if (message) showToast(message);
+  }, [message, showToast]);
 
   // Persist incoming invite deep-links across login/OAuth redirects
   useEffect(() => {
@@ -410,6 +491,9 @@ export default function App() {
       void preloadRouteChunk('settings');
       void preloadRouteChunk('team');
       void preloadRouteChunk('month');
+      if (isAdminUser(currentUser)) {
+        void preloadRouteChunk('admin');
+      }
     };
     const timer = window.setTimeout(warmUp, 650);
     return () => window.clearTimeout(timer);
@@ -429,7 +513,7 @@ export default function App() {
   }, []);
 
   const runNavTransitionWithPreload = (
-    chunkKey: 'month' | 'tasks' | 'notes' | 'settings' | 'productivity' | 'team' | null,
+    chunkKey: 'month' | 'tasks' | 'notes' | 'settings' | 'productivity' | 'team' | 'admin' | null,
     update: () => void,
     options?: { bumpStageKey?: boolean }
   ) => {
@@ -458,7 +542,8 @@ export default function App() {
     });
   };
 
-  const getChunkKeyForNav = (nav: string): 'tasks' | 'notes' | 'settings' | 'productivity' | 'team' | null => {
+  const getChunkKeyForNav = (nav: string): 'tasks' | 'notes' | 'settings' | 'productivity' | 'team' | 'admin' | null => {
+    if (nav === 'admin') return 'admin';
     if (nav === 'tasks' || nav === 'eisenhower') return 'tasks';
     if (nav === 'notes') return 'notes';
     if (nav === 'productivity') return 'productivity';
@@ -507,11 +592,115 @@ export default function App() {
   const settingsSaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const settingsCancelRef = useRef<(() => void) | null>(null);
 
+  const lastNonAdminNavRef = useRef<string>(
+    workspaceScope === 'TEAM' ? 'team-board' : 'calendar'
+  );
+
+  useEffect(() => {
+    if (activeNav && activeNav !== 'admin') {
+      lastNonAdminNavRef.current = activeNav;
+    }
+  }, [activeNav]);
+
+  const [portalTransition, setPortalTransition] = useState<
+    'closed' | 'to-admin' | 'admin-entering' | 'admin' | 'to-app' | 'app-entering'
+  >('closed');
+  const portalSeqRef = useRef(0);
+  const portalTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (portalTimerRef.current !== null) {
+        window.clearTimeout(portalTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isAdminUser(currentUser)) {
+      if (activeNav === 'admin') setActiveNav(lastNonAdminNavRef.current);
+      portalSeqRef.current += 1;
+      if (portalTimerRef.current !== null) {
+        window.clearTimeout(portalTimerRef.current);
+        portalTimerRef.current = null;
+      }
+      setPortalTransition('closed');
+    }
+  }, [currentUser, activeNav]);
+
+  const enterAdminPortal = () => {
+    if (!isAdminUser(currentUser)) return;
+    const seq = ++portalSeqRef.current;
+    if (portalTimerRef.current !== null) {
+      window.clearTimeout(portalTimerRef.current);
+      portalTimerRef.current = null;
+    }
+
+    setPortalTransition('to-admin');
+    const preloadPromise = preloadRouteChunk('admin');
+    const exitDelay = new Promise<void>((resolve) => {
+      portalTimerRef.current = window.setTimeout(() => {
+        portalTimerRef.current = null;
+        resolve();
+      }, 190);
+    });
+
+    void Promise.all([exitDelay, preloadPromise ?? Promise.resolve()]).then(() => {
+      if (seq !== portalSeqRef.current) return;
+      setActiveNav('admin');
+      setPortalTransition('admin-entering');
+      showToast('Đã mở trang quản trị hệ thống.');
+      portalTimerRef.current = window.setTimeout(() => {
+        if (seq !== portalSeqRef.current) return;
+        portalTimerRef.current = null;
+        setPortalTransition('admin');
+      }, 270);
+    });
+  };
+
+  const exitAdminPortal = (explicitTarget?: string) => {
+    const seq = ++portalSeqRef.current;
+    if (portalTimerRef.current !== null) {
+      window.clearTimeout(portalTimerRef.current);
+      portalTimerRef.current = null;
+    }
+
+    setPortalTransition('to-app');
+    portalTimerRef.current = window.setTimeout(() => {
+      if (seq !== portalSeqRef.current) return;
+      const fallbackTarget = workspaceScope === 'TEAM' ? 'team-board' : 'calendar';
+      const target = explicitTarget && explicitTarget !== 'admin'
+        ? explicitTarget
+        : (lastNonAdminNavRef.current && lastNonAdminNavRef.current !== 'admin'
+          ? lastNonAdminNavRef.current
+          : fallbackTarget);
+      setActiveNav(target);
+      setPortalTransition('app-entering');
+      showToast('Đã quay về ứng dụng SmartTask.');
+      portalTimerRef.current = window.setTimeout(() => {
+        if (seq !== portalSeqRef.current) return;
+        portalTimerRef.current = null;
+        setPortalTransition('closed');
+      }, 270);
+    }, 200);
+  };
+
   const navigateTo = (nav: string) => {
-    if (nav === activeNav) return;
+    if (nav === 'admin' && !isAdminUser(currentUser)) {
+      return;
+    }
+    if (nav === activeNav && portalTransition !== 'to-app' && portalTransition !== 'to-admin') return;
     if (activeNav === 'settings' && isSettingsDirty && nav !== 'settings') {
       setPendingNav(nav);
       setShowUnsavedExitModal(true);
+      return;
+    }
+    if (nav === 'admin') {
+      enterAdminPortal();
+      return;
+    }
+    if (activeNav === 'admin') {
+      exitAdminPortal(nav);
       return;
     }
     runNavTransitionWithPreload(getChunkKeyForNav(nav), () => setActiveNav(nav));
@@ -559,6 +748,10 @@ export default function App() {
       { bumpStageKey: activeNav === 'calendar' }
     );
   };
+  const notificationSelection = useRef(0);
+  useEffect(() => {
+    notificationSelection.current++;
+  }, [workspaceScope, activeTeamWorkspace?.id, activeWorkspace?.id, activeNav]);
   const [searchQuery, setSearchQuery] = useState('');
   const [focusedCalendarTaskId, setFocusedCalendarTaskId] = useState<number | null>(null);
 
@@ -690,8 +883,10 @@ export default function App() {
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
 
   // ── Real Data States from Database ──
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [timeBlocks, setTimeBlocks] = useState<(TimeBlock & { isRecurring?: boolean; subtext?: string; colorOverride?: string; priority?: string })[]>([]);
+  const { categories, timeBlocks, setTimeBlocks, loadData, updateStatus, isCurrent: isCurrentWorkspace } =
+    useWorkspaceTasks(currentUserEmail, sessionVersion, activeWorkspace?.id);
+  const categoriesById = useMemo(() => buildByIdMap(categories), [categories]);
+  const timeBlocksById = useMemo(() => buildByIdMap(timeBlocks), [timeBlocks]);
 
   // Push upcoming schedule reminders to OS Notification Center & focus task when clicked
   useEffect(() => {
@@ -775,22 +970,6 @@ export default function App() {
   }, [isInvitationsModalOpen, loadedLazyModals.invitations]);
 
   // ── Load Real Data from PostgreSQL via Spring Boot Backend for the Active Workspace ──
-  const loadData = useCallback(async (wsId?: number) => {
-    const targetWsId = wsId ?? activeWorkspace?.id;
-    try {
-      const [cats, tasks] = await Promise.all([
-        categoryService.getCategories(targetWsId).catch(() => []),
-        taskService.getTasks(targetWsId).catch(() => []),
-      ]);
-
-      // When switching workspaces, if empty, set to empty []
-      setCategories(cats || []);
-      setTimeBlocks(tasks || []);
-    } catch (err) {
-      console.error('Lỗi khi tải dữ liệu từ máy chủ:', err);
-    }
-  }, [activeWorkspace?.id]);
-
   useEffect(() => {
     if (!currentUserEmail) {
       return;
@@ -835,11 +1014,13 @@ export default function App() {
           void loadPendingInvitationsCount();
           void loadData(activeWorkspace?.id);
         });
+      } else if (domain === 'PREFERENCES') {
+        scheduleDebounced('preferences', () => {
+          syncPreferencesFromServer();
+        });
       } else if (domain === 'PROFILE') {
         scheduleDebounced('profile', () => {
-          authService.getProfile().then((fresh) => {
-            if (fresh) setCurrentUser(fresh);
-          }).catch(() => {});
+          if (sessionVersion === getSessionVersion()) void authService.getProfile().catch(() => {});
         });
       }
     });
@@ -848,30 +1029,20 @@ export default function App() {
       unsubscribe();
       Object.values(timers).forEach((t) => window.clearTimeout(t));
     };
-  }, [currentUserEmail, activeWorkspace?.id, loadData, loadTeamWorkspaces, loadPendingInvitationsCount]);
+  }, [currentUserEmail, activeWorkspace?.id, loadData, loadTeamWorkspaces, loadPendingInvitationsCount, syncPreferencesFromServer, sessionVersion]);
 
-  // Sync latest user profile from backend PostgreSQL on startup
+  // AuthService publishes accepted profiles; only the API interceptor decides
+  // whether a 401 still belongs to the active token and session.
   useEffect(() => {
-    if (authService.getCurrentUser()) {
-      authService.getProfile().then((freshUser) => {
-        if (freshUser) {
-          setCurrentUser(freshUser);
-        }
-      }).catch((err: any) => {
-        // Chỉ đăng xuất khi máy chủ xác nhận phiên không hợp lệ (401).
-        // Lỗi mạng tạm thời / 502 / 503 lúc backend đang khởi động lại không được tự đá người dùng ra.
-        if (err?.response?.status === 401) {
-          realtimeService.stop();
-          authService.clearLocalSession();
-          setCurrentUser(null);
-        }
-      });
-    }
+    if (authService.getCurrentUser()) void authService.getProfile().catch(() => {});
   }, []);
 
   const handleLoginSuccess = (user: AuthResponse) => {
-    setCurrentUser(user);
-    showToast(`Chào mừng ${user.fullName} đã đăng nhập!`);
+    // AuthPage delays this callback for its success transition.
+    const active = authService.getCurrentUser();
+    if (!active || active.token !== user.token || active.email !== user.email) return;
+    setCurrentUser(active);
+    showToast(`Chào mừng ${active.fullName} đã đăng nhập!`);
   };
 
   const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -880,56 +1051,18 @@ export default function App() {
     if (isLoggingOut) return;
     setIsLoggingOut(true);
     await new Promise((resolve) => setTimeout(resolve, 500));
-    realtimeService.stop();
-    authService.logout();
-    try {
-      localStorage.removeItem('smarttask_auto_schedule');
-      localStorage.removeItem('smarttask_workspace_scope');
-      localStorage.removeItem('smarttask_settings_full');
-    } catch {}
-    setCurrentUser(null);
-    setActiveWorkspace(null);
-    setTeamWorkspaces([]);
-    setActiveTeamWorkspace(null);
-    setWorkspaceScope('PERSONAL');
-    setActiveNav('calendar');
-    setCategories([]);
-    setTimeBlocks([]);
-    setSelectedCategory(null);
-    setStatusFilter('ALL');
-    setSearchQuery('');
-    setIsPrivacyUnlocked(false);
-    setUnlockedScheduleIds(new Set());
-    setFocusedCalendarTaskId(null);
-    setIsSettingsDirty(false);
-    setBackgroundSettings({ backgroundUrl: '', backgroundType: 'NONE', overlayDarkness: 50 });
-    setIsLoggingOut(false);
-    showToast(isEnglish ? 'Signed out successfully.' : 'Đã đăng xuất thành công.');
+    if (sessionVersion !== getSessionVersion()) {
+      setIsLoggingOut(false);
+      return;
+    }
+    endSession(false);
   };
 
   const handleUpdateProfile = (updated: { fullName: string; phone?: string; avatarUrl?: string }) => {
-    if (currentUser) {
-      const latestStored = authService.getCurrentUser();
-      const newUser: AuthResponse = {
-        ...currentUser,
-        ...(latestStored || {}),
-        token: latestStored?.token || currentUser.token,
-        fullName: updated.fullName,
-        phone: updated.phone !== undefined ? updated.phone : (latestStored?.phone ?? currentUser.phone),
-        avatarUrl: updated.avatarUrl !== undefined ? updated.avatarUrl : (latestStored?.avatarUrl ?? currentUser.avatarUrl),
-      };
-      setCurrentUser(newUser);
-      try {
-        const hasLocal = localStorage.getItem('smarttask_current_user') !== null;
-        const hasSession = sessionStorage.getItem('smarttask_current_user') !== null;
-        if (!hasLocal && !hasSession) return;
-        const serialized = JSON.stringify(newUser);
-        if (hasLocal) {
-          localStorage.setItem('smarttask_current_user', serialized);
-        } else {
-          sessionStorage.setItem('smarttask_current_user', serialized);
-        }
-      } catch {}
+    if (!currentUser) return;
+    const saved = authService.updateCurrentUserProfile(sessionVersion, currentUser.email, updated);
+    if (saved) {
+      setCurrentUser(saved);
     }
   };
 
@@ -1236,7 +1369,7 @@ export default function App() {
       await categoryService.deleteCategory(id);
       showToast('Đã xóa nhóm công việc thành công!');
       if (selectedCategory) {
-        const cat = categories.find((c) => c.id === id);
+        const cat = categoriesById.get(id);
         if (cat && selectedCategory === cat.name) {
           setSelectedCategory(null);
         }
@@ -1256,7 +1389,7 @@ export default function App() {
   };
 
   const handleSelectSearchTask = (taskId: number) => {
-    const task = timeBlocks.find((item) => item.id === taskId);
+    const task = timeBlocksById.get(taskId);
     if (!task) {
       showToast(`Không tìm thấy công việc #${taskId}`);
       return;
@@ -1309,15 +1442,23 @@ export default function App() {
 
   // Handle deleting task from Backend Database
   const handleDeleteTask = async (id: number) => {
-    // 1. Optimistic removal for instant UI response
-    setTimeBlocks((prev) => prev.filter((b) => b.id !== id && (b as any).taskId !== id));
-    showToast('Đã xóa công việc khỏi lịch!');
+    if (!isCurrentWorkspace()) return;
+    const index = timeBlocks.findIndex(b => b.id === id || b.taskId === id);
+    const removed = timeBlocks[index];
+    setTimeBlocks(prev => prev.filter(b => b.id !== id && b.taskId !== id));
 
     try {
       // 2. Persist in database
       await taskService.deleteTask(id);
-      await loadData(activeWorkspace?.id);
+      if (!isCurrentWorkspace()) return;
+      showToast('Đã xóa công việc khỏi lịch!');
+      await loadData();
     } catch (err) {
+      if (!isCurrentWorkspace()) return;
+      if (removed) {
+        setTimeBlocks(prev => prev.some(b => b.id === removed.id) ? prev
+          : [...prev.slice(0, index), removed, ...prev.slice(index)]);
+      }
       console.error('Lỗi khi xóa công việc khỏi cơ sở dữ liệu:', err);
       showToast('Không thể xóa công việc lúc này. Vui lòng thử lại.');
       await loadData(activeWorkspace?.id);
@@ -1326,25 +1467,24 @@ export default function App() {
 
   // Handle toggling task status (TODO <-> COMPLETED) with instant optimistic update
   const handleToggleTaskStatus = async (taskId: number, newStatus: TaskStatus) => {
-    // 1. Optimistic update
-    setTimeBlocks((prev) =>
-      prev.map((t) => (t.id === taskId || (t as any).taskId === taskId ? { ...t, status: newStatus } : t))
-    );
-
     try {
-      // 2. Persist in database
-      await taskService.updateTask(taskId, { status: newStatus });
-      await loadData(activeWorkspace?.id);
+      if (!await updateStatus(taskId, newStatus)) return false;
+      await loadData();
+      return isCurrentWorkspace();
     } catch (err) {
-      console.error('Lỗi khi cập nhật trạng thái công việc:', err);
-      showToast('Lỗi khi cập nhật trạng thái công việc');
-      await loadData(activeWorkspace?.id);
+      if (isCurrentWorkspace()) {
+        console.error('Lỗi khi cập nhật trạng thái công việc:', err);
+        showToast('Lỗi khi cập nhật trạng thái công việc');
+        await loadData();
+      }
+      return false;
     }
   };
 
   // Handle Kéo thả để dời giờ (Drag and Drop Reschedule)
   const handleRescheduleTask = async (blockId: number, newStartTime: string, newEndTime: string) => {
-    // 1. Optimistic instant UI update
+    if (!isCurrentWorkspace()) return;
+    const currentTask = timeBlocksById.get(blockId);
     setTimeBlocks((prev) =>
       prev.map((b) => (b.id === blockId ? { ...b, startTime: newStartTime, endTime: newEndTime } : b))
     );
@@ -1352,10 +1492,8 @@ export default function App() {
     const s = new Date(newStartTime);
     const dayNames = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
     const timeLabel = `${dayNames[s.getDay()]} lúc ${s.getHours().toString().padStart(2, '0')}:${s.getMinutes().toString().padStart(2, '0')}`;
-    showToast(`Đã dời công việc sang ${timeLabel} thành công!`);
 
     try {
-      const currentTask = timeBlocks.find((b) => b.id === blockId);
       // 2. Persist in PostgreSQL via API
       await taskService.updateTask(blockId, {
         title: currentTask?.title,
@@ -1367,8 +1505,16 @@ export default function App() {
         endTime: newEndTime,
         workspaceId: currentTask?.workspaceId ?? activeWorkspace?.id,
       });
-      await loadData(activeWorkspace?.id);
+      if (!isCurrentWorkspace()) return;
+      showToast(`Đã dời công việc sang ${timeLabel} thành công!`);
+      await loadData();
     } catch (err) {
+      if (!isCurrentWorkspace()) return;
+      if (currentTask) {
+        setTimeBlocks(prev => prev.map(b =>
+          b.id === blockId && b.startTime === newStartTime && b.endTime === newEndTime
+            ? { ...b, startTime: currentTask.startTime, endTime: currentTask.endTime } : b));
+      }
       console.error('Lỗi khi dời giờ công việc:', err);
       showToast('Không thể cập nhật thời gian lúc này. Vui lòng thử lại!');
       await loadData(activeWorkspace?.id);
@@ -1378,12 +1524,9 @@ export default function App() {
   // Handle toggling complete status from Tasks view
   const handleToggleStatus = async (task: TimeBlock) => {
     const nextStatus = task.status === 'COMPLETED' ? 'TODO' : 'COMPLETED';
-    setTimeBlocks((prev) =>
-      prev.map((b) => (b.id === task.id ? { ...b, status: nextStatus as any } : b))
-    );
-    showToast(nextStatus === 'COMPLETED' ? 'Đã đánh dấu hoàn thành công việc!' : 'Đã chuyển trạng thái sang Cần làm');
     try {
-      await taskService.updateTask(task.id, { title: task.title, status: nextStatus });
+      if (!await updateStatus(task.id, nextStatus, task.title)) return;
+      if (isCurrentWorkspace()) showToast(nextStatus === 'COMPLETED' ? 'Đã đánh dấu hoàn thành công việc!' : 'Đã chuyển trạng thái sang Cần làm');
 
       // Nếu là thói quen định kỳ (recurring habit), tự động ghi nhận check-in vào CSDL nhatkythoiquen
       if (task.isRecurring && nextStatus === 'COMPLETED') {
@@ -1393,7 +1536,7 @@ export default function App() {
             status: 'COMPLETED',
             note: 'Hoàn thành từ danh sách thói quen hàng ngày',
           });
-          showToast(`Đã ghi nhận check-in chuỗi thói quen "${task.title}"!`);
+          if (isCurrentWorkspace()) showToast(`Đã ghi nhận check-in chuỗi thói quen "${task.title}"!`);
         } catch (habitErr) {
           console.warn('Lỗi ghi nhận check-in thói quen:', habitErr);
         }
@@ -1401,8 +1544,10 @@ export default function App() {
 
       await loadData(activeWorkspace?.id);
     } catch (err) {
+      if (!isCurrentWorkspace()) return;
       console.error('Lỗi khi cập nhật trạng thái:', err);
-      await loadData(activeWorkspace?.id);
+      showToast('Lỗi khi cập nhật trạng thái công việc');
+      await loadData();
     }
   };
 
@@ -1497,7 +1642,7 @@ export default function App() {
   const shouldAnimateCalendarInner = calendarViewKey !== initialCalendarViewKeyRef.current;
 
   // ── Initial Splash Loading Screen (~1s on refresh / visit) ──
-  const [showSplash, setShowSplash] = useState(true);
+  const [showSplash, setShowSplash] = useState(initial);
   const [isSplashFading, setIsSplashFading] = useState(false);
 
   useEffect(() => {
@@ -1536,6 +1681,61 @@ export default function App() {
     </div>
   );
 
+  const floatingToast = toast ? (
+    <div
+      key={toast.id}
+      className={`smarttask-toast ${toast.isClosing ? 'toast-exit' : 'toast-enter'}`}
+      style={{
+        position: 'fixed',
+        bottom: 24,
+        right: 24,
+        zIndex: 99999,
+        background: theme === 'dark' ? 'rgba(23, 37, 84, 0.96)' : 'rgba(15, 23, 42, 0.94)',
+        color: '#FFFFFF',
+        padding: '12px 18px',
+        borderRadius: 14,
+        boxShadow: '0 12px 32px rgba(0,0,0,0.28), 0 2px 8px rgba(0,0,0,0.12)',
+        fontSize: '0.88rem',
+        fontWeight: 600,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 10,
+        border: '1px solid rgba(255, 255, 255, 0.16)',
+        backdropFilter: 'blur(16px)',
+        WebkitBackdropFilter: 'blur(16px)',
+        maxWidth: '90vw',
+        pointerEvents: toast.isClosing ? 'none' : 'auto',
+      }}
+    >
+      <div style={{ color: '#10B981', display: 'flex', alignItems: 'center' }}>
+        <CheckCircle2 size={18} />
+      </div>
+      <span style={{ flex: 1 }}>{toast.message}</span>
+      <button
+        type="button"
+        onClick={closeToast}
+        style={{
+          background: 'none',
+          border: 'none',
+          color: 'rgba(255, 255, 255, 0.7)',
+          cursor: 'pointer',
+          padding: 4,
+          borderRadius: 6,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          marginLeft: 4,
+          transition: 'color 0.15s ease',
+        }}
+        onMouseEnter={(e) => (e.currentTarget.style.color = '#fff')}
+        onMouseLeave={(e) => (e.currentTarget.style.color = 'rgba(255, 255, 255, 0.7)')}
+        title="Đóng thông báo"
+      >
+        <X size={15} />
+      </button>
+    </div>
+  ) : null;
+
   // ── Dedicated Full-Page Authentication View (Not a modal/popup) ──
   if (!currentUser) {
     return (
@@ -1548,14 +1748,48 @@ export default function App() {
             onToggleTheme={toggleTheme}
           />
         </Suspense>
+        {floatingToast}
       </>
     );
   }
 
+  // ── Full-Screen Admin Control Dashboard (Only accessible by website admins) ──
+  if (activeNav === 'admin' && isAdminUser(currentUser)) {
+    const adminPortalPhase: 'entering' | 'open' | 'exiting' =
+      portalTransition === 'to-app'
+        ? 'exiting'
+        : portalTransition === 'admin-entering'
+          ? 'entering'
+          : 'open';
+    return (
+      <>
+        {splashOverlay}
+        <Suspense fallback={lazyViewFallback}>
+          <AdminControlDashboard
+            currentUser={currentUser}
+            theme={theme}
+            portalPhase={adminPortalPhase}
+            onToggleTheme={toggleTheme}
+            onBackToApp={() => exitAdminPortal()}
+            onShowToast={showToast}
+          />
+        </Suspense>
+        {floatingToast}
+      </>
+    );
+  }
+
+  const appPortalClass =
+    portalTransition === 'to-admin'
+      ? 'is-exiting-to-admin'
+      : portalTransition === 'app-entering'
+        ? 'is-entering-from-admin'
+        : '';
+
   return (
     <>
       {splashOverlay}
-      <div className={`app-layout ${backgroundSettings.backgroundType !== 'NONE' && backgroundSettings.backgroundUrl ? 'has-custom-bg' : ''}`}>
+      <div className={`app-layout ${backgroundSettings.backgroundType !== 'NONE' && backgroundSettings.backgroundUrl ? 'has-custom-bg' : ''} ${appPortalClass}`.trim()}>
       {/* ── Personalized Custom Background Layer (Image or Looping Video with Dark Overlay) ── */}
       {backgroundSettings.backgroundType !== 'NONE' && backgroundSettings.backgroundUrl && (
         <div className="app-custom-bg-root">
@@ -1643,6 +1877,40 @@ export default function App() {
           </div>
         ) : (
           <>
+            {publicSystemStatus?.globalAnnouncement &&
+              publicSystemStatus.globalAnnouncement.trim().length > 0 &&
+              dismissedAnnouncement !== publicSystemStatus.globalAnnouncement && (
+                <div
+                  role="status"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    padding: '7px 16px',
+                    background: 'var(--primary-bg)',
+                    color: 'var(--primary-dark)',
+                    borderBottom: '1px solid color-mix(in srgb, var(--primary) 22%, var(--border))',
+                    fontSize: '0.82rem',
+                    fontWeight: 600,
+                    flexShrink: 0,
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+                    <span>{publicSystemStatus.globalAnnouncement}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedAnnouncement(publicSystemStatus.globalAnnouncement)}
+                    style={{ opacity: 0.75, cursor: 'pointer', display: 'inline-flex', padding: 2 }}
+                    title="Ẩn thông báo"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
+
             {/* Top bar header with Scoped Search, Theme Toggle & Notifications */}
             <TopBar
               searchQuery={searchQuery}
@@ -1657,6 +1925,7 @@ export default function App() {
               theme={theme}
               onToggleTheme={toggleTheme}
               currentUser={currentUser}
+              sessionVersion={sessionVersion}
               onOpenAuthModal={() => navigateTo('settings')}
               workspaceName={
                 workspaceScope === 'TEAM'
@@ -1680,14 +1949,19 @@ export default function App() {
                     )
               }
               onSelectTask={async (taskId) => {
-                const task = timeBlocks.find((t) => t.id === taskId);
+                const selection = ++notificationSelection.current;
+                const stillSelected = () => selection === notificationSelection.current && isCurrentWorkspace();
+                if (!stillSelected()) return;
+                const task = timeBlocksById.get(taskId);
                 if (task) {
                   handleSelectBlock(task);
                   return;
                 }
                 for (const tws of teamWorkspaces) {
                   try {
+                    if (!stillSelected()) return;
                     const issues = await teamWorkspaceService.getIssues(tws.id);
+                    if (!stillSelected()) return;
                     const matched = issues.find((it) => it.id === taskId);
                     if (matched) {
                       try {
@@ -1702,7 +1976,9 @@ export default function App() {
                   } catch {}
                 }
                 try {
+                  if (!stillSelected()) return;
                   const pendingInvites = await scheduleShareService.getIncomingInvitations('PENDING');
+                  if (!stillSelected()) return;
                   if (pendingInvites.some((inv) => inv.taskId === taskId)) {
                     setWorkspaceScope('PERSONAL');
                     setActiveNav('calendar');
@@ -1710,7 +1986,7 @@ export default function App() {
                     return;
                   }
                 } catch {}
-                showToast(`Đã chọn thông báo liên quan đến công việc #${taskId}`);
+                if (stillSelected()) showToast(`Đã chọn thông báo liên quan đến công việc #${taskId}`);
               }}
             />
 
@@ -2240,62 +2516,6 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* ── Floating Toast Notification ── */}
-      {toast && (
-        <div
-          key={toast.id}
-          className={`smarttask-toast ${toast.isClosing ? 'toast-exit' : 'toast-enter'}`}
-          style={{
-            position: 'fixed',
-            bottom: 24,
-            right: 24,
-            zIndex: 99999,
-            background: theme === 'dark' ? 'rgba(23, 37, 84, 0.96)' : 'rgba(15, 23, 42, 0.94)',
-            color: '#FFFFFF',
-            padding: '12px 18px',
-            borderRadius: 14,
-            boxShadow: '0 12px 32px rgba(0,0,0,0.28), 0 2px 8px rgba(0,0,0,0.12)',
-            fontSize: '0.88rem',
-            fontWeight: 600,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-            border: '1px solid rgba(255, 255, 255, 0.16)',
-            backdropFilter: 'blur(16px)',
-            WebkitBackdropFilter: 'blur(16px)',
-            maxWidth: '90vw',
-            pointerEvents: toast.isClosing ? 'none' : 'auto',
-          }}
-        >
-          <div style={{ color: '#10B981', display: 'flex', alignItems: 'center' }}>
-            <CheckCircle2 size={18} />
-          </div>
-          <span style={{ flex: 1 }}>{toast.message}</span>
-          <button
-            type="button"
-            onClick={closeToast}
-            style={{
-              background: 'none',
-              border: 'none',
-              color: 'rgba(255, 255, 255, 0.7)',
-              cursor: 'pointer',
-              padding: 4,
-              borderRadius: 6,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginLeft: 4,
-              transition: 'color 0.15s ease',
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = '#fff')}
-            onMouseLeave={(e) => (e.currentTarget.style.color = 'rgba(255, 255, 255, 0.7)')}
-            title="Đóng thông báo"
-          >
-            <X size={15} />
-          </button>
-        </div>
-      )}
-
       {/* ── Modal Cảnh báo thay đổi chưa lưu khi chuyển trang (Navigation Exit) ── */}
       {shouldRenderUnsavedExit && typeof document !== 'undefined' && createPortal(
         <div
@@ -2349,7 +2569,11 @@ export default function App() {
                   if (pendingNav) {
                     const target = pendingNav;
                     setPendingNav(null);
-                    runNavTransitionWithPreload(getChunkKeyForNav(target), () => setActiveNav(target));
+                    if (target === 'admin') {
+                      enterAdminPortal();
+                    } else {
+                      runNavTransitionWithPreload(getChunkKeyForNav(target), () => setActiveNav(target));
+                    }
                   }
                 }}
               >
@@ -2368,7 +2592,11 @@ export default function App() {
                   if (pendingNav) {
                     const target = pendingNav;
                     setPendingNav(null);
-                    runNavTransitionWithPreload(getChunkKeyForNav(target), () => setActiveNav(target));
+                    if (target === 'admin') {
+                      enterAdminPortal();
+                    } else {
+                      runNavTransitionWithPreload(getChunkKeyForNav(target), () => setActiveNav(target));
+                    }
                   }
                 }}
               >
@@ -2416,6 +2644,7 @@ export default function App() {
         document.body
       )}
     </div>
+    {floatingToast}
     </>
   );
 }

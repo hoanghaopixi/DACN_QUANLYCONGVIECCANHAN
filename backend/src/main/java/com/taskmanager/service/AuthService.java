@@ -36,6 +36,34 @@ public class AuthService {
     private final EmailService emailService;
     private final GoogleIdentityVerifier googleIdentityVerifier;
     private final UserSessionService userSessionService;
+    private final SystemSettingService systemSettingService;
+    private final ActivityLogService activityLogService;
+
+    private boolean hasAdminRole(NguoiDung user) {
+        return user != null && user.getRoles() != null
+                && user.getRoles().stream().anyMatch(r -> "ROLE_ADMIN".equals(r.getName()));
+    }
+
+    private AuthDto.AuthResponse buildAuthResponse(NguoiDung user, String token, boolean hasPassword) {
+        boolean isAdmin = hasAdminRole(user);
+        java.util.List<String> roleNames = user.getRoles() == null
+                ? java.util.List.of()
+                : user.getRoles().stream().map(VaiTro::getName).sorted().toList();
+        String primaryRole = isAdmin ? "Quản trị viên" : "Người dùng";
+        return AuthDto.AuthResponse.builder()
+                .token(token)
+                .email(user.getEmail())
+                .fullName(user.getFullName())
+                .role(primaryRole)
+                .roles(roleNames)
+                .isAdmin(isAdmin)
+                .avatarUrl(user.getAvatarUrl())
+                .phone(user.getPhoneNumber())
+                .authProvider(user.getAuthProvider())
+                .hasPassword(hasPassword)
+                .emailVerified(Boolean.TRUE.equals(user.getIsEmailVerified()))
+                .build();
+    }
 
     public AuthDto.AuthResponse login(AuthDto.LoginRequest request) {
         return login(request, null);
@@ -67,34 +95,61 @@ public class AuthService {
         // Tìm kiếm người dùng theo email (hỗ trợ phân biệt hoa thường và không phân biệt)
         NguoiDung user = userRepository.findByEmailIgnoreCase(trimmedEmail)
                 .orElseGet(() -> userRepository.findByEmail(trimmedEmail)
-                        .orElseThrow(() -> new BadCredentialsException("Email hoặc mật khẩu không chính xác.")));
+                        .orElse(null));
 
-        if (Boolean.FALSE.equals(user.getIsActive())) {
+        if (user == null || Boolean.FALSE.equals(user.getIsActive())) {
+            activityLogService.logAuthEvent(
+                    user != null ? user.getId() : null,
+                    trimmedEmail,
+                    "USER",
+                    "LOGIN_FAILED",
+                    user == null ? "Đăng nhập thất bại: email không tồn tại" : "Đăng nhập thất bại: tài khoản đã bị khóa",
+                    "FAILED",
+                    servletRequest
+            );
             throw new BadCredentialsException("Email hoặc mật khẩu không chính xác.");
         }
 
         // Kiểm tra mật khẩu mã hóa BCrypt
         if (user.getPasswordHash() == null || user.getPasswordHash().isBlank()
                 || !passwordEncoder.matches(rawPassword, user.getPasswordHash())) {
+            activityLogService.logAuthEvent(
+                    user.getId(),
+                    user.getEmail(),
+                    hasAdminRole(user) ? "ADMIN" : "USER",
+                    "LOGIN_FAILED",
+                    "Đăng nhập thất bại: sai mật khẩu",
+                    "FAILED",
+                    servletRequest
+            );
             throw new BadCredentialsException("Email hoặc mật khẩu không chính xác.");
         }
 
-        String primaryRole = user.getRoles().stream()
-                .anyMatch(r -> "ROLE_ADMIN".equals(r.getName())) ? "Quản trị viên" : "Người dùng";
+        var sysSettings = systemSettingService.getSettings();
+        boolean isAdmin = hasAdminRole(user);
+        if (Boolean.TRUE.equals(sysSettings.getMaintenanceMode()) && !isAdmin) {
+            String maintMsg = (sysSettings.getMaintenanceMessage() != null && !sysSettings.getMaintenanceMessage().isBlank())
+                    ? sysSettings.getMaintenanceMessage()
+                    : "Hệ thống đang được bảo trì định kỳ. Vui lòng quay lại sau ít phút.";
+            throw new IllegalStateException(maintMsg);
+        }
 
         String sessionId = userSessionService.createSession(user.getId(), servletRequest);
+        activityLogService.logAuthEvent(
+                user.getId(),
+                user.getEmail(),
+                isAdmin ? "ADMIN" : "USER",
+                "LOGIN",
+                "Đăng nhập thành công vào hệ thống",
+                "SUCCESS",
+                servletRequest
+        );
 
-        return AuthDto.AuthResponse.builder()
-                .token(jwtTokenService.issueToken(user, sessionId))
-                .email(user.getEmail())
-                .fullName(user.getFullName())
-                .role(primaryRole)
-                .avatarUrl(user.getAvatarUrl())
-                .phone(user.getPhoneNumber())
-                .authProvider(user.getAuthProvider())
-                .hasPassword(!"GOOGLE".equalsIgnoreCase(user.getAuthProvider()))
-                .emailVerified(Boolean.TRUE.equals(user.getIsEmailVerified()))
-                .build();
+        return buildAuthResponse(
+                user,
+                jwtTokenService.issueToken(user, sessionId),
+                !"GOOGLE".equalsIgnoreCase(user.getAuthProvider())
+        );
     }
 
     public AuthDto.AuthResponse register(AuthDto.RegisterRequest request) {
@@ -104,6 +159,16 @@ public class AuthService {
     public AuthDto.AuthResponse register(AuthDto.RegisterRequest request, jakarta.servlet.http.HttpServletRequest servletRequest) {
         if (request == null) {
             throw new IllegalArgumentException("Dữ liệu đăng ký không được để trống");
+        }
+        var sysSettings = systemSettingService.getSettings();
+        if (Boolean.FALSE.equals(sysSettings.getAllowRegistration())) {
+            throw new IllegalStateException("Hệ thống hiện đang tạm khóa chức năng đăng ký tài khoản mới.");
+        }
+        if (Boolean.TRUE.equals(sysSettings.getMaintenanceMode())) {
+            throw new IllegalStateException(
+                    sysSettings.getMaintenanceMessage() != null && !sysSettings.getMaintenanceMessage().isBlank()
+                            ? sysSettings.getMaintenanceMessage()
+                            : "Hệ thống đang bảo trì. Tạm thời chưa thể đăng ký tài khoản mới.");
         }
 
         String rawFullName = request.getFullName();
@@ -184,18 +249,17 @@ public class AuthService {
 
         NguoiDung saved = userRepository.save(newUser);
         String sessionId = userSessionService.createSession(saved.getId(), servletRequest);
+        activityLogService.logAuthEvent(
+                saved.getId(),
+                saved.getEmail(),
+                "USER",
+                "REGISTER",
+                "Đăng ký tài khoản mới thành công",
+                "SUCCESS",
+                servletRequest
+        );
 
-        return AuthDto.AuthResponse.builder()
-                .token(jwtTokenService.issueToken(saved, sessionId))
-                .email(saved.getEmail())
-                .fullName(saved.getFullName())
-                .role("Người dùng")
-                .avatarUrl(saved.getAvatarUrl())
-                .phone(saved.getPhoneNumber())
-                .authProvider(saved.getAuthProvider())
-                .hasPassword(true)
-                .emailVerified(Boolean.TRUE.equals(saved.getIsEmailVerified()))
-                .build();
+        return buildAuthResponse(saved, jwtTokenService.issueToken(saved, sessionId), true);
     }
 
     public void changePassword(Long userId, AuthDto.ChangePasswordRequest request) {
@@ -256,20 +320,7 @@ public class AuthService {
         user.setUpdatedAt(java.time.OffsetDateTime.now());
         NguoiDung saved = userRepository.save(user);
 
-        String primaryRole = saved.getRoles().stream()
-                .anyMatch(r -> "ROLE_ADMIN".equals(r.getName())) ? "Quản trị viên" : "Người dùng";
-
-        return AuthDto.AuthResponse.builder()
-                .token(jwtTokenService.issueToken(saved, currentSid))
-                .email(saved.getEmail())
-                .fullName(saved.getFullName())
-                .role(primaryRole)
-                .avatarUrl(saved.getAvatarUrl())
-                .phone(saved.getPhoneNumber())
-                .authProvider(saved.getAuthProvider())
-                .hasPassword(true)
-                .emailVerified(Boolean.TRUE.equals(saved.getIsEmailVerified()))
-                .build();
+        return buildAuthResponse(saved, jwtTokenService.issueToken(saved, currentSid), true);
     }
 
     public void verifyPassword(Long userId, String password) {
@@ -322,20 +373,11 @@ public class AuthService {
         user.setUpdatedAt(java.time.OffsetDateTime.now());
         NguoiDung saved = userRepository.save(user);
 
-        String primaryRole = saved.getRoles().stream()
-                .anyMatch(r -> "ROLE_ADMIN".equals(r.getName())) ? "Quản trị viên" : "Người dùng";
-
-        return AuthDto.AuthResponse.builder()
-                .token(jwtTokenService.issueToken(saved, currentSid))
-                .email(saved.getEmail())
-                .fullName(saved.getFullName())
-                .role(primaryRole)
-                .avatarUrl(saved.getAvatarUrl())
-                .phone(saved.getPhoneNumber())
-                .authProvider(saved.getAuthProvider())
-                .hasPassword(!"GOOGLE".equalsIgnoreCase(saved.getAuthProvider()))
-                .emailVerified(Boolean.TRUE.equals(saved.getIsEmailVerified()))
-                .build();
+        return buildAuthResponse(
+                saved,
+                jwtTokenService.issueToken(saved, currentSid),
+                !"GOOGLE".equalsIgnoreCase(saved.getAuthProvider())
+        );
     }
 
     public AuthDto.AuthResponse getProfile(Long userId) {
@@ -346,20 +388,11 @@ public class AuthService {
         NguoiDung user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thông tin tài khoản"));
 
-        String primaryRole = user.getRoles().stream()
-                .anyMatch(r -> "ROLE_ADMIN".equals(r.getName())) ? "Quản trị viên" : "Người dùng";
-
-        return AuthDto.AuthResponse.builder()
-                .token(jwtTokenService.issueToken(user, currentSid))
-                .email(user.getEmail())
-                .fullName(user.getFullName())
-                .role(primaryRole)
-                .avatarUrl(user.getAvatarUrl())
-                .phone(user.getPhoneNumber())
-                .authProvider(user.getAuthProvider())
-                .hasPassword(!"GOOGLE".equalsIgnoreCase(user.getAuthProvider()))
-                .emailVerified(Boolean.TRUE.equals(user.getIsEmailVerified()))
-                .build();
+        return buildAuthResponse(
+                user,
+                jwtTokenService.issueToken(user, currentSid),
+                !"GOOGLE".equalsIgnoreCase(user.getAuthProvider())
+        );
     }
 
     @org.springframework.beans.factory.annotation.Value("${app.upload.dir:uploads}")
@@ -427,6 +460,9 @@ public class AuthService {
     public java.util.Map<String, Object> sendRegisterOtp(AuthDto.SendRegisterOtpRequest request) {
         if (request == null) {
             throw new IllegalArgumentException("Dữ liệu yêu cầu OTP không được để trống");
+        }
+        if (Boolean.FALSE.equals(systemSettingService.getSettings().getAllowRegistration())) {
+            throw new IllegalStateException("Hệ thống hiện đang tạm khóa chức năng đăng ký tài khoản mới.");
         }
         String rawFullName = request.getFullName();
         if (rawFullName == null || rawFullName.trim().isEmpty()) {
@@ -634,6 +670,18 @@ public class AuthService {
                 .or(() -> userRepository.findByEmailIgnoreCase(trimmedEmail))
                 .orElse(null);
 
+        var sysSettings = systemSettingService.getSettings();
+        boolean isExistingAdmin = user != null && hasAdminRole(user);
+        if (Boolean.FALSE.equals(sysSettings.getAllowGoogleLogin()) && !isExistingAdmin) {
+            throw new IllegalStateException("Tính năng đăng nhập qua Google hiện đang được Quản trị viên tạm tắt.");
+        }
+        if (Boolean.TRUE.equals(sysSettings.getMaintenanceMode()) && !isExistingAdmin) {
+            String maintMsg = (sysSettings.getMaintenanceMessage() != null && !sysSettings.getMaintenanceMessage().isBlank())
+                    ? sysSettings.getMaintenanceMessage()
+                    : "Hệ thống đang được bảo trì định kỳ. Vui lòng quay lại sau ít phút.";
+            throw new IllegalStateException(maintMsg);
+        }
+
         if (user != null) {
             if (!Boolean.TRUE.equals(user.getIsActive())) {
                 throw new BadCredentialsException("Tài khoản Google không hợp lệ.");
@@ -681,22 +729,22 @@ public class AuthService {
             user = userRepository.save(newUser);
         }
 
-        String primaryRole = user.getRoles().stream()
-                .anyMatch(r -> "ROLE_ADMIN".equals(r.getName())) ? "Quản trị viên" : "Người dùng";
-
         String sessionId = userSessionService.createSession(user.getId(), servletRequest);
+        activityLogService.logAuthEvent(
+                user.getId(),
+                user.getEmail(),
+                hasAdminRole(user) ? "ADMIN" : "USER",
+                "GOOGLE_LOGIN",
+                "Đăng nhập qua Google OAuth thành công",
+                "SUCCESS",
+                servletRequest
+        );
 
-        return AuthDto.AuthResponse.builder()
-                .token(jwtTokenService.issueToken(user, sessionId))
-                .email(user.getEmail())
-                .fullName(user.getFullName())
-                .role(primaryRole)
-                .avatarUrl(user.getAvatarUrl())
-                .phone(user.getPhoneNumber())
-                .authProvider(user.getAuthProvider())
-                .hasPassword(!"GOOGLE".equalsIgnoreCase(user.getAuthProvider()))
-                .emailVerified(Boolean.TRUE.equals(user.getIsEmailVerified()))
-                .build();
+        return buildAuthResponse(
+                user,
+                jwtTokenService.issueToken(user, sessionId),
+                !"GOOGLE".equalsIgnoreCase(user.getAuthProvider())
+        );
     }
 
     public java.util.Map<String, Object> sendEmailVerificationOtp(Long userId) {
@@ -790,20 +838,11 @@ public class AuthService {
         user.setUpdatedAt(java.time.OffsetDateTime.now());
         NguoiDung saved = userRepository.save(user);
 
-        String primaryRole = saved.getRoles().stream()
-                .anyMatch(r -> "ROLE_ADMIN".equals(r.getName())) ? "Quản trị viên" : "Người dùng";
-
-        return AuthDto.AuthResponse.builder()
-                .token(jwtTokenService.issueToken(saved, currentSid))
-                .email(saved.getEmail())
-                .fullName(saved.getFullName())
-                .role(primaryRole)
-                .avatarUrl(saved.getAvatarUrl())
-                .phone(saved.getPhoneNumber())
-                .authProvider(saved.getAuthProvider())
-                .hasPassword(!"GOOGLE".equalsIgnoreCase(saved.getAuthProvider()))
-                .emailVerified(true)
-                .build();
+        return buildAuthResponse(
+                saved,
+                jwtTokenService.issueToken(saved, currentSid),
+                !"GOOGLE".equalsIgnoreCase(saved.getAuthProvider())
+        );
     }
 
 }

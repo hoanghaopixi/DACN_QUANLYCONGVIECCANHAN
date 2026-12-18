@@ -15,7 +15,7 @@ import {
   Heart,
 } from 'lucide-react';
 import { NearbyPlaceItem, NearbySearchResponse } from '../types';
-import { locationService, GeoPermissionState } from '../services/locationService';
+import { locationService, GeoPermissionState, LocationRequestError } from '../services/locationService';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 import './NearbyPlacesPopover.css';
 
@@ -132,7 +132,15 @@ export default function NearbyPlacesPopover({
         await fetchPlacesWithCoords(coords.latitude, coords.longitude, coords.areaName);
       } catch (err: any) {
         setLoading(false);
-        if (err?.message === 'PERMISSION_DENIED') {
+        if (err instanceof LocationRequestError && err.reason === 'OS_OR_SYSTEM_DENIED') {
+          setPermissionState('granted');
+          setErrorMessage(
+            'Trình duyệt đã cấp quyền, nhưng dịch vụ Vị trí trên Windows/thiết bị đang tắt. Hãy bật Vị trí trong Cài đặt hệ thống hoặc bấm icon bút bên trên để nhập khu vực.'
+          );
+        } else if (err instanceof LocationRequestError && (err.reason === 'INSECURE_CONTEXT' || err.reason === 'UNSUPPORTED')) {
+          setPermissionState('unsupported');
+          setErrorMessage(err.message);
+        } else if (err?.message === 'PERMISSION_DENIED') {
           setPermissionState('denied');
           setNeedsLocationPrompt(true);
         } else {
@@ -382,7 +390,7 @@ export default function NearbyPlacesPopover({
               className="nearby-manual-area-btn"
               disabled={isGeocodingArea || !manualAreaQuery.trim()}
             >
-              {isGeocodingArea ? '...' : 'Áp dụng'}
+              {isGeocodingArea ? '...' : 'Tìm kiếm và áp dụng'}
             </button>
           </form>
         )}
@@ -430,7 +438,7 @@ export default function NearbyPlacesPopover({
                   className="nearby-manual-area-btn"
                   disabled={isGeocodingArea || !manualAreaQuery.trim()}
                 >
-                  {isGeocodingArea ? '...' : 'Định vị'}
+                  {isGeocodingArea ? 'Đang tìm...' : 'Tìm kiếm và áp dụng'}
                 </button>
               </form>
             </div>

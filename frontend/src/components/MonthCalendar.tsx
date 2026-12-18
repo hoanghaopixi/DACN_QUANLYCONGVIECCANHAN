@@ -6,6 +6,7 @@ import EyeLockIcon from './EyeLockIcon';
 import PrivacyCalloutPopover from './PrivacyCalloutPopover';
 import DuplicateSchedulePopover from './DuplicateSchedulePopover';
 import { formatDateDDMMYYYY } from '../utils/dateTimeFormat';
+import { buildCategoryLookupMaps, resolveCategoryFromMaps } from '../utils/lookupMaps';
 
 interface MonthCalendarProps {
   currentDate: Date;
@@ -267,10 +268,15 @@ export default function MonthCalendar({
 
   const weekHeaders = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ Nhật'];
 
+  // Lập chỉ mục HashMap danh mục (O(1) lookup cho từng ô ngày trên lịch tháng)
+  const categoryMaps = useMemo(() => buildCategoryLookupMaps(categories), [categories]);
+
   // Memoized filtered blocks grouped by YYYY-MM-DD so hovering across days is O(1)
   const tasksByDate = useMemo(() => {
     const nowTs = Date.now();
-    const selectedCat = selectedCategory ? categories.find((c) => c.name === selectedCategory) : null;
+    const selectedCat = selectedCategory
+      ? categoryMaps.byNameLower.get(selectedCategory.trim().toLowerCase()) || null
+      : null;
     const map = new Map<string, typeof timeBlocks>();
     for (const b of timeBlocks) {
       if (statusFilter !== 'ALL') {
@@ -299,18 +305,15 @@ export default function MonthCalendar({
       list.sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
     }
     return map;
-  }, [timeBlocks, statusFilter, selectedCategory, categories]);
+  }, [timeBlocks, statusFilter, selectedCategory, categoryMaps]);
 
   const hoveredDayTasks = hoveredDay ? (tasksByDate.get(hoveredDay.dateStr) || []) : [];
 
   const getCategoryColor = (task: { categoryId?: number; categoryType?: string; colorOverride?: string }) => {
-    const matchedCat =
-      (task.categoryId != null
-        ? categories.find((c) => c.id === task.categoryId)
-        : undefined) ||
-      (task.categoryType
-        ? categories.find((c) => c.type === task.categoryType)
-        : undefined);
+    const matchedCat = resolveCategoryFromMaps(categoryMaps, {
+      categoryId: task.categoryId,
+      categoryType: task.categoryType as Category['type'] | undefined,
+    });
     if (matchedCat?.colorCode && /^#[0-9A-F]{6}$/i.test(matchedCat.colorCode.trim())) {
       return matchedCat.colorCode.trim();
     }

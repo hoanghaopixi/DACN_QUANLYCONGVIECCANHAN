@@ -1,7 +1,8 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import { RotateCw, MoreVertical, GripVertical, Trash2, Copy, Check, X, MapPin, Flame, Share2, Users } from 'lucide-react';
 import { TimeBlock, Category, TaskStatus, NearbyPlaceItem } from '../types';
 import { checkWorkHoursConstraint } from '../utils/workHoursConstraint';
+import { buildCategoryLookupMaps, resolveCategoryFromMaps } from '../utils/lookupMaps';
 import { taskService } from '../services/taskService';
 import PrivacyCalloutTooltip from './PrivacyCalloutTooltip';
 import PrivacyCalloutPopover from './PrivacyCalloutPopover';
@@ -27,7 +28,7 @@ interface WeeklyCalendarProps {
   onShowToast?: (msg: string) => void;
   onJumpToDate?: (date: Date) => void;
   onDeleteTask?: (taskId: number) => Promise<void> | void;
-  onToggleTaskStatus?: (taskId: number, newStatus: TaskStatus) => Promise<void> | void;
+  onToggleTaskStatus?: (taskId: number, newStatus: TaskStatus) => Promise<boolean | void> | void;
   isPrivacyUnlocked?: boolean;
   unlockedScheduleIds?: Set<number>;
   onUnlockSingle?: (id: number) => void;
@@ -496,7 +497,7 @@ export default function WeeklyCalendar({
     const newStatus = isCompleted ? 'TODO' : 'COMPLETED';
     try {
       if (onToggleTaskStatus) {
-        await onToggleTaskStatus(targetId, newStatus);
+        if ((await onToggleTaskStatus(targetId, newStatus)) === false) return;
       } else {
         await taskService.updateTask(targetId, { status: newStatus });
         await onReload?.();
@@ -857,15 +858,15 @@ export default function WeeklyCalendar({
     return () => window.cancelAnimationFrame(frame);
   }, [focusedTaskId, days, timeBlocks]);
 
+  // Lập chỉ mục HashMap danh mục (O(1) lookup thay vì categories.find() lặp lại cho từng block)
+  const categoryMaps = useMemo(() => buildCategoryLookupMaps(categories), [categories]);
+
   // Resolve live category color from the task's group (Category) first
   const resolveBlockColor = (block: any): string => {
-    const matchedCat =
-      (block.categoryId != null
-        ? categories.find((c) => c.id === block.categoryId)
-        : undefined) ||
-      (block.categoryType
-        ? categories.find((c) => c.type === block.categoryType)
-        : undefined);
+    const matchedCat = resolveCategoryFromMaps(categoryMaps, {
+      categoryId: block.categoryId,
+      categoryType: block.categoryType,
+    });
     if (matchedCat?.colorCode && /^#[0-9A-F]{6}$/i.test(matchedCat.colorCode.trim())) {
       return matchedCat.colorCode.trim().toUpperCase();
     }
@@ -894,7 +895,10 @@ export default function WeeklyCalendar({
     };
   };
 
-  // Filter blocks
+  // Filter blocks (tra cứu danh mục lọc O(1) ngoài vòng lặp)
+  const selectedCategoryObj = selectedCategory
+    ? categoryMaps.byNameLower.get(selectedCategory.trim().toLowerCase())
+    : undefined;
   const filteredBlocks = timeBlocks.filter((b) => {
     if (statusFilter !== 'ALL') {
       if (statusFilter === 'OVERDUE') {
@@ -904,14 +908,11 @@ export default function WeeklyCalendar({
         return false;
       }
     }
-    if (selectedCategory) {
-      const cat = categories.find((c) => c.name === selectedCategory);
-      if (cat) {
-        if (b.categoryId != null) {
-          if (Number(b.categoryId) !== Number(cat.id)) return false;
-        } else if (b.categoryType !== cat.type) {
-          return false;
-        }
+    if (selectedCategoryObj) {
+      if (b.categoryId != null) {
+        if (Number(b.categoryId) !== Number(selectedCategoryObj.id)) return false;
+      } else if (b.categoryType !== selectedCategoryObj.type) {
+        return false;
       }
     }
     return true;

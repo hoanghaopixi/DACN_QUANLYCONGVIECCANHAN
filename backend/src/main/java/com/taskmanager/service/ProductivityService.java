@@ -490,27 +490,57 @@ public class ProductivityService {
         return (int) Math.max(20, Math.min(100, Math.round(totalScore)));
     }
 
+    /**
+     * Thu thập toàn bộ ngày có công việc hoàn thành vào HashSet trong 1 lượt duyệt O(N)
+     * thay cho vòng lặp quét lại toàn bộ danh sách công việc tối đa 365 lần (O(365 * N)).
+     */
+    private Set<LocalDate> collectCompletedDates(
+            List<CongViec> allTasks,
+            Map<Long, List<KhoiThoiGian>> blocksByTaskId) {
+        Set<LocalDate> completedDates = new HashSet<>(allTasks.size() * 2);
+        for (CongViec t : allTasks) {
+            if (!"COMPLETED".equalsIgnoreCase(t.getStatus())) {
+                continue;
+            }
+            if (t.getCompletedAt() != null) {
+                completedDates.add(t.getCompletedAt().atZoneSameInstant(VIETNAM_ZONE).toLocalDate());
+                continue;
+            }
+            List<KhoiThoiGian> blocks = t.getId() != null ? blocksByTaskId.get(t.getId()) : null;
+            if (blocks != null && !blocks.isEmpty()) {
+                for (KhoiThoiGian b : blocks) {
+                    completedDates.add(b.getStartTime().atZoneSameInstant(VIETNAM_ZONE).toLocalDate());
+                }
+                continue;
+            }
+            if (t.getDueDate() != null) {
+                completedDates.add(t.getDueDate().atZoneSameInstant(VIETNAM_ZONE).toLocalDate());
+            }
+            if (t.getFixedStartTime() != null) {
+                completedDates.add(t.getFixedStartTime().atZoneSameInstant(VIETNAM_ZONE).toLocalDate());
+            }
+            if (t.getUpdatedAt() != null) {
+                completedDates.add(t.getUpdatedAt().atZoneSameInstant(VIETNAM_ZONE).toLocalDate());
+            }
+        }
+        return completedDates;
+    }
+
     private int calculateStreak(
             List<CongViec> allTasks,
             Map<Long, List<KhoiThoiGian>> blocksByTaskId,
             LocalDate anchorDate,
             LocalDate todayVn) {
+        Set<LocalDate> completedDates = collectCompletedDates(allTasks, blocksByTaskId);
         int streak = 0;
         LocalDate cur = anchorDate;
-        boolean anchorHasTasks = allTasks.stream().anyMatch(t -> isCompletedOnDate(t, anchorDate, blocksByTaskId));
-        if (!anchorHasTasks && cur.isEqual(todayVn)) {
+        if (!completedDates.contains(anchorDate) && cur.isEqual(todayVn)) {
             cur = cur.minusDays(1);
         }
 
-        while (streak < 365) {
-            final LocalDate checkDate = cur;
-            boolean hasCompleted = allTasks.stream().anyMatch(t -> isCompletedOnDate(t, checkDate, blocksByTaskId));
-            if (hasCompleted) {
-                streak++;
-                cur = cur.minusDays(1);
-            } else {
-                break;
-            }
+        while (streak < 365 && completedDates.contains(cur)) {
+            streak++;
+            cur = cur.minusDays(1);
         }
         return streak;
     }
@@ -522,53 +552,74 @@ public class ProductivityService {
             LocalDate anchorDate,
             LocalDate todayVn,
             OffsetDateTime nowVn) {
-        List<DailySummaryDto> list = new ArrayList<>();
+        List<DailySummaryDto> list = new ArrayList<>(7);
         String[] dayNames = {"CN", "T2", "T3", "T4", "T5", "T6", "T7"};
+        LocalDate windowStart = anchorDate.minusDays(6);
+
         Set<Long> knownTaskIds = allTasks.stream()
                 .map(CongViec::getId)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
+
+        // Lập chỉ mục khối thời gian 7 ngày vào HashMap<LocalDate, List<KhoiThoiGian>> trong 1 lượt O(B)
+        Map<LocalDate, List<KhoiThoiGian>> blocksByDate = new HashMap<>(16);
+        for (KhoiThoiGian tb : allActiveBlocks) {
+            LocalDate blockDate = tb.getStartTime().atZoneSameInstant(VIETNAM_ZONE).toLocalDate();
+            if (!blockDate.isBefore(windowStart) && !blockDate.isAfter(anchorDate)) {
+                blocksByDate.computeIfAbsent(blockDate, ignored -> new ArrayList<>()).add(tb);
+            }
+        }
 
         for (int i = 6; i >= 0; i--) {
             LocalDate d = anchorDate.minusDays(i);
             int dayOfWeekIdx = d.getDayOfWeek().getValue() % 7;
             String dayName = dayNames[dayOfWeekIdx];
 
-            List<CongViec> dayCompletedTasks = allTasks.stream()
-                    .filter(t -> isCompletedOnDate(t, d, blocksByTaskId))
-                    .toList();
-            Set<Long> dayCompletedIds = dayCompletedTasks.stream()
-                    .map(CongViec::getId)
-                    .filter(Objects::nonNull)
-                    .collect(Collectors.toSet());
+            List<CongViec> dayCompletedTasks = new ArrayList<>();
+            Set<Long> dayCompletedIds = new HashSet<>();
+            int dayTaskTotal = 0;
+            int dayOverdue = 0;
+            for (CongViec t : allTasks) {
+                boolean completedOnDay = isCompletedOnDate(t, d, blocksByTaskId);
+                if (completedOnDay) {
+                    dayCompletedTasks.add(t);
+                    if (t.getId() != null) {
+                        dayCompletedIds.add(t.getId());
+                    }
+                    dayTaskTotal++;
+                } else if (isScheduledOrDueOnDate(t, d, blocksByTaskId)) {
+                    dayTaskTotal++;
+                }
+                if (isOverdueOnDate(t, d, todayVn, nowVn, blocksByTaskId)) {
+                    dayOverdue++;
+                }
+            }
 
-            List<KhoiThoiGian> dayBlocks = allActiveBlocks.stream()
-                    .filter(tb -> tb.getStartTime().atZoneSameInstant(VIETNAM_ZONE).toLocalDate().isEqual(d))
-                    .toList();
-            List<KhoiThoiGian> dayStandalone = dayBlocks.stream()
-                    .filter(tb -> tb.getTaskId() == null || !knownTaskIds.contains(tb.getTaskId()))
-                    .toList();
+            List<KhoiThoiGian> dayBlocks = blocksByDate.getOrDefault(d, List.of());
+            int standaloneTotal = 0;
+            int standaloneCompleted = 0;
+            int dayBlockFocus = 0;
+            for (KhoiThoiGian tb : dayBlocks) {
+                boolean isStandalone = tb.getTaskId() == null || !knownTaskIds.contains(tb.getTaskId());
+                boolean isBlockCompleted = "COMPLETED".equalsIgnoreCase(tb.getStatus());
+                if (isStandalone) {
+                    standaloneTotal++;
+                    if (isBlockCompleted) {
+                        standaloneCompleted++;
+                    }
+                }
+                if (isBlockCompleted || (tb.getTaskId() != null && dayCompletedIds.contains(tb.getTaskId()))) {
+                    dayBlockFocus += (int) Math.max(0, Duration.between(tb.getStartTime(), tb.getEndTime()).toMinutes());
+                }
+            }
 
-            int dayCompleted = dayCompletedTasks.size()
-                    + (int) dayStandalone.stream().filter(tb -> "COMPLETED".equalsIgnoreCase(tb.getStatus())).count();
-            int dayTotal = (int) allTasks.stream()
-                    .filter(t -> isCompletedOnDate(t, d, blocksByTaskId) || isScheduledOrDueOnDate(t, d, blocksByTaskId))
-                    .count() + dayStandalone.size();
-            if (dayTotal < dayCompleted) dayTotal = dayCompleted;
+            int dayCompleted = dayCompletedTasks.size() + standaloneCompleted;
+            int dayTotal = Math.max(dayTaskTotal + standaloneTotal, dayCompleted);
 
-            int dayOverdue = (int) allTasks.stream()
-                    .filter(t -> isOverdueOnDate(t, d, todayVn, nowVn, blocksByTaskId))
-                    .count();
-
-            int dayTaskFocus = dayCompletedTasks.stream()
-                    .mapToInt(t -> resolveTaskDurationMinutes(t, blocksByTaskId, d))
-                    .sum();
-
-            int dayBlockFocus = (int) dayBlocks.stream()
-                    .filter(tb -> "COMPLETED".equalsIgnoreCase(tb.getStatus())
-                            || (tb.getTaskId() != null && dayCompletedIds.contains(tb.getTaskId())))
-                    .mapToLong(tb -> Math.max(0, Duration.between(tb.getStartTime(), tb.getEndTime()).toMinutes()))
-                    .sum();
+            int dayTaskFocus = 0;
+            for (CongViec t : dayCompletedTasks) {
+                dayTaskFocus += resolveTaskDurationMinutes(t, blocksByTaskId, d);
+            }
 
             int actualFocus = Math.max(dayTaskFocus, dayBlockFocus);
             double dayOnTime = (dayCompleted + dayOverdue > 0)

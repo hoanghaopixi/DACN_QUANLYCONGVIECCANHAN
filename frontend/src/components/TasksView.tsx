@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
   CheckCircle2, Circle, Clock, Plus, Search, Edit3, Trash2,
@@ -7,6 +7,7 @@ import {
 import { TimeBlock, Category, EisenhowerQuadrant } from '../types';
 import { matchesSearch } from '../utils/vietnameseSearch';
 import { formatDateDDMMYYYY } from '../utils/dateTimeFormat';
+import { buildByIdMap, buildCategoryLookupMaps, resolveCategoryFromMaps } from '../utils/lookupMaps';
 import ConfirmModal from './ConfirmModal';
 import EisenhowerMatrix from './EisenhowerMatrix';
 import HoverSelect from './HoverSelect';
@@ -132,6 +133,13 @@ export default function TasksView({
     colorCode: c.colorCode,
   }));
 
+  // Chỉ mục HashMap O(1) cho danh mục và công việc theo id
+  const categoryMaps = useMemo(() => buildCategoryLookupMaps(categories), [categories]);
+  const tasksById = useMemo(() => buildByIdMap(tasks), [tasks]);
+  const selectedCategoryObj = selectedCategory !== 'ALL'
+    ? categoryMaps.byId.get(Number(selectedCategory))
+    : undefined;
+
   // Filtered tasks
   const filteredTasks = tasks.filter((t) => {
     if (statusTab === 'TODO') {
@@ -146,11 +154,10 @@ export default function TasksView({
       if (!t.isRecurring && (t.streakCount || 0) < 2) return false;
     }
     if (selectedCategory !== 'ALL') {
-      const targetCat = categories.find((c) => String(c.id) === selectedCategory);
-      if (targetCat) {
+      if (selectedCategoryObj) {
         if (t.categoryId != null) {
-          if (Number(t.categoryId) !== Number(targetCat.id)) return false;
-        } else if (t.categoryType !== targetCat.type) {
+          if (Number(t.categoryId) !== Number(selectedCategoryObj.id)) return false;
+        } else if (t.categoryType !== selectedCategoryObj.type) {
           return false;
         }
       } else if (t.categoryType !== selectedCategory) {
@@ -219,13 +226,11 @@ export default function TasksView({
   };
 
   const getCategoryMeta = (task: TimeBlock) => {
-    const sub = (task.subtext || '').trim().toLowerCase();
-    const found =
-      (task.categoryId != null
-        ? categories.find((c) => Number(c.id) === Number(task.categoryId))
-        : undefined) ||
-      (sub ? categories.find((c) => c.name?.trim().toLowerCase() === sub) : undefined) ||
-      categories.find((c) => c.type === task.categoryType);
+    const found = resolveCategoryFromMaps(categoryMaps, {
+      categoryId: task.categoryId,
+      subtextOrName: task.subtext,
+      categoryType: task.categoryType,
+    });
     return found || { name: 'Công việc', colorCode: task.colorOverride || '#426C67' };
   };
 
@@ -331,7 +336,7 @@ export default function TasksView({
                 }
               }}
               onEditTask={(task) => {
-                const original = tasks.find((orig) => orig.id === task.id) || task;
+                const original = tasksById.get(task.id) || task;
                 if (isTaskCurrentlyLocked(original)) {
                   onShowToast?.('Vui lòng mở khóa lịch trình trước khi chỉnh sửa.');
                   return;
@@ -339,7 +344,7 @@ export default function TasksView({
                 onEditTask(original);
               }}
               onToggleStatus={(task) => {
-                const original = tasks.find((orig) => orig.id === task.id) || task;
+                const original = tasksById.get(task.id) || task;
                 if (isTaskCurrentlyLocked(original)) {
                   onShowToast?.('Vui lòng mở khóa lịch trình trước khi chỉnh sửa.');
                   return;

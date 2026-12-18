@@ -461,3 +461,52 @@ CREATE INDEX IF NOT EXISTS idx_ghichu_nguoidung_capnhat
     ON ghichu("NguoiDungId", "DaXoa", "Ghim" DESC, "NgayCapNhat" DESC);
 CREATE INDEX IF NOT EXISTS idx_ghichu_khonggian
     ON ghichu("NguoiDungId", "KhongGianId");
+
+-- ============================================================================
+-- BỔ SUNG QUẢN TRỊ HỆ THỐNG (NHẬT KÝ HOẠT ĐỘNG & CÀI ĐẶT HỆ THỐNG)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS nhatkyhoatdong (
+    "id" BIGSERIAL PRIMARY KEY,
+    "NguoiDungId" BIGINT REFERENCES nguoidung("id") ON DELETE SET NULL,
+    "EmailNguoiDung" VARCHAR(120),
+    "VaiTroThucHien" VARCHAR(30) DEFAULT 'USER',
+    "LoaiHanhDong" VARCHAR(60) NOT NULL,
+    "PhanHe" VARCHAR(40) NOT NULL,
+    "PhuongThuc" VARCHAR(10),
+    "DuongDan" VARCHAR(255),
+    "MoTa" TEXT NOT NULL,
+    "TrangThai" VARCHAR(20) NOT NULL DEFAULT 'SUCCESS',
+    "DiaChiIp" VARCHAR(64),
+    "ThietBi" VARCHAR(180),
+    "ChiTietJson" JSONB,
+    "NgayTao" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_nhatkyhoatdong_ngaytao
+    ON nhatkyhoatdong("NgayTao" DESC);
+CREATE INDEX IF NOT EXISTS idx_nhatkyhoatdong_phanhe_trangthai
+    ON nhatkyhoatdong("PhanHe", "TrangThai", "NgayTao" DESC);
+CREATE INDEX IF NOT EXISTS idx_nhatkyhoatdong_nguoidung
+    ON nhatkyhoatdong("NguoiDungId", "NgayTao" DESC);
+
+CREATE TABLE IF NOT EXISTS caidathethong (
+    "id" BIGSERIAL PRIMARY KEY,
+    "TenHeThong" VARCHAR(100) NOT NULL DEFAULT 'SmartTask AI',
+    "CheDoBaoTri" BOOLEAN NOT NULL DEFAULT FALSE,
+    "ThongBaoBaoTri" VARCHAR(500) DEFAULT 'Hệ thống đang được bảo trì định kỳ. Vui lòng quay lại sau ít phút.',
+    "ThongBaoToanHeThong" VARCHAR(500) DEFAULT '',
+    "ChoPhepDangKy" BOOLEAN NOT NULL DEFAULT TRUE,
+    "ChoPhepDangNhapGoogle" BOOLEAN NOT NULL DEFAULT TRUE,
+    "YeuCauXacThucEmail" BOOLEAN NOT NULL DEFAULT TRUE,
+    "DungLuongUploadToiDaMb" INT NOT NULL DEFAULT 50,
+    "LuuNhatKyHoatDongNgay" INT NOT NULL DEFAULT 90,
+    "BatTinhNangAi" BOOLEAN NOT NULL DEFAULT TRUE,
+    "GioiHanAiMoiNgay" INT NOT NULL DEFAULT 100,
+    "ChoPhepGroqFallback" BOOLEAN NOT NULL DEFAULT TRUE,
+    "GioiHanRpmAi" INT NOT NULL DEFAULT 15,
+    "BatEmailHeThong" BOOLEAN NOT NULL DEFAULT TRUE,
+    "BatThongBaoTuDong" BOOLEAN NOT NULL DEFAULT TRUE,
+    "SoPhienToiDaMoiUser" INT NOT NULL DEFAULT 10,
+    "NguoiCapNhatId" BIGINT REFERENCES nguoidung("id") ON DELETE SET NULL,
+    "NgayTao" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "NgayCapNhat" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

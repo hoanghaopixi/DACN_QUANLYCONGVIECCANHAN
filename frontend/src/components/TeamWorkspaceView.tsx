@@ -83,7 +83,12 @@ const STATUS_RANK: Record<TeamBoardStatus, number> = {
   ARCHIVED: 5,
 };
 
-export default function TeamWorkspaceView({
+export default function TeamWorkspaceView(props: TeamWorkspaceViewProps) {
+  // Never render the previous team's drafts, dialogs or issues against a replacement team.
+  return <TeamWorkspaceContent key={props.workspace?.id ?? 'empty'} {...props} />;
+}
+
+function TeamWorkspaceContent({
   workspace,
   activeTab,
   onTabChange,
@@ -152,6 +157,7 @@ export default function TeamWorkspaceView({
   const [isInviting, setIsInviting] = useState(false);
   const [memberSearch, setMemberSearch] = useState('');
   const loadSeqRef = useRef(0);
+  const lastRefreshRef = useRef(refreshNonce);
 
   // Issue Modal & Settings Modal state
   const [isIssueModalOpen, setIsIssueModalOpen] = useState(false);
@@ -229,31 +235,15 @@ export default function TeamWorkspaceView({
         onShowToast?.(formatApiErrorMessage(err, 'Không thể tải danh sách công việc nhóm.'));
       }
     } finally {
-      if (seq === loadSeqRef.current && !silent) {
+      if (seq === loadSeqRef.current) {
         setIsLoadingIssues(false);
       }
     }
   };
 
   useEffect(() => {
-    if (workspace?.id) {
-      loadIssues(workspace.id);
-      setSearchText('');
-      setFilterAssigneeId('ALL');
-      setFilterType('ALL');
-      setFilterPriority('ALL');
-      setOnlyMyIssues(false);
-      setMemberSearch('');
-      setInviteEmail('');
-      setInviteRole('MEMBER');
-      setIsIssueModalOpen(false);
-      setEditingIssue(null);
-      setIsSettingsOpen(false);
-      setConfirmState(null);
-    } else {
-      loadSeqRef.current++;
-      setIssues([]);
-    }
+    if (workspace?.id) void loadIssues(workspace.id);
+    return () => { loadSeqRef.current++; };
   }, [workspace?.id]);
 
   useEffect(() => {
@@ -261,6 +251,8 @@ export default function TeamWorkspaceView({
   }, [issues, onIssuesChange]);
 
   useEffect(() => {
+    if (lastRefreshRef.current === refreshNonce) return;
+    lastRefreshRef.current = refreshNonce;
     if (workspace?.id && refreshNonce && refreshNonce > 0) {
       loadIssues(workspace.id, true);
     }

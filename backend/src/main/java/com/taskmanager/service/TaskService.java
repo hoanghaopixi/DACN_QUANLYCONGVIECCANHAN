@@ -20,6 +20,7 @@ import com.taskmanager.repository.TeamMemberRepository;
 import com.taskmanager.repository.TimeBlockRepository;
 import com.taskmanager.repository.UserRepository;
 import com.taskmanager.repository.WorkspaceRepository;
+import com.taskmanager.security.SqlInjectionSecurityGuard;
 import com.taskmanager.util.EisenhowerClassifier;
 import com.taskmanager.util.TaskStreakMatcher;
 import lombok.RequiredArgsConstructor;
@@ -51,8 +52,30 @@ public class TaskService {
     private final TeamMemberRepository teamMemberRepository;
     private final NotificationRepository notificationRepository;
 
-    private static final java.util.regex.Pattern HEX_COLOR_PATTERN =
-            java.util.regex.Pattern.compile("^#[0-9A-Fa-f]{6}$");
+    private static final java.util.regex.Pattern HEX_COLOR_PATTERN = java.util.regex.Pattern
+            .compile("^#[0-9A-Fa-f]{6}$");
+
+    /** Bảng ánh xạ O(1) tên danh mục <-> loại danh mục & màu dự phòng (thay thế chuỗi if-else lặp lại). */
+    private static final Map<String, String> CATEGORY_NAME_TO_TYPE = Map.of(
+            "học tập", "STUDY",
+            "sức khỏe", "HEALTH",
+            "giải trí", "ENTERTAINMENT",
+            "công việc", "WORK"
+    );
+
+    private static final Map<String, String> CATEGORY_TYPE_TO_NAME = Map.of(
+            "STUDY", "Học tập",
+            "HEALTH", "Sức khỏe",
+            "ENTERTAINMENT", "Giải trí",
+            "WORK", "Công việc"
+    );
+
+    private static final Map<String, String> CATEGORY_TYPE_FALLBACK_COLORS = Map.of(
+            "STUDY", "#527CA0",
+            "HEALTH", "#4F806B",
+            "ENTERTAINMENT", "#A47743",
+            "WORK", "#74678D"
+    );
 
     private void ensurePasswordLinkedBeforeLock(Long userId, Boolean isLocked) {
         if (!Boolean.TRUE.equals(isLocked) || userId == null) {
@@ -94,9 +117,11 @@ public class TaskService {
         List<CongViec> tasks = new ArrayList<>(ownedTasks);
         Map<Long, ChiaSeLich> myShareByTaskId = new HashMap<>();
         if (!isTeamScope) {
-            List<ChiaSeLich> acceptedShares = scheduleShareRepository.findByInviteeIdAndStatusOrderByCreatedAtDesc(userId, "ACCEPTED");
+            List<ChiaSeLich> acceptedShares = scheduleShareRepository
+                    .findByInviteeIdAndStatusOrderByCreatedAtDesc(userId, "ACCEPTED");
             if (!acceptedShares.isEmpty()) {
-                Set<Long> ownedIds = ownedTasks.stream().map(CongViec::getId).filter(Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+                Set<Long> ownedIds = ownedTasks.stream().map(CongViec::getId).filter(Objects::nonNull)
+                        .collect(java.util.stream.Collectors.toSet());
                 List<Long> sharedTaskIds = new ArrayList<>();
                 for (ChiaSeLich s : acceptedShares) {
                     myShareByTaskId.put(s.getTaskId(), s);
@@ -137,8 +162,8 @@ public class TaskService {
                 .map(CongViec::getUserId)
                 .filter(id -> id != null && !Objects.equals(id, userId))
                 .collect(java.util.stream.Collectors.toSet());
-        Map<Long, NguoiDung> ownerMap = ownerIds.isEmpty() ? Map.of() :
-                userRepository.findAllById(ownerIds).stream()
+        Map<Long, NguoiDung> ownerMap = ownerIds.isEmpty() ? Map.of()
+                : userRepository.findAllById(ownerIds).stream()
                         .collect(java.util.stream.Collectors.toMap(NguoiDung::getId, u -> u));
 
         Map<Long, DanhMuc> categoryMap = new HashMap<>();
@@ -168,54 +193,44 @@ public class TaskService {
         }
 
         LocalDate todayVn = LocalDate.now(VIETNAM_ZONE);
-        List<TaskActivitySnapshot> activitySnapshots = new ArrayList<>(allUserTasks.size());
-        for (CongViec candidate : allUserTasks) {
-            if ("CANCELLED".equalsIgnoreCase(candidate.getStatus())) {
-                continue;
-            }
-            KhoiThoiGian candidateBlock = blockMap.get(candidate.getId());
-            String candidateLocation = resolveEffectiveLocation(candidate, candidateBlock);
-            String coreTitle = TaskStreakMatcher.normalizeCoreTitle(candidate.getTitle(), candidateLocation);
-            LocalDate effectiveDate = resolveEffectiveDate(candidate, candidateBlock, todayVn);
-            boolean completed = "COMPLETED".equalsIgnoreCase(candidate.getStatus());
-            activitySnapshots.add(new TaskActivitySnapshot(candidate.getId(), coreTitle, effectiveDate, completed));
-        }
+        Map<String, Set<LocalDate>> exactCoreCompletedDates = buildCompletedDatesByCoreTitle(
+                allUserTasks, blockMap, habitCompletedDatesByTaskId, todayVn);
+        Map<String, Set<LocalDate>> fuzzyDatesCache = new HashMap<>(exactCoreCompletedDates.size() * 2);
 
-        List<TaskDto> dtos = new ArrayList<>();
+        List<TaskDto> dtos = new ArrayList<>(tasks.size());
         for (CongViec t : tasks) {
             KhoiThoiGian b = blockMap.get(t.getId());
             DanhMuc c = t.getCategoryId() != null ? categoryMap.get(t.getCategoryId()) : null;
 
-            String categoryType = "WORK";
-            if (c != null) {
-                if ("Học tập".equalsIgnoreCase(c.getName())) categoryType = "STUDY";
-                else if ("Sức khỏe".equalsIgnoreCase(c.getName())) categoryType = "HEALTH";
-                else if ("Giải trí".equalsIgnoreCase(c.getName())) categoryType = "ENTERTAINMENT";
-            }
+            String categoryType = resolveCategoryType(c);
 
-            OffsetDateTime start = (b != null) ? b.getStartTime() : (t.getFixedStartTime() != null ? t.getFixedStartTime() : OffsetDateTime.now());
-            OffsetDateTime end = (b != null) ? b.getEndTime() : (t.getFixedEndTime() != null ? t.getFixedEndTime() : start.plusHours(1));
+            OffsetDateTime start = (b != null) ? b.getStartTime()
+                    : (t.getFixedStartTime() != null ? t.getFixedStartTime() : OffsetDateTime.now());
+            OffsetDateTime end = (b != null) ? b.getEndTime()
+                    : (t.getFixedEndTime() != null ? t.getFixedEndTime() : start.plusHours(1));
 
             String colorCode = (c != null && c.getColorCode() != null && !c.getColorCode().isBlank())
                     ? c.getColorCode()
                     : (b != null && b.getColorCode() != null && !b.getColorCode().isBlank()
                             && !"#6C5CE7".equalsIgnoreCase(b.getColorCode().trim())
-                            ? b.getColorCode()
-                            : resolveFallbackCategoryColor(categoryType));
+                                    ? b.getColorCode()
+                                    : resolveFallbackCategoryColor(categoryType));
 
             String effectiveNote = (t.getNote() != null && !t.getNote().trim().isEmpty())
                     ? t.getNote().trim()
                     : (b != null && b.getNote() != null && !b.getNote().trim().isEmpty())
-                    ? b.getNote().trim()
-                    : t.getDescription();
+                            ? b.getNote().trim()
+                            : t.getDescription();
 
             // Calculate subtasks progress
             List<CongViecCon> subtasks = subtasksByTaskId.getOrDefault(t.getId(), List.of());
             int subtasksCount = subtasks.size();
-            int completedSubtasks = (int) subtasks.stream().filter(s -> Boolean.TRUE.equals(s.getIsCompleted())).count();
+            int completedSubtasks = (int) subtasks.stream().filter(s -> Boolean.TRUE.equals(s.getIsCompleted()))
+                    .count();
 
-            // Tính số ngày chuỗi liên tiếp theo quy tắc so khớp mờ (bỏ dấu, bỏ địa điểm, chấp nhận sai vài ký tự)
-            int streak = calculateFuzzyStreak(t, b, activitySnapshots, habitCompletedDatesByTaskId, todayVn);
+            // Tính chuỗi ngày liên tiếp có bộ nhớ đệm HashMap theo tên lõi đã chuẩn hóa
+            int streak = calculateFuzzyStreak(
+                    t, b, exactCoreCompletedDates, fuzzyDatesCache, habitCompletedDatesByTaskId, todayVn);
 
             dtos.add(TaskDto.builder()
                     .id(t.getId())
@@ -230,7 +245,8 @@ public class TaskService {
                     .status(t.getStatus())
                     .eisenhowerQuadrant(t.getEisenhowerQuadrant() != null
                             ? t.getEisenhowerQuadrant()
-                            : resolveDefaultQuadrant(t.getTitle(), effectiveNote, categoryType, t.getPriority(), start, Boolean.TRUE.equals(t.getIsRecurring())))
+                            : resolveDefaultQuadrant(t.getTitle(), effectiveNote, categoryType, t.getPriority(), start,
+                                    Boolean.TRUE.equals(t.getIsRecurring())))
                     .startTime(start)
                     .endTime(end)
                     .estimatedDurationMinutes(t.getEstimatedDurationMinutes())
@@ -240,20 +256,23 @@ public class TaskService {
                     .streakCount(streak)
                     .colorCode(colorCode)
                     .isAutoScheduled(b != null && Boolean.TRUE.equals(b.getIsAutoScheduled()))
-                    .subtext("COMPLETED".equalsIgnoreCase(t.getStatus()) ? "✓ Đã hoàn thành" :
-                             "IN_PROGRESS".equalsIgnoreCase(t.getStatus()) ? "• Đang làm" : "Cần làm")
+                    .subtext("COMPLETED".equalsIgnoreCase(t.getStatus()) ? "✓ Đã hoàn thành"
+                            : "IN_PROGRESS".equalsIgnoreCase(t.getStatus()) ? "• Đang làm" : "Cần làm")
                     .subtasksCount(subtasksCount)
                     .completedSubtasksCount(completedSubtasks)
                     .isLocked(Objects.equals(t.getUserId(), userId) ? Boolean.TRUE.equals(t.getIsLocked()) : false)
-                    .locationName(t.getLocationName() != null ? t.getLocationName() : (b != null ? b.getLocationName() : null))
+                    .locationName(t.getLocationName() != null ? t.getLocationName()
+                            : (b != null ? b.getLocationName() : null))
                     .latitude(t.getLatitude() != null ? t.getLatitude() : (b != null ? b.getLatitude() : null))
                     .longitude(t.getLongitude() != null ? t.getLongitude() : (b != null ? b.getLongitude() : null))
                     .mapUrl(t.getMapUrl() != null ? t.getMapUrl() : (b != null ? b.getMapUrl() : null))
-                    .enableNearbySuggestion(Boolean.TRUE.equals(t.getEnableNearbySuggestion()) || (b != null && Boolean.TRUE.equals(b.getEnableNearbySuggestion())))
+                    .enableNearbySuggestion(Boolean.TRUE.equals(t.getEnableNearbySuggestion())
+                            || (b != null && Boolean.TRUE.equals(b.getEnableNearbySuggestion())))
                     .isShared(!Objects.equals(t.getUserId(), userId))
                     .sharePermission(Objects.equals(t.getUserId(), userId)
                             ? "OWNER"
-                            : (myShareByTaskId.containsKey(t.getId()) ? myShareByTaskId.get(t.getId()).getPermission() : "VIEWER"))
+                            : (myShareByTaskId.containsKey(t.getId()) ? myShareByTaskId.get(t.getId()).getPermission()
+                                    : "VIEWER"))
                     .sharedByName(!Objects.equals(t.getUserId(), userId) && ownerMap.containsKey(t.getUserId())
                             ? ownerMap.get(t.getUserId()).getFullName()
                             : null)
@@ -287,16 +306,14 @@ public class TaskService {
             throw new IllegalArgumentException("Tên công việc không được để trống.");
         }
 
-        // Find matching category by type name
+        // Find matching category by type name (O(1) HashMap lookup)
         Long categoryId = dto.getCategoryId();
         if (categoryId == null && dto.getCategoryType() != null) {
-            String catName = "Công việc";
-            if ("STUDY".equalsIgnoreCase(dto.getCategoryType())) catName = "Học tập";
-            else if ("HEALTH".equalsIgnoreCase(dto.getCategoryType())) catName = "Sức khỏe";
-            else if ("ENTERTAINMENT".equalsIgnoreCase(dto.getCategoryType())) catName = "Giải trí";
+            String catName = CATEGORY_TYPE_TO_NAME.getOrDefault(
+                    dto.getCategoryType().trim().toUpperCase(Locale.ROOT), "Công việc");
 
             for (DanhMuc c : categoryRepository.findByUserIdAndWorkspaceId(userId, workspaceId)) {
-                if (c.getName().equalsIgnoreCase(catName)) {
+                if (c.getName() != null && c.getName().equalsIgnoreCase(catName)) {
                     categoryId = c.getId();
                     break;
                 }
@@ -317,13 +334,15 @@ public class TaskService {
         String taskNote = dto.getNote() != null && !dto.getNote().trim().isEmpty()
                 ? dto.getNote().trim()
                 : (dto.getDescription() != null ? dto.getDescription().trim() : null);
-        validateTaskMetadataBounds(taskNote, dto.getLocationName(), dto.getMapUrl(), dto.getLatitude(), dto.getLongitude(), dto.getColorCode());
+        validateTaskMetadataBounds(taskNote, dto.getLocationName(), dto.getMapUrl(), dto.getLatitude(),
+                dto.getLongitude(), dto.getColorCode());
 
         String priority = dto.getPriority() != null
                 ? normalizeChoice(dto.getPriority(), Set.of("LOW", "MEDIUM", "HIGH", "URGENT"), "Mức độ ưu tiên")
                 : "MEDIUM";
         String quadrant = dto.getEisenhowerQuadrant() != null
-                ? normalizeChoice(dto.getEisenhowerQuadrant(), Set.of("DO_FIRST", "SCHEDULE", "DELEGATE", "DONT_DO"), "Phân loại ưu tiên")
+                ? normalizeChoice(dto.getEisenhowerQuadrant(), Set.of("DO_FIRST", "SCHEDULE", "DELEGATE", "DONT_DO"),
+                        "Phân loại ưu tiên")
                 : resolveDefaultQuadrant(
                         dto.getTitle(),
                         taskNote,
@@ -332,13 +351,16 @@ public class TaskService {
                         dto.getStartTime(),
                         Boolean.TRUE.equals(dto.getIsRecurring()));
         String status = dto.getStatus() != null
-                ? normalizeChoice(dto.getStatus(), Set.of("TODO", "IN_PROGRESS", "COMPLETED", "CANCELLED", "OVERDUE"), "Trạng thái công việc")
+                ? normalizeChoice(dto.getStatus(), Set.of("TODO", "IN_PROGRESS", "COMPLETED", "CANCELLED", "OVERDUE"),
+                        "Trạng thái công việc")
                 : "TODO";
         if (dto.getRecurrenceRule() != null) {
-            dto.setRecurrenceRule(normalizeChoice(dto.getRecurrenceRule(), Set.of("DAILY", "WEEKDAYS", "WEEKLY", "MONTHLY"), "Quy tắc lặp lại"));
+            dto.setRecurrenceRule(normalizeChoice(dto.getRecurrenceRule(),
+                    Set.of("DAILY", "WEEKDAYS", "WEEKLY", "MONTHLY"), "Quy tắc lặp lại"));
         }
         if (dto.getCategoryType() != null) {
-            normalizeChoice(dto.getCategoryType(), Set.of("WORK", "STUDY", "HEALTH", "ENTERTAINMENT"), "Nhóm công việc");
+            normalizeChoice(dto.getCategoryType(), Set.of("WORK", "STUDY", "HEALTH", "ENTERTAINMENT"),
+                    "Nhóm công việc");
         }
         if (dto.getEstimatedDurationMinutes() != null
                 && (dto.getEstimatedDurationMinutes() < 1 || dto.getEstimatedDurationMinutes() > 1440)) {
@@ -349,7 +371,8 @@ public class TaskService {
         }
         String candidateNote = dto.getNote() != null ? dto.getNote().trim()
                 : (dto.getDescription() != null ? dto.getDescription().trim() : null);
-        validateTaskMetadataBounds(candidateNote, dto.getLocationName(), dto.getMapUrl(), dto.getLatitude(), dto.getLongitude(), dto.getColorCode());
+        validateTaskMetadataBounds(candidateNote, dto.getLocationName(), dto.getMapUrl(), dto.getLatitude(),
+                dto.getLongitude(), dto.getColorCode());
         ensurePasswordLinkedBeforeLock(userId, dto.getIsLocked());
 
         CongViec task = CongViec.builder()
@@ -364,8 +387,11 @@ public class TaskService {
                 .completedAt("COMPLETED".equalsIgnoreCase(status) ? OffsetDateTime.now() : null)
                 .eisenhowerQuadrant(quadrant.trim().toUpperCase(Locale.ROOT))
                 .isRecurring(Boolean.TRUE.equals(dto.getIsRecurring()))
-                .recurrenceRule(dto.getRecurrenceRule() != null ? dto.getRecurrenceRule().trim().toUpperCase(Locale.ROOT) : (Boolean.TRUE.equals(dto.getIsRecurring()) ? "DAILY" : null))
-                .estimatedDurationMinutes(dto.getEstimatedDurationMinutes() != null ? dto.getEstimatedDurationMinutes() : 60)
+                .recurrenceRule(
+                        dto.getRecurrenceRule() != null ? dto.getRecurrenceRule().trim().toUpperCase(Locale.ROOT)
+                                : (Boolean.TRUE.equals(dto.getIsRecurring()) ? "DAILY" : null))
+                .estimatedDurationMinutes(
+                        dto.getEstimatedDurationMinutes() != null ? dto.getEstimatedDurationMinutes() : 60)
                 .actualDurationMinutes(dto.getActualDurationMinutes() != null ? dto.getActualDurationMinutes() : 0)
                 .isLocked(Boolean.TRUE.equals(dto.getIsLocked()))
                 .locationName(trimToNull(dto.getLocationName()))
@@ -436,16 +462,20 @@ public class TaskService {
                 ? normalizeChoice(dto.getPriority(), Set.of("LOW", "MEDIUM", "HIGH", "URGENT"), "Mức độ ưu tiên")
                 : null;
         String quadrant = dto.getEisenhowerQuadrant() != null
-                ? normalizeChoice(dto.getEisenhowerQuadrant(), Set.of("DO_FIRST", "SCHEDULE", "DELEGATE", "DONT_DO"), "Phân loại ưu tiên")
+                ? normalizeChoice(dto.getEisenhowerQuadrant(), Set.of("DO_FIRST", "SCHEDULE", "DELEGATE", "DONT_DO"),
+                        "Phân loại ưu tiên")
                 : null;
         String status = dto.getStatus() != null
-                ? normalizeChoice(dto.getStatus(), Set.of("TODO", "IN_PROGRESS", "COMPLETED", "CANCELLED", "OVERDUE"), "Trạng thái công việc")
+                ? normalizeChoice(dto.getStatus(), Set.of("TODO", "IN_PROGRESS", "COMPLETED", "CANCELLED", "OVERDUE"),
+                        "Trạng thái công việc")
                 : null;
         String recurrenceRule = dto.getRecurrenceRule() != null
-                ? normalizeChoice(dto.getRecurrenceRule(), Set.of("DAILY", "WEEKDAYS", "WEEKLY", "MONTHLY"), "Quy tắc lặp lại")
+                ? normalizeChoice(dto.getRecurrenceRule(), Set.of("DAILY", "WEEKDAYS", "WEEKLY", "MONTHLY"),
+                        "Quy tắc lặp lại")
                 : null;
         if (dto.getCategoryType() != null) {
-            normalizeChoice(dto.getCategoryType(), Set.of("WORK", "STUDY", "HEALTH", "ENTERTAINMENT"), "Nhóm công việc");
+            normalizeChoice(dto.getCategoryType(), Set.of("WORK", "STUDY", "HEALTH", "ENTERTAINMENT"),
+                    "Nhóm công việc");
         }
         if (dto.getEstimatedDurationMinutes() != null
                 && (dto.getEstimatedDurationMinutes() < 1 || dto.getEstimatedDurationMinutes() > 1440)) {
@@ -456,7 +486,8 @@ public class TaskService {
         }
         String candidateNote = dto.getNote() != null ? dto.getNote().trim()
                 : (dto.getDescription() != null ? dto.getDescription().trim() : null);
-        validateTaskMetadataBounds(candidateNote, dto.getLocationName(), dto.getMapUrl(), dto.getLatitude(), dto.getLongitude(), dto.getColorCode());
+        validateTaskMetadataBounds(candidateNote, dto.getLocationName(), dto.getMapUrl(), dto.getLatitude(),
+                dto.getLongitude(), dto.getColorCode());
 
         String oldStatus = task.getStatus();
 
@@ -524,9 +555,12 @@ public class TaskService {
             task.setCategoryId(dto.getCategoryId());
         } else if (isOwner && dto.getCategoryType() != null) {
             String catName = "Công việc";
-            if ("STUDY".equalsIgnoreCase(dto.getCategoryType())) catName = "Học tập";
-            else if ("HEALTH".equalsIgnoreCase(dto.getCategoryType())) catName = "Sức khỏe";
-            else if ("ENTERTAINMENT".equalsIgnoreCase(dto.getCategoryType())) catName = "Giải trí";
+            if ("STUDY".equalsIgnoreCase(dto.getCategoryType()))
+                catName = "Học tập";
+            else if ("HEALTH".equalsIgnoreCase(dto.getCategoryType()))
+                catName = "Sức khỏe";
+            else if ("ENTERTAINMENT".equalsIgnoreCase(dto.getCategoryType()))
+                catName = "Giải trí";
 
             Long targetWorkspaceId = dto.getWorkspaceId() != null ? dto.getWorkspaceId() : task.getWorkspaceId();
             List<DanhMuc> categories = targetWorkspaceId != null
@@ -623,14 +657,17 @@ public class TaskService {
             } else {
                 existingTaskBlock.setTitle(updatedTask.getTitle());
             }
-            if (dto.getStartTime() != null) existingTaskBlock.setStartTime(dto.getStartTime());
-            if (dto.getEndTime() != null) existingTaskBlock.setEndTime(dto.getEndTime());
+            if (dto.getStartTime() != null)
+                existingTaskBlock.setStartTime(dto.getStartTime());
+            if (dto.getEndTime() != null)
+                existingTaskBlock.setEndTime(dto.getEndTime());
             if (updatedCategoryColor != null) {
                 existingTaskBlock.setColorCode(updatedCategoryColor);
             } else if (dto.getColorCode() != null && !dto.getColorCode().isBlank()) {
                 existingTaskBlock.setColorCode(dto.getColorCode().trim());
             }
-            if (dto.getIsLocked() != null) existingTaskBlock.setIsLocked(dto.getIsLocked());
+            if (dto.getIsLocked() != null)
+                existingTaskBlock.setIsLocked(dto.getIsLocked());
             existingTaskBlock.setLocationName(updatedTask.getLocationName());
             existingTaskBlock.setLatitude(updatedTask.getLatitude());
             existingTaskBlock.setLongitude(updatedTask.getLongitude());
@@ -672,7 +709,8 @@ public class TaskService {
             currentBlockEnd = end;
         }
 
-        // Đồng bộ check-in vào bảng nhatkythoiquen khi hoàn thành (hoặc hủy hoàn thành) công việc lặp lại
+        // Đồng bộ check-in vào bảng nhatkythoiquen khi hoàn thành (hoặc hủy hoàn thành)
+        // công việc lặp lại
         // hoặc công việc nối tiếp chuỗi hoạt động tương đồng trong những ngày liên tiếp
         if (status != null && ("COMPLETED".equals(status) || "COMPLETED".equalsIgnoreCase(oldStatus))) {
             KhoiThoiGian syncedBlock = userBlocks.stream()
@@ -687,7 +725,8 @@ public class TaskService {
         }
 
         // Feature 6: Recurring Task Handling
-        // If the task was just completed and is recurring, spawn the next recurrence instance!
+        // If the task was just completed and is recurring, spawn the next recurrence
+        // instance!
         if ("COMPLETED".equals(status) && !"COMPLETED".equalsIgnoreCase(oldStatus)
                 && Boolean.TRUE.equals(updatedTask.getIsRecurring())) {
             String blockColor = userBlocks.stream()
@@ -707,12 +746,17 @@ public class TaskService {
 
         String resolvedCategoryType = dto.getCategoryType();
         if ((resolvedCategoryType == null || resolvedCategoryType.isBlank()) && updatedTask.getCategoryId() != null) {
-            DanhMuc updatedCat = categoryRepository.findByIdAndUserId(updatedTask.getCategoryId(), ownerId).orElse(null);
+            DanhMuc updatedCat = categoryRepository.findByIdAndUserId(updatedTask.getCategoryId(), ownerId)
+                    .orElse(null);
             if (updatedCat != null && updatedCat.getName() != null) {
-                if ("Học tập".equalsIgnoreCase(updatedCat.getName())) resolvedCategoryType = "STUDY";
-                else if ("Sức khỏe".equalsIgnoreCase(updatedCat.getName())) resolvedCategoryType = "HEALTH";
-                else if ("Giải trí".equalsIgnoreCase(updatedCat.getName())) resolvedCategoryType = "ENTERTAINMENT";
-                else resolvedCategoryType = "WORK";
+                if ("Học tập".equalsIgnoreCase(updatedCat.getName()))
+                    resolvedCategoryType = "STUDY";
+                else if ("Sức khỏe".equalsIgnoreCase(updatedCat.getName()))
+                    resolvedCategoryType = "HEALTH";
+                else if ("Giải trí".equalsIgnoreCase(updatedCat.getName()))
+                    resolvedCategoryType = "ENTERTAINMENT";
+                else
+                    resolvedCategoryType = "WORK";
             }
         }
         String resolvedBlockColor = updatedCategoryColor != null
@@ -756,13 +800,13 @@ public class TaskService {
             OffsetDateTime baseStart,
             OffsetDateTime baseEnd,
             String colorCode,
-            List<KhoiThoiGian> existingBlocks
-    ) {
+            List<KhoiThoiGian> existingBlocks) {
         try {
             OffsetDateTime startRef = baseStart != null ? baseStart : OffsetDateTime.now();
             OffsetDateTime endRef = baseEnd != null ? baseEnd : startRef.plusHours(1);
 
-            String rule = completedTask.getRecurrenceRule() != null ? completedTask.getRecurrenceRule().toUpperCase() : "DAILY";
+            String rule = completedTask.getRecurrenceRule() != null ? completedTask.getRecurrenceRule().toUpperCase()
+                    : "DAILY";
             OffsetDateTime nextStart;
             OffsetDateTime nextEnd;
 
@@ -784,7 +828,8 @@ public class TaskService {
                 nextEnd = endRef.plusDays(1);
             }
 
-            Long rootParentId = completedTask.getParentTaskId() != null ? completedTask.getParentTaskId() : completedTask.getId();
+            Long rootParentId = completedTask.getParentTaskId() != null ? completedTask.getParentTaskId()
+                    : completedTask.getId();
             LocalDate nextLocalDate = nextStart.atZoneSameInstant(VIETNAM_ZONE).toLocalDate();
 
             // Chống sinh trùng bản lặp nếu người dùng bật/tắt hoàn thành nhiều lần
@@ -801,9 +846,11 @@ public class TaskService {
                 }
                 boolean sameSeries = Objects.equals(candidate.getParentTaskId(), rootParentId)
                         || (Boolean.TRUE.equals(candidate.getIsRecurring())
-                        && completedTask.getTitle() != null
-                        && completedTask.getTitle().trim().equalsIgnoreCase(candidate.getTitle() != null ? candidate.getTitle().trim() : ""));
-                if (!sameSeries) continue;
+                                && completedTask.getTitle() != null
+                                && completedTask.getTitle().trim().equalsIgnoreCase(
+                                        candidate.getTitle() != null ? candidate.getTitle().trim() : ""));
+                if (!sameSeries)
+                    continue;
                 KhoiThoiGian cb = blockByTask.get(candidate.getId());
                 if (cb != null && cb.getStartTime() != null
                         && cb.getStartTime().atZoneSameInstant(VIETNAM_ZONE).toLocalDate().equals(nextLocalDate)) {
@@ -860,20 +907,55 @@ public class TaskService {
         }
     }
 
-    private record TaskActivitySnapshot(Long taskId, String coreTitle, LocalDate effectiveDate, boolean completed) {
+    /**
+     * Gom nhóm các ngày hoàn thành theo tên công việc lõi đã chuẩn hóa vào HashMap (1 lượt O(N)).
+     */
+    private Map<String, Set<LocalDate>> buildCompletedDatesByCoreTitle(
+            List<CongViec> allUserTasks,
+            Map<Long, KhoiThoiGian> blockMap,
+            Map<Long, Set<LocalDate>> habitCompletedDatesByTaskId,
+            LocalDate todayVn) {
+        Map<String, Set<LocalDate>> datesByCore = new HashMap<>(allUserTasks.size() * 2);
+        for (CongViec candidate : allUserTasks) {
+            if ("CANCELLED".equalsIgnoreCase(candidate.getStatus())) {
+                continue;
+            }
+            KhoiThoiGian candidateBlock = blockMap.get(candidate.getId());
+            String candidateLocation = resolveEffectiveLocation(candidate, candidateBlock);
+            String coreTitle = TaskStreakMatcher.normalizeCoreTitle(candidate.getTitle(), candidateLocation);
+            if (coreTitle.isEmpty()) {
+                continue;
+            }
+            boolean completed = "COMPLETED".equalsIgnoreCase(candidate.getStatus());
+            Set<LocalDate> habitDates = habitCompletedDatesByTaskId.get(candidate.getId());
+            if (!completed && (habitDates == null || habitDates.isEmpty())) {
+                continue;
+            }
+            Set<LocalDate> bucket = datesByCore.computeIfAbsent(coreTitle, ignored -> new HashSet<>());
+            if (completed) {
+                LocalDate effectiveDate = resolveEffectiveDate(candidate, candidateBlock, todayVn);
+                if (effectiveDate != null) {
+                    bucket.add(effectiveDate);
+                }
+            }
+            if (habitDates != null && !habitDates.isEmpty()) {
+                bucket.addAll(habitDates);
+            }
+        }
+        return datesByCore;
     }
 
     /**
-     * Tính chuỗi ngày liên tiếp (Streak) bằng bộ quy tắc so khớp tên công việc gần giống nhau
-     * (chấp nhận khác dấu, khác vài ký tự, có/không có địa điểm trong tên lịch trình).
+     * Tính chuỗi ngày liên tiếp (Streak) bằng bộ quy tắc so khớp tên công việc gần giống nhau,
+     * sử dụng HashMap memoization theo tên lõi để tránh lặp so khớp mờ O(N^2).
      */
     private int calculateFuzzyStreak(
             CongViec target,
             KhoiThoiGian targetBlock,
-            List<TaskActivitySnapshot> allSnapshots,
+            Map<String, Set<LocalDate>> exactCoreCompletedDates,
+            Map<String, Set<LocalDate>> fuzzyDatesCache,
             Map<Long, Set<LocalDate>> habitCompletedDatesByTaskId,
-            LocalDate todayVn
-    ) {
+            LocalDate todayVn) {
         if ("CANCELLED".equalsIgnoreCase(target.getStatus())) {
             return 0;
         }
@@ -882,17 +964,30 @@ public class TaskService {
         LocalDate targetDate = resolveEffectiveDate(target, targetBlock, todayVn);
         boolean targetCompleted = "COMPLETED".equalsIgnoreCase(target.getStatus());
 
-        Set<LocalDate> matchedCompletedDates = new HashSet<>();
-        for (TaskActivitySnapshot snapshot : allSnapshots) {
-            boolean isSelf = Objects.equals(snapshot.taskId(), target.getId());
-            if (isSelf || TaskStreakMatcher.areNormalizedCoresSimilar(targetCore, snapshot.coreTitle())) {
-                if (snapshot.completed() && snapshot.effectiveDate() != null) {
-                    matchedCompletedDates.add(snapshot.effectiveDate());
+        Set<LocalDate> matchedCompletedDates;
+        if (!targetCore.isEmpty()) {
+            matchedCompletedDates = fuzzyDatesCache.computeIfAbsent(targetCore, key -> {
+                Set<LocalDate> merged = new HashSet<>();
+                Set<LocalDate> exact = exactCoreCompletedDates.get(key);
+                if (exact != null) {
+                    merged.addAll(exact);
                 }
-                Set<LocalDate> habitDates = habitCompletedDatesByTaskId.get(snapshot.taskId());
-                if (habitDates != null && !habitDates.isEmpty()) {
-                    matchedCompletedDates.addAll(habitDates);
+                for (Map.Entry<String, Set<LocalDate>> entry : exactCoreCompletedDates.entrySet()) {
+                    if (!key.equals(entry.getKey())
+                            && TaskStreakMatcher.areNormalizedCoresSimilar(key, entry.getKey())) {
+                        merged.addAll(entry.getValue());
+                    }
                 }
+                return merged;
+            });
+        } else {
+            matchedCompletedDates = new HashSet<>();
+            if (targetCompleted && targetDate != null) {
+                matchedCompletedDates.add(targetDate);
+            }
+            Set<LocalDate> selfHabitDates = habitCompletedDatesByTaskId.get(target.getId());
+            if (selfHabitDates != null) {
+                matchedCompletedDates.addAll(selfHabitDates);
             }
         }
 
@@ -900,8 +995,7 @@ public class TaskService {
                 matchedCompletedDates,
                 targetDate,
                 targetCompleted,
-                todayVn
-        );
+                todayVn);
 
         if (Boolean.TRUE.equals(target.getIsRecurring())) {
             return Math.max(consecutiveDays, targetCompleted ? 1 : 0);
@@ -916,8 +1010,7 @@ public class TaskService {
             KhoiThoiGian taskBlock,
             List<KhoiThoiGian> userBlocks,
             String newStatus,
-            LocalDate checkInDate
-    ) {
+            LocalDate checkInDate) {
         boolean isRecurring = Boolean.TRUE.equals(task.getIsRecurring());
         if ("COMPLETED".equals(newStatus)) {
             boolean continuesFuzzyChain = !isRecurring
@@ -952,12 +1045,10 @@ public class TaskService {
             CongViec target,
             KhoiThoiGian targetBlock,
             List<KhoiThoiGian> userBlocks,
-            LocalDate checkInDate
-    ) {
+            LocalDate checkInDate) {
         String targetCore = TaskStreakMatcher.normalizeCoreTitle(
                 target.getTitle(),
-                resolveEffectiveLocation(target, targetBlock)
-        );
+                resolveEffectiveLocation(target, targetBlock));
         if (targetCore.isEmpty()) {
             return false;
         }
@@ -983,8 +1074,7 @@ public class TaskService {
             }
             String otherCore = TaskStreakMatcher.normalizeCoreTitle(
                     other.getTitle(),
-                    resolveEffectiveLocation(other, otherBlock)
-            );
+                    resolveEffectiveLocation(other, otherBlock));
             if (TaskStreakMatcher.areNormalizedCoresSimilar(targetCore, otherCore)) {
                 return true;
             }
@@ -1025,7 +1115,8 @@ public class TaskService {
     }
 
     /**
-     * Phân loại góc phần tư Eisenhower 2 trục (Khẩn cấp × Quan trọng) theo tên, ghi chú, nhóm, độ ưu tiên và thời điểm.
+     * Phân loại góc phần tư Eisenhower 2 trục (Khẩn cấp × Quan trọng) theo tên, ghi
+     * chú, nhóm, độ ưu tiên và thời điểm.
      */
     private String resolveDefaultQuadrant(
             String title,
@@ -1041,22 +1132,26 @@ public class TaskService {
                 priority,
                 scheduledOrDueAt,
                 isRecurring,
-                OffsetDateTime.now(VIETNAM_ZONE)
-        );
+                OffsetDateTime.now(VIETNAM_ZONE));
+    }
+
+    private String resolveCategoryType(DanhMuc category) {
+        if (category == null || category.getName() == null) {
+            return "WORK";
+        }
+        return CATEGORY_NAME_TO_TYPE.getOrDefault(category.getName().trim().toLowerCase(Locale.ROOT), "WORK");
     }
 
     private String resolveFallbackCategoryColor(String categoryType) {
-        if (categoryType == null) return "#74678D";
-        return switch (categoryType.trim().toUpperCase(Locale.ROOT)) {
-            case "STUDY" -> "#527CA0";
-            case "HEALTH" -> "#4F806B";
-            case "ENTERTAINMENT" -> "#A47743";
-            default -> "#74678D";
-        };
+        if (categoryType == null) {
+            return "#74678D";
+        }
+        return CATEGORY_TYPE_FALLBACK_COLORS.getOrDefault(categoryType.trim().toUpperCase(Locale.ROOT), "#74678D");
     }
 
     private String trimToNull(String value) {
-        if (value == null) return null;
+        if (value == null)
+            return null;
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
     }
@@ -1075,8 +1170,7 @@ public class TaskService {
             String mapUrl,
             Double latitude,
             Double longitude,
-            String colorCode
-    ) {
+            String colorCode) {
         if (note != null && note.length() > 5000) {
             throw new IllegalArgumentException("Mô tả / ghi chú công việc không được vượt quá 5.000 ký tự.");
         }
@@ -1086,6 +1180,7 @@ public class TaskService {
         if (mapUrl != null && mapUrl.trim().length() > 1000) {
             throw new IllegalArgumentException("Đường dẫn bản đồ không được vượt quá 1.000 ký tự.");
         }
+        SqlInjectionSecurityGuard.assertSafeHttpUrl(mapUrl, "Đường dẫn bản đồ");
         if (latitude != null && (Double.isNaN(latitude) || latitude < -90.0 || latitude > 90.0)) {
             throw new IllegalArgumentException("Vĩ độ địa điểm không hợp lệ.");
         }
@@ -1185,7 +1280,8 @@ public class TaskService {
             }
         }
         if (!Objects.equals(task.getUserId(), userId)) {
-            // Respond as if the task does not exist so IDs cannot be used to probe other accounts.
+            // Respond as if the task does not exist so IDs cannot be used to probe other
+            // accounts.
             throw new com.taskmanager.exception.ResourceNotFoundException(
                     "Không tìm thấy công việc #" + taskId);
         }
@@ -1214,7 +1310,8 @@ public class TaskService {
             if ("EDITOR".equalsIgnoreCase(shareOpt.get().getPermission())) {
                 return task;
             }
-            throw new IllegalArgumentException("Bạn đang có quyền Chỉ xem, không thể chỉnh sửa lịch trình được chia sẻ này.");
+            throw new IllegalArgumentException(
+                    "Bạn đang có quyền Chỉ xem, không thể chỉnh sửa lịch trình được chia sẻ này.");
         }
         throw new com.taskmanager.exception.ResourceNotFoundException("Không tìm thấy công việc #" + taskId);
     }

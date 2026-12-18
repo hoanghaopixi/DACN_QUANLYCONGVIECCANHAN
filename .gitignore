@@ -22,6 +22,7 @@ android/.gradle/
 **/.env.*
 !*.env.example
 !.env.example
+setup_env_keys.cmd
 
 # IDE
 .vscode/
@@ -29,6 +30,10 @@ android/.gradle/
 
 # Logs
 *.log
+
+# Archives & local DB dumps
+*.rar
+database/backup_*.sql
 
 # Temp partner repo comparison
 temp_partner_repo/

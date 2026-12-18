@@ -17,6 +17,7 @@ import EyeLockIcon from './EyeLockIcon';
 import PrivacyCalloutPopover from './PrivacyCalloutPopover';
 import { useLanguage } from '../i18n/LanguageContext';
 import { getStoredTimezone } from '../utils/timezones';
+import { buildCategoryLookupMaps, CategoryLookupMaps, resolveCategoryFromMaps } from '../utils/lookupMaps';
 
 interface CalendarControlsProps {
   userName?: string;
@@ -94,18 +95,16 @@ const formatRelativeDayBadge = (
   return null;
 };
 
-const resolveTaskAccentColor = (task: TimeBlock, categories: Category[]): string => {
+const resolveTaskAccentColor = (task: TimeBlock, categoryMaps: CategoryLookupMaps): string => {
   const raw = (task.colorOverride || '').trim();
   if (raw && raw.toUpperCase() !== '#6C5CE7') {
     return raw;
   }
-  const sub = (task.subtext || '').trim().toLowerCase();
-  const matched =
-    (task.categoryId != null
-      ? categories.find((c) => Number(c.id) === Number(task.categoryId))
-      : undefined) ||
-    (sub ? categories.find((c) => c.name?.trim().toLowerCase() === sub) : undefined) ||
-    categories.find((c) => c.type === task.categoryType);
+  const matched = resolveCategoryFromMaps(categoryMaps, {
+    categoryId: task.categoryId,
+    subtextOrName: task.subtext,
+    categoryType: task.categoryType,
+  });
   if (matched?.colorCode && matched.colorCode.trim()) {
     return matched.colorCode.trim();
   }
@@ -139,6 +138,7 @@ export default function CalendarControls({
   onOpenInvitationsClick,
 }: CalendarControlsProps) {
   const { t, isEnglish } = useLanguage();
+  const categoryMaps = useMemo(() => buildCategoryLookupMaps(categories), [categories]);
   const localizedStatusOptions = useMemo(
     () => [
       { id: 'ALL', label: t('cal.allStatuses'), dotColor: '#6C5CE7' },
@@ -453,7 +453,10 @@ export default function CalendarControls({
                   <span
                     className="category-dot"
                     style={{
-                      background: categories.find((c) => c.name === selectedCategory)?.colorCode || 'var(--primary)',
+                      background:
+                        (selectedCategory
+                          ? categoryMaps.byNameLower.get(selectedCategory.trim().toLowerCase())?.colorCode
+                          : undefined) || 'var(--primary)',
                     }}
                   />
                 ) : (
@@ -722,7 +725,7 @@ export default function CalendarControls({
         <div className="upcoming-tasks-scroll">
           {currentTasks.map((task) => {
             const locked = isTaskLocked(task);
-            const accent = resolveTaskAccentColor(task, categories);
+            const accent = resolveTaskAccentColor(task, categoryMaps);
             const startLabel = formatTimeInTimezone(task.startTime, userTimeZone);
             const endLabel = formatTimeInTimezone(task.endTime, userTimeZone);
             return (
@@ -757,7 +760,7 @@ export default function CalendarControls({
 
           {upcomingTasks.map((task) => {
             const locked = isTaskLocked(task);
-            const accent = resolveTaskAccentColor(task, categories);
+            const accent = resolveTaskAccentColor(task, categoryMaps);
             const startLabel = formatTimeInTimezone(task.startTime, userTimeZone);
             const endLabel = formatTimeInTimezone(task.endTime, userTimeZone);
             const dayBadge = formatRelativeDayBadge(task._ymd, currentYMD, tomorrowYMD, isEnglish);
