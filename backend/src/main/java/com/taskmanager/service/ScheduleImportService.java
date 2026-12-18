@@ -419,7 +419,7 @@ public class ScheduleImportService {
             var created = tasks.createTask(userId, TaskDto.builder().workspaceId(request.workspaceId()).title(title)
                     .description(decision.note()).note(decision.note())
                     .categoryType(normalizeImportCategoryType(decision.categoryType())).priority("MEDIUM")
-                    .status("TODO").eisenhowerQuadrant("SCHEDULE").startTime(start).endTime(end)
+                    .status("TODO").eisenhowerQuadrant(null).startTime(start).endTime(end)
                     .estimatedDurationMinutes((int) Math.max(1, Duration.between(start, end).toMinutes()))
                     .isAutoScheduled(false).isLocked(false).build());
             if (created != null && created.getId() != null) {

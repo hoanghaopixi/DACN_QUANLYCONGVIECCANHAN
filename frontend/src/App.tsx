@@ -2043,7 +2043,14 @@ function SessionApp({ initial, message, resetView }: {
                           title: '',
                           categoryType: 'WORK',
                           eisenhowerQuadrant: quadrant,
-                          priority: quadrant === 'DO_FIRST' ? 'URGENT' : quadrant === 'SCHEDULE' ? 'HIGH' : 'LOW',
+                          priority:
+                            quadrant === 'DO_FIRST'
+                              ? 'URGENT'
+                              : quadrant === 'SCHEDULE'
+                                ? 'HIGH'
+                                : quadrant === 'DELEGATE'
+                                  ? 'MEDIUM'
+                                  : 'LOW',
                         });
                       }}
                       onEditTask={handleSelectBlock}

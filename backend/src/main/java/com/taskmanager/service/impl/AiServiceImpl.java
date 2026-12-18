@@ -2538,10 +2538,22 @@ public class AiServiceImpl implements AiService {
     }
 
     private int getQuadrantRank(String quadrant, String priority) {
-        if ("DO_FIRST".equalsIgnoreCase(quadrant) || "URGENT".equalsIgnoreCase(priority)) return 1;
-        if ("SCHEDULE".equalsIgnoreCase(quadrant) || "HIGH".equalsIgnoreCase(priority)) return 2;
-        if ("DELEGATE".equalsIgnoreCase(quadrant)) return 3;
-        if ("DONT_DO".equalsIgnoreCase(quadrant) || "LOW".equalsIgnoreCase(priority)) return 4;
+        if (quadrant != null && !quadrant.isBlank()) {
+            return switch (quadrant.trim().toUpperCase(Locale.ROOT)) {
+                case "DO_FIRST" -> 1;
+                case "SCHEDULE" -> 2;
+                case "DELEGATE" -> 3;
+                case "DONT_DO" -> 4;
+                default -> rankFromPriority(priority);
+            };
+        }
+        return rankFromPriority(priority);
+    }
+
+    private int rankFromPriority(String priority) {
+        if ("URGENT".equalsIgnoreCase(priority)) return 1;
+        if ("HIGH".equalsIgnoreCase(priority)) return 2;
+        if ("LOW".equalsIgnoreCase(priority)) return 4;
         return 2;
     }
 

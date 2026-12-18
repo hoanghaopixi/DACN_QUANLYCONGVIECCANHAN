@@ -8,9 +8,11 @@ import com.taskmanager.dto.ProductivityReportDto.DailySummaryDto;
 import com.taskmanager.dto.ProductivityReportDto.TaskItemDto;
 import com.taskmanager.entity.DanhMuc;
 import com.taskmanager.entity.NhatKyNangSuat;
+import com.taskmanager.entity.NhatKyThoiQuen;
 import com.taskmanager.entity.CongViec;
 import com.taskmanager.entity.KhoiThoiGian;
 import com.taskmanager.repository.CategoryRepository;
+import com.taskmanager.repository.HabitLogRepository;
 import com.taskmanager.repository.ProductivityLogRepository;
 import com.taskmanager.repository.TaskRepository;
 import com.taskmanager.repository.TimeBlockRepository;
@@ -40,6 +42,7 @@ public class ProductivityService {
     private final ProductivityLogRepository productivityLogRepository;
     private final CategoryRepository categoryRepository;
     private final TimeBlockRepository timeBlockRepository;
+    private final HabitLogRepository habitLogRepository;
     private final GeminiApiClient geminiApiClient;
     private final JsonMapper objectMapper;
     private final AiMemoryService aiMemoryService;
@@ -167,8 +170,8 @@ public class ProductivityService {
                 totalTasksToday, completedCount, totalFocusMinutes,
                 onTimeRate.doubleValue(), overdueCount, !reportDate.isBefore(todayVn));
 
-        // 5. Streak calculation (unified with block dates)
-        int streak = calculateStreak(allUserTasks, blocksByTaskId, reportDate, todayVn);
+        // 5. Streak calculation (unified with block dates & habit check-in logs)
+        int streak = calculateStreak(userId, allUserTasks, blocksByTaskId, reportDate, todayVn);
 
         // 6. Map completed and pending task items (including standalone blocks)
         List<TaskItemDto> completedItems = new ArrayList<>(completedTodayList.stream()
@@ -511,6 +514,7 @@ public class ProductivityService {
      * thay cho vòng lặp quét lại toàn bộ danh sách công việc tối đa 365 lần (O(365 * N)).
      */
     private Set<LocalDate> collectCompletedDates(
+            Long userId,
             List<CongViec> allTasks,
             Map<Long, List<KhoiThoiGian>> blocksByTaskId) {
         Set<LocalDate> completedDates = new HashSet<>(allTasks.size() * 2);
@@ -539,15 +543,23 @@ public class ProductivityService {
                 completedDates.add(t.getUpdatedAt().atZoneSameInstant(VIETNAM_ZONE).toLocalDate());
             }
         }
+        if (userId != null) {
+            for (NhatKyThoiQuen h : habitLogRepository.findByUserIdOrderByCheckInDateDesc(userId)) {
+                if ("COMPLETED".equalsIgnoreCase(h.getStatus()) && h.getCheckInDate() != null) {
+                    completedDates.add(h.getCheckInDate());
+                }
+            }
+        }
         return completedDates;
     }
 
     private int calculateStreak(
+            Long userId,
             List<CongViec> allTasks,
             Map<Long, List<KhoiThoiGian>> blocksByTaskId,
             LocalDate anchorDate,
             LocalDate todayVn) {
-        Set<LocalDate> completedDates = collectCompletedDates(allTasks, blocksByTaskId);
+        Set<LocalDate> completedDates = collectCompletedDates(userId, allTasks, blocksByTaskId);
         int streak = 0;
         LocalDate cur = anchorDate;
         if (!completedDates.contains(anchorDate) && cur.isEqual(todayVn)) {

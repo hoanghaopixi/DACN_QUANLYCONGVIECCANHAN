@@ -16,7 +16,7 @@ import { evaluateLocationEligibility } from '../utils/locationEligibility';
 import { clampStartTime, ensureValidEndTime, isValidTimeRange } from '../utils/timeRange';
 import { locationService } from '../services/locationService';
 import { useModalAnimation } from '../hooks/useModalAnimation';
-import { classifyEisenhower } from '../utils/eisenhowerClassifier';
+import { classifyEisenhower, detectHabitRecurrence } from '../utils/eisenhowerClassifier';
 import { formatApiErrorMessage } from '../utils/apiErrorHandler';
 import { authService } from '../services/authService';
 import GoogleAccountLinkModal from './GoogleAccountLinkModal';
@@ -70,6 +70,7 @@ export default function TaskModal({
   const [status, setStatus] = useState<TaskStatus>('TODO');
   const [isRecurring, setIsRecurring] = useState(false);
   const [recurrenceRule, setRecurrenceRule] = useState<RecurrenceRule>('DAILY');
+  const [isRecurringManual, setIsRecurringManual] = useState(false);
   const [note, setNote] = useState('');
   const [isLocked, setIsLocked] = useState(false);
   const [locationName, setLocationName] = useState('');
@@ -101,19 +102,24 @@ export default function TaskModal({
     [title, note, categoryType, priority, date, startTime, isRecurring]
   );
 
-  const autoReason = {
-    DO_FIRST: 'Q1 · Important and urgent',
-    SCHEDULE: 'Q2 · Important; schedule it',
-    DELEGATE: 'Q3 · Urgent but less important',
-    DONT_DO: 'Q4 · Neither urgent nor important',
-  }[eisenhowerAuto.quadrant];
-
   // Auto-sync Eisenhower quadrant unless user manually overrode it or editing an existing saved quadrant
   useEffect(() => {
     if (!isQuadrantManual) {
       setEisenhowerQuadrant(eisenhowerAuto.quadrant);
     }
   }, [eisenhowerAuto.quadrant, isQuadrantManual]);
+
+  // Auto-detect recurring habit cadence when creating a task unless user toggled manually
+  useEffect(() => {
+    if (isRecurringManual) return;
+    const detected = detectHabitRecurrence(title, note);
+    if (detected) {
+      setIsRecurring(true);
+      setRecurrenceRule(detected);
+    } else {
+      setIsRecurring(false);
+    }
+  }, [title, note, isRecurringManual]);
 
   // Load subtasks when opening an existing task
   useEffect(() => {
@@ -190,6 +196,7 @@ export default function TaskModal({
       setStatus(initialData.status || 'TODO');
       setIsRecurring(initRecurring);
       setRecurrenceRule(initialData.recurrenceRule || 'DAILY');
+      setIsRecurringManual(Boolean(initialData.id || initialData.taskId || initialData.isRecurring !== undefined));
       setIsLocked(Boolean(initialData.isLocked));
       setLocationName(initialData.locationName || '');
       setLatitude(initialData.latitude);
@@ -210,6 +217,7 @@ export default function TaskModal({
       setStatus('TODO');
       setIsRecurring(false);
       setRecurrenceRule('DAILY');
+      setIsRecurringManual(false);
       setIsLocked(false);
       setLocationName('');
       setLatitude(undefined);
@@ -728,7 +736,7 @@ export default function TaskModal({
                   <div className="tm-label-row">
                     <span className="tm-label">{tr("Ma trận Eisenhower", "Eisenhower matrix")}</span>
                     {!isQuadrantManual ? (
-                      <span className="tm-auto-pill" title={tr(`Tự phân loại: ${eisenhowerAuto.reason}`, `Auto classification: ${autoReason}`)}>
+                      <span className="tm-auto-pill" title={tr(`Tự phân loại: ${eisenhowerAuto.reason}`, `Auto classification: ${eisenhowerAuto.reason}`)}>
                         {tr("Tự động", "Automatic")}
                       </span>
                     ) : (
@@ -739,7 +747,7 @@ export default function TaskModal({
                           setIsQuadrantManual(false);
                           setEisenhowerQuadrant(eisenhowerAuto.quadrant);
                         }}
-                        title={tr(`Áp dụng gợi ý tự động (${eisenhowerAuto.reason})`, `Apply automatic suggestion (${autoReason})`)}
+                        title={tr(`Áp dụng gợi ý tự động (${eisenhowerAuto.reason})`, `Apply automatic suggestion (${eisenhowerAuto.reason})`)}
                       >
                         <RotateCcw size={10} />
                         <span>{tr("Tự động", "Automatic")}</span>
@@ -844,7 +852,11 @@ export default function TaskModal({
                 <div className="tm-switch-block">
                   <div
                     className="tm-switch-row"
-                    onClick={() => !isReadOnlyViewer && setIsRecurring(!isRecurring)}
+                    onClick={() => {
+                      if (isReadOnlyViewer) return;
+                      setIsRecurringManual(true);
+                      setIsRecurring(!isRecurring);
+                    }}
                   >
                     <div className="tm-switch-left">
                       <Repeat
@@ -871,6 +883,7 @@ export default function TaskModal({
                       className={`tm-toggle-pill${isRecurring ? ' is-on' : ''}`}
                       onClick={(e) => {
                         e.stopPropagation();
+                        setIsRecurringManual(true);
                         setIsRecurring(!isRecurring);
                       }}
                     >
@@ -890,7 +903,10 @@ export default function TaskModal({
                           key={r.id}
                           type="button"
                           className={`tm-freq-btn${recurrenceRule === r.id ? ' is-active' : ''}`}
-                          onClick={() => setRecurrenceRule(r.id)}
+                          onClick={() => {
+                            setIsRecurringManual(true);
+                            setRecurrenceRule(r.id);
+                          }}
                         >
                           {r.label}
                         </button>

@@ -4,7 +4,7 @@ import { useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
   CheckCircle2, Circle, Clock, Plus, Search, Edit3, Trash2,
-  CheckSquare, Flame, List, LayoutGrid, X, MapPin
+  CheckSquare, Flame, List, LayoutGrid, X, MapPin, ArrowUp, ArrowDown
 } from 'lucide-react';
 import { TimeBlock, Category, EisenhowerQuadrant } from '../types';
 import { matchesSearch } from '../utils/vietnameseSearch';
@@ -59,6 +59,7 @@ export default function TasksView({
   const [statusTab, setStatusTab] = useState<'ALL' | 'TODO' | 'IN_PROGRESS' | 'OVERDUE' | 'COMPLETED' | 'HABITS'>('ALL');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedPriority, setSelectedPriority] = useState<string>('ALL');
+  const [timeSortOrder, setTimeSortOrder] = useState<'asc' | 'desc'>('desc');
 
   const handleViewLayoutChange = (nextLayout: 'LIST' | 'EISENHOWER') => {
     if (nextLayout === viewLayout || isLayoutTransitioning) return;
@@ -180,15 +181,17 @@ export default function TasksView({
     return true;
   });
 
-  // Sort: incomplete first chronologically, then completed chronologically
+  // Sort: incomplete first, then by scheduled time (A-Z ascending or Z-A descending)
   const sortedTasks = [...filteredTasks].sort((a, b) => {
     const aCompleted = a.status === 'COMPLETED';
     const bCompleted = b.status === 'COMPLETED';
     if (aCompleted !== bCompleted) return aCompleted ? 1 : -1;
     const timeA = getTimeValue(a);
     const timeB = getTimeValue(b);
-    if (timeA !== timeB) return timeA - timeB;
-    return a.id - b.id;
+    if (timeA !== timeB) {
+      return timeSortOrder === 'asc' ? timeA - timeB : timeB - timeA;
+    }
+    return timeSortOrder === 'asc' ? a.id - b.id : b.id - a.id;
   });
 
   const hasActiveFilters =
@@ -475,7 +478,29 @@ export default function TasksView({
                 <div className="tv-table-head" role="row">
                   <span aria-hidden="true" />
                   <span role="columnheader">{tr("Công việc", "Task")}</span>
-                  <span role="columnheader">{tr("Thời gian", "Time")}</span>
+                  <span role="columnheader" aria-sort={timeSortOrder === 'asc' ? 'ascending' : 'descending'}>
+                    <button
+                      type="button"
+                      className="tv-th-sort-btn"
+                      onClick={() => setTimeSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                      title={
+                        timeSortOrder === 'asc'
+                          ? tr('Thời gian: tăng dần (A → Z) — Bấm để đảo chiều Z → A', 'Time: ascending (oldest first) — Click to sort descending')
+                          : tr('Thời gian: giảm dần (Z → A) — Bấm để đảo chiều A → Z', 'Time: descending (newest first) — Click to sort ascending')
+                      }
+                      aria-label={
+                        timeSortOrder === 'asc'
+                          ? tr('Sắp xếp thời gian giảm dần (Z đến A)', 'Sort time descending')
+                          : tr('Sắp xếp thời gian tăng dần (A đến Z)', 'Sort time ascending')
+                      }
+                    >
+                      <span>{tr("Thời gian", "Time")}</span>
+                      <span className="tv-sort-arrows" aria-hidden="true">
+                        <ArrowUp size={11} className={`tv-sort-arrow${timeSortOrder === 'asc' ? ' is-active' : ''}`} />
+                        <ArrowDown size={11} className={`tv-sort-arrow${timeSortOrder === 'desc' ? ' is-active' : ''}`} />
+                      </span>
+                    </button>
+                  </span>
                   <span role="columnheader" className="tv-th-center">{tr("Nhóm", "Category")}</span>
                   <span role="columnheader" className="tv-th-center">{tr("Ưu tiên", "Priority")}</span>
                   <span role="columnheader" className="tv-th-center">{tr("Ma trận", "Quadrant")}</span>

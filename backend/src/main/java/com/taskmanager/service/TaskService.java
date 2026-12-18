@@ -320,12 +320,14 @@ public class TaskService {
             }
         }
         String resolvedCategoryColor = resolveFallbackCategoryColor(dto.getCategoryType());
+        DanhMuc loadedCategory = null;
         if (categoryId != null) {
             DanhMuc category = categoryRepository.findByIdAndUserId(categoryId, userId)
                     .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy nhóm công việc."));
             if (category.getWorkspaceId() != null && !workspaceId.equals(category.getWorkspaceId())) {
                 throw new IllegalArgumentException("Nhóm công việc không thuộc không gian đã chọn.");
             }
+            loadedCategory = category;
             if (category.getColorCode() != null && !category.getColorCode().isBlank()) {
                 resolvedCategoryColor = category.getColorCode();
             }
@@ -340,13 +342,16 @@ public class TaskService {
         String priority = dto.getPriority() != null
                 ? normalizeChoice(dto.getPriority(), Set.of("LOW", "MEDIUM", "HIGH", "URGENT"), "Mức độ ưu tiên")
                 : "MEDIUM";
+        String effectiveCategoryType = dto.getCategoryType() != null && !dto.getCategoryType().isBlank()
+                ? dto.getCategoryType()
+                : resolveCategoryType(loadedCategory);
         String quadrant = dto.getEisenhowerQuadrant() != null
                 ? normalizeChoice(dto.getEisenhowerQuadrant(), Set.of("DO_FIRST", "SCHEDULE", "DELEGATE", "DONT_DO"),
                         "Phân loại ưu tiên")
                 : resolveDefaultQuadrant(
                         dto.getTitle(),
                         taskNote,
-                        dto.getCategoryType(),
+                        effectiveCategoryType,
                         priority,
                         dto.getStartTime(),
                         Boolean.TRUE.equals(dto.getIsRecurring()));
@@ -375,6 +380,16 @@ public class TaskService {
                 dto.getLongitude(), dto.getColorCode());
         ensurePasswordLinkedBeforeLock(userId, dto.getIsLocked());
 
+        String detectedRecurrence = dto.getIsRecurring() == null
+                ? TaskStreakMatcher.detectRecurrenceRule(dto.getTitle(), taskNote)
+                : null;
+        boolean effectiveIsRecurring = dto.getIsRecurring() != null
+                ? Boolean.TRUE.equals(dto.getIsRecurring())
+                : detectedRecurrence != null;
+        String effectiveRecurrenceRule = dto.getRecurrenceRule() != null
+                ? dto.getRecurrenceRule().trim().toUpperCase(Locale.ROOT)
+                : (effectiveIsRecurring ? (detectedRecurrence != null ? detectedRecurrence : "DAILY") : null);
+
         CongViec task = CongViec.builder()
                 .userId(userId)
                 .workspaceId(workspaceId)
@@ -386,10 +401,8 @@ public class TaskService {
                 .status(status)
                 .completedAt("COMPLETED".equalsIgnoreCase(status) ? OffsetDateTime.now() : null)
                 .eisenhowerQuadrant(quadrant.trim().toUpperCase(Locale.ROOT))
-                .isRecurring(Boolean.TRUE.equals(dto.getIsRecurring()))
-                .recurrenceRule(
-                        dto.getRecurrenceRule() != null ? dto.getRecurrenceRule().trim().toUpperCase(Locale.ROOT)
-                                : (Boolean.TRUE.equals(dto.getIsRecurring()) ? "DAILY" : null))
+                .isRecurring(effectiveIsRecurring)
+                .recurrenceRule(effectiveRecurrenceRule)
                 .estimatedDurationMinutes(
                         dto.getEstimatedDurationMinutes() != null ? dto.getEstimatedDurationMinutes() : 60)
                 .actualDurationMinutes(dto.getActualDurationMinutes() != null ? dto.getActualDurationMinutes() : 0)
@@ -503,16 +516,6 @@ public class TaskService {
         }
         if (priority != null) {
             task.setPriority(priority);
-            // If quadrant not specified, auto-sync using 2-axis Eisenhower classifier
-            if (quadrant == null) {
-                task.setEisenhowerQuadrant(resolveDefaultQuadrant(
-                        task.getTitle(),
-                        task.getNote(),
-                        dto.getCategoryType(),
-                        priority,
-                        dto.getStartTime() != null ? dto.getStartTime() : task.getDueDate(),
-                        Boolean.TRUE.equals(task.getIsRecurring())));
-            }
         }
         if (quadrant != null) {
             task.setEisenhowerQuadrant(quadrant);
@@ -602,6 +605,21 @@ public class TaskService {
         }
         if (resultingStart != null && resultingEnd != null && !resultingEnd.isAfter(resultingStart)) {
             throw new IllegalArgumentException("Giờ kết thúc phải sau giờ bắt đầu.");
+        }
+        if (priority != null && quadrant == null) {
+            String effectiveCategoryType = dto.getCategoryType();
+            if ((effectiveCategoryType == null || effectiveCategoryType.isBlank()) && task.getCategoryId() != null) {
+                effectiveCategoryType = categoryRepository.findByIdAndUserId(task.getCategoryId(), ownerId)
+                        .map(this::resolveCategoryType)
+                        .orElse("WORK");
+            }
+            task.setEisenhowerQuadrant(resolveDefaultQuadrant(
+                    task.getTitle(),
+                    task.getNote(),
+                    effectiveCategoryType,
+                    priority,
+                    resultingStart != null ? resultingStart : task.getDueDate(),
+                    Boolean.TRUE.equals(task.getIsRecurring())));
         }
         if (dto.getIsLocked() != null) {
             if (!isOwner && !Objects.equals(dto.getIsLocked(), Boolean.TRUE.equals(task.getIsLocked()))) {
@@ -963,6 +981,8 @@ public class TaskService {
         String targetCore = TaskStreakMatcher.normalizeCoreTitle(target.getTitle(), targetLocation);
         LocalDate targetDate = resolveEffectiveDate(target, targetBlock, todayVn);
         boolean targetCompleted = "COMPLETED".equalsIgnoreCase(target.getStatus());
+        boolean isRecurring = Boolean.TRUE.equals(target.getIsRecurring());
+        String recurrenceRule = target.getRecurrenceRule();
 
         Set<LocalDate> matchedCompletedDates;
         if (!targetCore.isEmpty()) {
@@ -991,13 +1011,34 @@ public class TaskService {
             }
         }
 
+        // Bảo toàn lịch sử check-in riêng của bản thân task lặp lại dù tên phiên bản khác đôi chút
+        Set<LocalDate> ownHabitDates = target.getId() != null ? habitCompletedDatesByTaskId.get(target.getId()) : null;
+        if (ownHabitDates != null && !ownHabitDates.isEmpty()) {
+            matchedCompletedDates = new HashSet<>(matchedCompletedDates);
+            matchedCompletedDates.addAll(ownHabitDates);
+        }
+
         int consecutiveDays = TaskStreakMatcher.computeConsecutiveStreak(
                 matchedCompletedDates,
                 targetDate,
                 targetCompleted,
-                todayVn);
+                todayVn,
+                isRecurring,
+                recurrenceRule);
 
-        if (Boolean.TRUE.equals(target.getIsRecurring())) {
+        if (isRecurring && ownHabitDates != null && !ownHabitDates.isEmpty()
+                && targetDate != null && targetDate.isBefore(todayVn)) {
+            int todayStreak = TaskStreakMatcher.computeConsecutiveStreak(
+                    matchedCompletedDates,
+                    todayVn,
+                    ownHabitDates.contains(todayVn) || targetCompleted,
+                    todayVn,
+                    true,
+                    recurrenceRule);
+            consecutiveDays = Math.max(consecutiveDays, todayStreak);
+        }
+
+        if (isRecurring) {
             return Math.max(consecutiveDays, targetCompleted ? 1 : 0);
         }
         // Công việc thường không tick lặp lại: tự động tính là chuỗi khi đạt từ 2 ngày liên tiếp trở lên
