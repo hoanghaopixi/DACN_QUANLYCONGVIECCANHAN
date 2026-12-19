@@ -20,6 +20,7 @@ import com.taskmanager.service.AiService;
 import com.taskmanager.util.NoteHtmlSanitizer;
 import com.taskmanager.util.RequestLanguageResolver;
 import com.taskmanager.util.ScheduleSlotOptimizer;
+import com.taskmanager.util.TaskStreakMatcher;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.AccessDeniedException;
@@ -1897,8 +1898,6 @@ public class AiServiceImpl implements AiService {
         boolean canScheduleDay = isWorkDay || isWeekendLeisureMode;
 
         boolean aiAutoFindSlot = pref == null || !Boolean.FALSE.equals(pref.getAiAutoFindSlot());
-        boolean aiAllowSplitLongTasks = pref == null || !Boolean.FALSE.equals(pref.getAiAllowSplitLongTasks());
-        boolean aiAutoMoveFixedTasks = pref != null && Boolean.TRUE.equals(pref.getAiAutoMoveFixedTasks());
 
         // Query only time blocks intersecting this day; fetch task IDs separately to prevent
         // duplicate schedules across dates without loading the user's full calendar into memory.
@@ -1911,7 +1910,6 @@ public class AiServiceImpl implements AiService {
                 .filter(this::isActiveTimeBlock)
                 .sorted(Comparator.comparing(KhoiThoiGian::getStartTime))
                 .toList();
-        Set<Long> alreadyScheduledTaskIds = new HashSet<>(timeBlockRepository.findScheduledTaskIdsByUserId(userId));
 
         // Enforce server-side workspace AI privacy (ChoPhepAi in khonggianlamviec) and exclude TEAM workspaces on personal auto-schedule
         List<KhongGianLamViec> userWorkspaces = workspaceRepository.findByUserIdOrderByIdAsc(userId);
@@ -1982,191 +1980,316 @@ public class AiServiceImpl implements AiService {
             }
         });
 
-        // Keep locked tasks and fixed appointments out of the flexible scheduling pass.
-        candidateTasks = candidateTasks.stream()
-                .filter(task -> !alreadyScheduledTaskIds.contains(task.getId()))
-                .filter(task -> !Boolean.TRUE.equals(task.getIsLocked()))
-                .filter(t -> "TODO".equalsIgnoreCase(t.getStatus())
-                        || "IN_PROGRESS".equalsIgnoreCase(t.getStatus())
-                        || "OVERDUE".equalsIgnoreCase(t.getStatus()))
-                .filter(task -> isTaskRelevantOnDate(task, targetDate, scheduleZone))
-                .sorted(buildTaskPriorityComparator(targetDate, scheduleZone))
+        // Build full map of scheduled dates per task & per core activity so we can:
+        // (1) detect natural recurring routines (appeared on >= 2 distinct dates),
+        // (2) avoid duplicating an activity already present on targetDate,
+        // (3) know whether a representative task already owns a TimeBlock on another day.
+        List<KhoiThoiGian> allActiveUserBlocks = timeBlockRepository.findByUserId(userId).stream()
+                .filter(this::isActiveTimeBlock)
+                .toList();
+        Set<Long> alreadyScheduledTaskIds = allActiveUserBlocks.stream()
+                .map(KhoiThoiGian::getTaskId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<Long, LocalDate> latestBlockDateByTaskId = new HashMap<>();
+        for (KhoiThoiGian b : allActiveUserBlocks) {
+            if (b.getTaskId() == null) continue;
+            LocalDate d = b.getStartTime().atZoneSameInstant(scheduleZone).toLocalDate();
+            latestBlockDateByTaskId.merge(b.getTaskId(), d, (a, c) -> a.isAfter(c) ? a : c);
+        }
+
+        // Activities already on targetDate (by taskId or similar core title)
+        Set<Long> scheduledOnTargetDateTaskIds = existingBlocks.stream()
+                .map(KhoiThoiGian::getTaskId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        List<String> targetDateBlockCores = existingBlocks.stream()
+                .map(b -> TaskStreakMatcher.normalizeCoreTitle(b.getTitle(), b.getLocationName()))
+                .filter(c -> !c.isEmpty())
                 .toList();
 
-        List<AutoScheduleDto.ScheduledTaskProposal> proposals = new ArrayList<>();
-        Set<Long> fixedTaskIds = new HashSet<>();
-        List<ScheduleSlot> freeSlots = canScheduleDay
-                ? buildFreeSlots(dayStart, dayEnd, breakWindow, existingBlocks, bufferMinutes)
-                : new ArrayList<>();
+        // Analyze the past 30 days of actual calendar & completion history (excluding locked/team/blocked items)
+        LocalDate historyStart = targetDate.minusDays(30);
+        LocalDate historyEnd = targetDate.minusDays(1);
+        Map<Long, CongViec> candidateById = candidateTasks.stream()
+                .filter(t -> t.getId() != null)
+                .collect(Collectors.toMap(CongViec::getId, t -> t, (a, b) -> a));
+        Map<String, RoutineHistory30d> history30dByCore = build30DayRoutineHistory(
+                allActiveUserBlocks, candidateById, historyStart, historyEnd, scheduleZone);
 
-        // Fixed tasks retain their exact time unless user explicitly enables aiAutoMoveFixedTasks.
-        List<CongViec> fixedTasks = candidateTasks.stream().filter(this::isFixedTask).toList();
-        List<CongViec> relocatableFixedTasks = new ArrayList<>();
-        List<ScheduleSlot> acceptedFixedSlots = new ArrayList<>();
-        for (CongViec task : fixedTasks) {
-            OffsetDateTime fixedStart = task.getFixedStartTime();
-            OffsetDateTime fixedEnd = task.getFixedEndTime();
-            if (fixedStart == null || fixedEnd == null) continue;
-            long fixedDurationSeconds = Duration.between(fixedStart, fixedEnd).getSeconds();
-            if (!fixedEnd.isAfter(fixedStart)
-                    || fixedDurationSeconds < 60
-                    || fixedDurationSeconds > 86400
-                    || fixedDurationSeconds % 60 != 0
-                    || !fixedStart.atZoneSameInstant(scheduleZone).toLocalDate().equals(targetDate)) {
-                continue;
+        // Count distinct active dates per normalized activity across user history (30-day window + all blocks)
+        Map<String, Set<LocalDate>> datesByCore = new HashMap<>();
+        history30dByCore.forEach((core, stats) -> datesByCore.put(core, new HashSet<>(stats.activeDates())));
+        for (CongViec t : candidateTasks) {
+            if ("CANCELLED".equalsIgnoreCase(t.getStatus())) continue;
+            String core = TaskStreakMatcher.normalizeCoreTitle(t.getTitle(), t.getLocationName());
+            if (core.isEmpty()) continue;
+            LocalDate d = latestBlockDateByTaskId.get(t.getId());
+            if (d == null && t.getFixedStartTime() != null) {
+                d = t.getFixedStartTime().atZoneSameInstant(scheduleZone).toLocalDate();
             }
-            if ((targetDate.equals(today) && fixedStart.isBefore(nextWholeMinute))
-                    || hasOverlapBlocks(existingBlocks,
-                            fixedStart.minusMinutes(bufferMinutes), fixedEnd.plusMinutes(bufferMinutes))
-                    || hasOverlapSlots(acceptedFixedSlots,
-                            fixedStart.minusMinutes(bufferMinutes), fixedEnd.plusMinutes(bufferMinutes))) {
-                if (aiAutoMoveFixedTasks) {
-                    relocatableFixedTasks.add(task);
-                }
-                continue;
+            if (d == null && t.getCreatedAt() != null) {
+                d = t.getCreatedAt().atZoneSameInstant(scheduleZone).toLocalDate();
             }
-
-            fixedTaskIds.add(task.getId());
-            acceptedFixedSlots.add(new ScheduleSlot(fixedStart, fixedEnd));
-            reserveInterval(freeSlots, fixedStart, fixedEnd, bufferMinutes);
-            proposals.add(buildScheduleProposal(task, fixedStart, fixedEnd, categoryTypesById,
-                    "Giữ nguyên khung giờ cố định đã chọn."));
+            if (d != null && !d.isBefore(historyStart)) {
+                datesByCore.computeIfAbsent(core, ignored -> new HashSet<>()).add(d);
+            }
         }
+
+        // Filter strictly to DAILY ROUTINE / RECURRING activities, deduplicated by activity core,
+        // and never duplicating anything already scheduled on targetDate.
+        List<CongViec> eligibleRoutines = new ArrayList<>();
+        List<String> pickedCores = new ArrayList<>();
+        DayOfWeek targetDow = targetDate.getDayOfWeek();
+        List<CongViec> sortedPool = candidateTasks.stream()
+                .filter(task -> !Boolean.TRUE.equals(task.getIsLocked()))
+                .filter(task -> !"CANCELLED".equalsIgnoreCase(task.getStatus()))
+                .filter(task -> !scheduledOnTargetDateTaskIds.contains(task.getId()))
+                .filter(task -> isEligibleDailyRoutine(task, targetDate, latestBlockDateByTaskId, datesByCore, scheduleZone))
+                .sorted(Comparator
+                        .comparing((CongViec t) -> {
+                            RoutineHistory30d h = history30dByCore.get(TaskStreakMatcher.normalizeCoreTitle(t.getTitle(), t.getLocationName()));
+                            return h == null || !h.weekdays().contains(targetDow);
+                        })
+                        .thenComparing(Comparator.comparingInt((CongViec t) -> {
+                            RoutineHistory30d h = history30dByCore.get(TaskStreakMatcher.normalizeCoreTitle(t.getTitle(), t.getLocationName()));
+                            return h != null ? h.activeDates().size() : 0;
+                        }).reversed())
+                        .thenComparing((CongViec t) -> !Boolean.TRUE.equals(t.getIsRecurring()))
+                        .thenComparing(t -> "COMPLETED".equalsIgnoreCase(t.getStatus()))
+                        .thenComparing(buildTaskPriorityComparator(targetDate, scheduleZone)))
+                .toList();
+
+        for (CongViec task : sortedPool) {
+            String core = TaskStreakMatcher.normalizeCoreTitle(task.getTitle(), task.getLocationName());
+            boolean alreadyOnTargetDay = !core.isEmpty() && targetDateBlockCores.stream()
+                    .anyMatch(existingCore -> existingCore.equals(core)
+                            || TaskStreakMatcher.areNormalizedCoresSimilar(existingCore, core));
+            if (alreadyOnTargetDay) {
+                continue;
+            }
+            boolean alreadyPicked = !core.isEmpty() && pickedCores.stream()
+                    .anyMatch(picked -> picked.equals(core)
+                            || TaskStreakMatcher.areNormalizedCoresSimilar(picked, core));
+            if (alreadyPicked) {
+                continue;
+            }
+            if (!core.isEmpty()) {
+                pickedCores.add(core);
+            }
+            eligibleRoutines.add(task);
+        }
+
+        int effectiveBuffer = Math.max(bufferMinutes, 15);
+        int recoveryBuffer = Math.max(effectiveBuffer, 30);
+
+        // Anti-burnout daily workload budget
+        long totalWindowMinutes = Math.max(0, Duration.between(dayStart, dayEnd).toMinutes());
+        long breakMinutes = breakWindow != null ? Math.max(0, Duration.between(breakWindow.start(), breakWindow.end()).toMinutes()) : 0;
+        long availableDayCapacity = Math.max(0, totalWindowMinutes - breakMinutes);
+        long existingOccupiedMinutes = computeOccupiedMinutesInWindow(existingBlocks, dayStart, dayEnd, breakWindow);
+
+        int maxRoutineCount = isWeekendLeisureMode ? 3 : 4;
+        int maxAddedMinutes = isWeekendLeisureMode ? 150 : 180;
+        double maxDayLoadRatio = isWeekendLeisureMode ? 0.60 : 0.75;
+        long maxTotalDayMinutes = Math.round(availableDayCapacity * maxDayLoadRatio);
+        long remainingBurnoutBudget = Math.max(0, Math.min(maxAddedMinutes, maxTotalDayMinutes - existingOccupiedMinutes));
+
+        List<AutoScheduleDto.ScheduledTaskProposal> proposals = new ArrayList<>();
+        List<ScheduleSlot> freeSlots = canScheduleDay
+                ? buildFreeSlots(dayStart, dayEnd, breakWindow, existingBlocks, effectiveBuffer)
+                : new ArrayList<>();
 
         ScheduleSlot peakWindow = canScheduleDay
                 ? resolvePeakWindow(pref, targetDate, scheduleZone, workStart, workEnd)
                 : null;
-        // Học khung giờ ưa thích theo từng danh mục từ lịch sử nhatkyai của tài khoản này
         Map<String, Integer> learnedHoursByCategory = aiMemoryService.getLearnedPreferredHoursByCategory(userId);
 
-        List<CongViec> flexibleTasks = new ArrayList<>();
-        if (aiAutoFindSlot || restrictToTaskIds) {
-            candidateTasks.stream()
-                    .filter(task -> !isFixedTask(task))
-                    .filter(task -> {
-                        if (!isWeekendLeisureMode) return true;
-                        String ct = task.getCategoryId() != null
-                                ? categoryTypesById.getOrDefault(task.getCategoryId(), "WORK")
-                                : "WORK";
-                        return "HEALTH".equalsIgnoreCase(ct) || "LEISURE".equalsIgnoreCase(ct)
-                                || "ENTERTAINMENT".equalsIgnoreCase(ct) || "PERSONAL".equalsIgnoreCase(ct);
-                    })
-                    .limit(500)
-                    .forEach(flexibleTasks::add);
-        }
-        flexibleTasks.addAll(relocatableFixedTasks);
+        int addedMinutes = 0;
+        boolean pausedForBurnoutGuard = false;
+        String aiSummaryFromModel = null;
+        String modelUsed = "optimizer";
 
-        for (CongViec task : flexibleTasks) {
-            Integer configuredDuration = task.getEstimatedDurationMinutes();
-            int duration = configuredDuration == null || configuredDuration == 0 ? 45 : configuredDuration;
-            if (duration < 1 || duration > 1440 || freeSlots.isEmpty()) {
-                continue;
+        boolean hasPlannedSlotsToApply = Boolean.TRUE.equals(request.getApplyImmediately())
+                && request.getPlannedSlots() != null && !request.getPlannedSlots().isEmpty();
+
+        if (canScheduleDay && hasPlannedSlotsToApply) {
+            Map<Long, CongViec> eligibleById = eligibleRoutines.stream()
+                    .filter(t -> t.getId() != null)
+                    .collect(Collectors.toMap(CongViec::getId, t -> t, (a, b) -> a));
+            Set<Long> usedIds = new HashSet<>();
+            for (AutoScheduleDto.PlannedSlot ps : request.getPlannedSlots()) {
+                if (ps == null || ps.getTaskId() == null || ps.getStartTime() == null || ps.getEndTime() == null) {
+                    continue;
+                }
+                if (usedIds.contains(ps.getTaskId()) || proposals.size() >= maxRoutineCount) continue;
+                CongViec task = eligibleById.get(ps.getTaskId());
+                if (task == null) continue;
+                OffsetDateTime s = ps.getStartTime().atZoneSameInstant(scheduleZone).toOffsetDateTime();
+                OffsetDateTime e = ps.getEndTime().atZoneSameInstant(scheduleZone).toOffsetDateTime();
+                long dur = Duration.between(s, e).toMinutes();
+                if (dur < 15 || dur > 90 || !s.toLocalDate().equals(targetDate) || !e.toLocalDate().equals(targetDate)) {
+                    continue;
+                }
+                if (addedMinutes + dur > remainingBurnoutBudget) {
+                    pausedForBurnoutGuard = true;
+                    continue;
+                }
+                int slotIdx = findContainingFreeSlotIndex(freeSlots, s, e);
+                if (slotIdx < 0) continue;
+                usedIds.add(task.getId());
+                String rationale = (ps.getSlotRationale() != null && !ps.getSlotRationale().isBlank())
+                        ? ps.getSlotRationale().trim()
+                        : buildRoutineRationale(task, s, scheduleZone, false, null, null, peakWindow, e);
+                proposals.add(buildScheduleProposal(task, s, e, categoryTypesById, rationale));
+                addedMinutes += (int) dur;
+                int appliedBuffer = (proposals.size() % 2 == 0 || dur >= 60) ? recoveryBuffer : effectiveBuffer;
+                reserveSlot(freeSlots, slotIdx, s, e, appliedBuffer);
             }
-
-            String catType = task.getCategoryId() != null
-                    ? categoryTypesById.getOrDefault(task.getCategoryId(), "WORK")
-                    : "WORK";
-            Integer learnedHour = learnedHoursByCategory.get(catType);
-            ScheduleSlot preferredWindow = peakWindow;
-            boolean usedLearnedWindow = false;
-            if (!isFocusTask(task) && learnedHour != null && canScheduleDay) {
-                LocalTime prefStart = LocalTime.of(Math.max(workStart.getHour(), Math.min(workEnd.getHour() - 1, learnedHour)), 0);
-                LocalTime prefEnd = prefStart.plusHours(2).isAfter(workEnd) ? workEnd : prefStart.plusHours(2);
-                if (prefEnd.isAfter(prefStart)) {
-                    preferredWindow = new ScheduleSlot(
-                            targetDate.atTime(prefStart).atZone(scheduleZone).toOffsetDateTime(),
-                            targetDate.atTime(prefEnd).atZone(scheduleZone).toOffsetDateTime());
-                    usedLearnedWindow = true;
+            modelUsed = "ai-preview-apply";
+        } else if (canScheduleDay && (aiAutoFindSlot || restrictToTaskIds) && !eligibleRoutines.isEmpty() && !freeSlots.isEmpty() && remainingBurnoutBudget >= 15) {
+            // 1. Primary path: Invoke Gemini AI API with 30-day history & free slots
+            if (geminiApiClient.isConfigured()) {
+                AiAutoSchedulePlan aiPlan = planDailyRoutinesWithGeminiAi(
+                        pref, targetDate, isWeekendLeisureMode, scheduleZone,
+                        eligibleRoutines, history30dByCore, categoryTypesById,
+                        freeSlots, dayStart, effectiveBuffer, recoveryBuffer,
+                        maxRoutineCount, remainingBurnoutBudget, existingOccupiedMinutes);
+                if (aiPlan != null && !aiPlan.proposals().isEmpty()) {
+                    proposals.addAll(aiPlan.proposals());
+                    addedMinutes = aiPlan.totalMinutes();
+                    pausedForBurnoutGuard = aiPlan.pausedForBurnoutGuard();
+                    aiSummaryFromModel = aiPlan.summary();
+                    modelUsed = aiPlan.modelUsed();
                 }
             }
 
-            boolean wantsPreferredWindow = isFocusTask(task) || usedLearnedWindow;
-            ScheduleSlotOptimizer.TaskRequirement requirement = new ScheduleSlotOptimizer.TaskRequirement(
-                    duration,
-                    resolveSameDayDeadline(task, targetDate, scheduleZone),
-                    wantsPreferredWindow && preferredWindow != null
-                            ? new ScheduleSlotOptimizer.Slot(preferredWindow.start(), preferredWindow.end())
-                            : null,
-                    resolveUrgencyWeight(task, targetDate, scheduleZone));
-            List<ScheduleSlotOptimizer.Slot> optimizerSlots = freeSlots.stream()
-                    .map(slot -> new ScheduleSlotOptimizer.Slot(slot.start(), slot.end()))
-                    .toList();
-            ScheduleSlotOptimizer.Choice choice = ScheduleSlotOptimizer.findBestSlot(
-                    optimizerSlots, requirement, dayStart, bufferMinutes);
-            if (choice == null) {
-                // Nếu người dùng bật "Cho phép chia nhỏ công việc dài" (mỗi phiên >= 60 phút) và không phải việc cố định
-                if (aiAllowSplitLongTasks && !isFixedTask(task) && duration >= 120) {
-                    int remainingMinutes = duration;
-                    int sessionIndex = 1;
-                    while (remainingMinutes >= 15 && !freeSlots.isEmpty()) {
-                        int chunk = (remainingMinutes > 60 && remainingMinutes <= 85)
-                                ? remainingMinutes
-                                : Math.min(remainingMinutes, 60);
-                        ScheduleSlotOptimizer.TaskRequirement chunkReq = new ScheduleSlotOptimizer.TaskRequirement(
-                                chunk,
-                                requirement.deadline(),
-                                requirement.preferredWindow(),
-                                requirement.urgencyWeight());
-                        List<ScheduleSlotOptimizer.Slot> curSlots = freeSlots.stream()
-                                .map(slot -> new ScheduleSlotOptimizer.Slot(slot.start(), slot.end()))
-                                .toList();
-                        ScheduleSlotOptimizer.Choice chunkChoice = ScheduleSlotOptimizer.findBestSlot(
-                                curSlots, chunkReq, dayStart, bufferMinutes);
-                        if (chunkChoice == null) break;
-                        OffsetDateTime cStart = chunkChoice.start();
-                        OffsetDateTime cEnd = cStart.plusMinutes(chunk);
-                        proposals.add(buildScheduleProposal(task, cStart, cEnd, categoryTypesById,
-                                "Tự động chia nhỏ công việc dài (Phiên " + sessionIndex + ", " + chunk + " phút)."));
-                        reserveSlot(freeSlots, chunkChoice.slotIndex(), cStart, cEnd, bufferMinutes);
-                        remainingMinutes -= chunk;
-                        sessionIndex++;
+            // 2. Deterministic fallback using 30-day typical hours + ScheduleSlotOptimizer
+            if (proposals.isEmpty()) {
+                for (CongViec task : eligibleRoutines) {
+                    if (proposals.size() >= maxRoutineCount) {
+                        pausedForBurnoutGuard = true;
+                        break;
                     }
-                }
-                continue;
-            }
+                    String core = TaskStreakMatcher.normalizeCoreTitle(task.getTitle(), task.getLocationName());
+                    RoutineHistory30d h30 = history30dByCore.get(core);
+                    int duration = resolveRoutineDurationMinutes(task, h30);
+                    if (addedMinutes + duration > remainingBurnoutBudget) {
+                        pausedForBurnoutGuard = true;
+                        continue;
+                    }
+                    if (freeSlots.isEmpty()) {
+                        break;
+                    }
 
-            OffsetDateTime slotStart = choice.start();
-            OffsetDateTime slotEnd = slotStart.plusMinutes(duration);
-            String rationale = isFixedTask(task)
-                    ? "Đã tự động dời khung giờ cố định bị trùng sang khoảng trống khả dụng (theo thiết lập Quyền AI)."
-                    : generateRationale(task, slotStart, scheduleZone);
-            if (!choice.meetsDeadline()) {
-                rationale += " Không còn khung trống trước hạn chót, đã xếp vào khung sớm nhất có thể.";
-            } else if (requirement.deadline() != null) {
-                rationale += " Đảm bảo hoàn thành trước hạn chót trong ngày.";
+                    String catType = task.getCategoryId() != null
+                            ? categoryTypesById.getOrDefault(task.getCategoryId(), "WORK")
+                            : "WORK";
+                    Integer preferredHour = (h30 != null && h30.typicalHour() != null)
+                            ? h30.typicalHour()
+                            : learnedHoursByCategory.get(catType);
+                    ScheduleSlot preferredWindow = peakWindow;
+                    boolean usedHistoryWindow = false;
+                    if (preferredHour != null) {
+                        LocalTime prefStart = LocalTime.of(Math.max(workStart.getHour(), Math.min(workEnd.getHour() - 1, preferredHour)), 0);
+                        LocalTime prefEnd = prefStart.plusHours(2).isAfter(workEnd) ? workEnd : prefStart.plusHours(2);
+                        if (prefEnd.isAfter(prefStart)) {
+                            preferredWindow = new ScheduleSlot(
+                                    targetDate.atTime(prefStart).atZone(scheduleZone).toOffsetDateTime(),
+                                    targetDate.atTime(prefEnd).atZone(scheduleZone).toOffsetDateTime());
+                            usedHistoryWindow = true;
+                        }
+                    }
+
+                    boolean wantsPreferredWindow = isFocusTask(task) || usedHistoryWindow;
+                    ScheduleSlotOptimizer.TaskRequirement requirement = new ScheduleSlotOptimizer.TaskRequirement(
+                            duration,
+                            null,
+                            wantsPreferredWindow && preferredWindow != null
+                                    ? new ScheduleSlotOptimizer.Slot(preferredWindow.start(), preferredWindow.end())
+                                    : null,
+                            resolveUrgencyWeight(task, targetDate, scheduleZone));
+                    List<ScheduleSlotOptimizer.Slot> optimizerSlots = freeSlots.stream()
+                            .map(slot -> new ScheduleSlotOptimizer.Slot(slot.start(), slot.end()))
+                            .toList();
+                    ScheduleSlotOptimizer.Choice choice = ScheduleSlotOptimizer.findBestSlot(
+                            optimizerSlots, requirement, dayStart, effectiveBuffer);
+                    if (choice == null) {
+                        continue;
+                    }
+
+                    OffsetDateTime slotStart = choice.start();
+                    OffsetDateTime slotEnd = slotStart.plusMinutes(duration);
+                    String rationale = buildRoutineRationale(task, slotStart, scheduleZone, usedHistoryWindow, preferredHour, preferredWindow, peakWindow, slotEnd);
+                    proposals.add(buildScheduleProposal(task, slotStart, slotEnd, categoryTypesById, rationale));
+                    addedMinutes += duration;
+
+                    int appliedBuffer = (proposals.size() % 2 == 0 || duration >= 60) ? recoveryBuffer : effectiveBuffer;
+                    reserveSlot(freeSlots, choice.slotIndex(), slotStart, slotEnd, appliedBuffer);
+                }
             }
-            if (usedLearnedWindow && preferredWindow != null && !slotStart.isBefore(preferredWindow.start())
-                    && slotEnd.compareTo(preferredWindow.end()) <= 0) {
-                rationale += String.format(" Khớp thói quen lịch sử AI (~%02d:00).", learnedHour);
-            } else if (isFocusTask(task) && peakWindow != null && !slotStart.isBefore(peakWindow.start())
-                    && slotEnd.compareTo(peakWindow.end()) <= 0) {
-                rationale += " Ưu tiên khung giờ hiệu suất cao đã cài đặt.";
-            }
-            proposals.add(buildScheduleProposal(task, slotStart, slotEnd, categoryTypesById, rationale));
-            reserveSlot(freeSlots, choice.slotIndex(), slotStart, slotEnd, bufferMinutes);
+        } else if (canScheduleDay && !eligibleRoutines.isEmpty() && remainingBurnoutBudget < 15) {
+            pausedForBurnoutGuard = true;
         }
 
         proposals.sort(Comparator.comparing(AutoScheduleDto.ScheduledTaskProposal::getStartTime));
 
         if (Boolean.TRUE.equals(request.getApplyImmediately())) {
-            Map<Long, CongViec> tasksById = candidateTasks.stream().collect(Collectors.toMap(
+            Map<Long, CongViec> tasksById = eligibleRoutines.stream().collect(Collectors.toMap(
                     CongViec::getId, task -> task, (first, ignored) -> first));
             for (AutoScheduleDto.ScheduledTaskProposal proposal : proposals) {
-                CongViec task = tasksById.get(proposal.getTaskId());
-                if (task == null) continue;
+                CongViec template = tasksById.get(proposal.getTaskId());
+                if (template == null) continue;
+
+                Long targetTaskId = template.getId();
+                // If template already owns a TimeBlock on another day, spawn a fresh daily instance so history & streaks stay intact.
+                if (alreadyScheduledTaskIds.contains(template.getId())) {
+                    Long rootParentId = template.getParentTaskId() != null ? template.getParentTaskId() : template.getId();
+                    String effRule = template.getRecurrenceRule() != null && !template.getRecurrenceRule().isBlank()
+                            ? template.getRecurrenceRule()
+                            : "DAILY";
+                    CongViec spawned = CongViec.builder()
+                            .userId(userId)
+                            .workspaceId(template.getWorkspaceId())
+                            .categoryId(template.getCategoryId())
+                            .title(template.getTitle())
+                            .description(template.getDescription())
+                            .note(template.getNote())
+                            .priority(template.getPriority())
+                            .status("TODO")
+                            .eisenhowerQuadrant(template.getEisenhowerQuadrant())
+                            .isRecurring(true)
+                            .recurrenceRule(effRule)
+                            .parentTaskId(rootParentId)
+                            .estimatedDurationMinutes(proposal.getDurationMinutes())
+                            .actualDurationMinutes(0)
+                            .isLocked(false)
+                            .locationName(template.getLocationName())
+                            .latitude(template.getLatitude())
+                            .longitude(template.getLongitude())
+                            .mapUrl(template.getMapUrl())
+                            .enableNearbySuggestion(template.getEnableNearbySuggestion())
+                            .build();
+                    targetTaskId = taskRepository.save(spawned).getId();
+                }
+
                 timeBlockRepository.save(KhoiThoiGian.builder()
                         .userId(userId)
-                        .taskId(task.getId())
-                        .title(task.getTitle())
+                        .taskId(targetTaskId)
+                        .title(template.getTitle())
                         .startTime(proposal.getStartTime())
                         .endTime(proposal.getEndTime())
-                        .isAutoScheduled(!fixedTaskIds.contains(task.getId()))
-                        .colorCode(task.getCategoryId() != null
-                                ? categoryColorsById.getOrDefault(task.getCategoryId(), "#426C67")
+                        .isAutoScheduled(true)
+                        .colorCode(template.getCategoryId() != null
+                                ? categoryColorsById.getOrDefault(template.getCategoryId(), "#426C67")
                                 : "#426C67")
-                        .note(fixedTaskIds.contains(task.getId()) ? "Giữ nguyên khung giờ cố định." :
-                                "Tự động xếp lịch: " + proposal.getSlotRationale())
-                        .isLocked(Boolean.TRUE.equals(task.getIsLocked()))
+                        .note("Tự động xếp lịch thường ngày: " + proposal.getSlotRationale())
+                        .isLocked(false)
+                        .locationName(template.getLocationName())
+                        .latitude(template.getLatitude())
+                        .longitude(template.getLongitude())
+                        .mapUrl(template.getMapUrl())
+                        .enableNearbySuggestion(template.getEnableNearbySuggestion())
                         .build());
             }
         }
@@ -2175,16 +2298,21 @@ public class AiServiceImpl implements AiService {
                 .map(AutoScheduleDto.ScheduledTaskProposal::getTaskId)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
-        int remainingUnscheduled = Math.max(0, candidateTasks.size() - scheduledTaskIds.size());
-        String summary = buildScheduleSummary(targetDate, isWorkDay, isWeekendLeisureMode, proposals.size(),
-                remainingUnscheduled, bufferMinutes, pref);
+        int remainingUnscheduled = Math.max(0, eligibleRoutines.size() - scheduledTaskIds.size());
+        String summary = (aiSummaryFromModel != null && !aiSummaryFromModel.isBlank())
+                ? aiSummaryFromModel
+                : buildRoutineScheduleSummary(
+                        targetDate, isWorkDay, isWeekendLeisureMode, proposals.size(),
+                        addedMinutes, remainingUnscheduled, effectiveBuffer, pausedForBurnoutGuard);
 
         aiMemoryService.recordLog(
                 userId,
                 Boolean.TRUE.equals(request.getApplyImmediately()) ? "AUTO_SCHEDULE_APPLY" : "AUTO_SCHEDULE",
-                "Tự động xếp lịch ngày " + targetDate + " (" + proposals.size() + " công việc)",
+                "Tự động xếp lịch ngày " + targetDate + " (" + proposals.size() + " công việc, model=" + modelUsed + ")",
                 Map.of(
                         "targetDate", targetDate.toString(),
+                        "modelUsed", modelUsed,
+                        "historyWindowDays", 30,
                         "applied", Boolean.TRUE.equals(request.getApplyImmediately()) && !proposals.isEmpty(),
                         "scheduledCount", proposals.size(),
                         "remainingUnscheduled", remainingUnscheduled,
@@ -2287,12 +2415,6 @@ public class AiServiceImpl implements AiService {
         }
         String status = block.getStatus() != null ? block.getStatus().trim().toUpperCase(Locale.ROOT) : "";
         return !Set.of("CANCELLED", "CANCELED", "DELETED").contains(status);
-    }
-
-    private boolean isTaskRelevantOnDate(CongViec task, LocalDate date, ZoneId zone) {
-        if (!isFixedTask(task)) return true;
-        OffsetDateTime fixedAnchor = task.getFixedStartTime() != null ? task.getFixedStartTime() : task.getFixedEndTime();
-        return fixedAnchor == null || fixedAnchor.atZoneSameInstant(zone).toLocalDate().equals(date);
     }
 
     private boolean isFixedTask(CongViec task) {
@@ -2417,13 +2539,6 @@ public class AiServiceImpl implements AiService {
         return free;
     }
 
-    /** Hạn chót chỉ ràng buộc cứng khi rơi đúng ngày đang xếp lịch (việc quá hạn được xử lý qua độ khẩn). */
-    private OffsetDateTime resolveSameDayDeadline(CongViec task, LocalDate targetDate, ZoneId zone) {
-        if (task.getDueDate() == null) return null;
-        LocalDate dueDate = task.getDueDate().atZoneSameInstant(zone).toLocalDate();
-        return dueDate.equals(targetDate) ? task.getDueDate() : null;
-    }
-
     /** Hệ số kéo việc về sớm: quá hạn / hạn hôm nay rất gấp, Q3/Q4 thoải mái để nhường giờ đẹp. */
     private double resolveUrgencyWeight(CongViec task, LocalDate targetDate, ZoneId zone) {
         int deadline = deadlineRank(task, targetDate, zone);
@@ -2450,32 +2565,6 @@ public class AiServiceImpl implements AiService {
         freeSlots.sort(Comparator.comparing(ScheduleSlot::start));
     }
 
-    private void reserveInterval(List<ScheduleSlot> freeSlots, OffsetDateTime start, OffsetDateTime end, int bufferMinutes) {
-        if (!end.isAfter(start)) return;
-        OffsetDateTime reservedStart = start.minusMinutes(bufferMinutes);
-        OffsetDateTime reservedEnd = end.plusMinutes(bufferMinutes);
-        List<ScheduleSlot> remaining = new ArrayList<>();
-        for (ScheduleSlot slot : freeSlots) {
-            if (!overlaps(slot.start(), slot.end(), reservedStart, reservedEnd)) {
-                remaining.add(slot);
-                continue;
-            }
-            if (reservedStart.isAfter(slot.start())) remaining.add(new ScheduleSlot(slot.start(), reservedStart));
-            if (slot.end().isAfter(reservedEnd)) remaining.add(new ScheduleSlot(reservedEnd, slot.end()));
-        }
-        remaining.sort(Comparator.comparing(ScheduleSlot::start));
-        freeSlots.clear();
-        freeSlots.addAll(remaining);
-    }
-
-    private boolean hasOverlapBlocks(List<KhoiThoiGian> blocks, OffsetDateTime start, OffsetDateTime end) {
-        return blocks.stream().anyMatch(block -> overlaps(block.getStartTime(), block.getEndTime(), start, end));
-    }
-
-    private boolean hasOverlapSlots(List<ScheduleSlot> slots, OffsetDateTime start, OffsetDateTime end) {
-        return slots.stream().anyMatch(slot -> overlaps(slot.start(), slot.end(), start, end));
-    }
-
     private boolean overlaps(OffsetDateTime firstStart, OffsetDateTime firstEnd,
                              OffsetDateTime secondStart, OffsetDateTime secondEnd) {
         return firstStart.isBefore(secondEnd) && firstEnd.isAfter(secondStart);
@@ -2500,41 +2589,437 @@ public class AiServiceImpl implements AiService {
                 .build();
     }
 
+    private boolean isEligibleDailyRoutine(
+            CongViec task,
+            LocalDate targetDate,
+            Map<Long, LocalDate> latestBlockDateByTaskId,
+            Map<String, Set<LocalDate>> datesByCore,
+            ZoneId zone) {
+        boolean explicitRecurring = Boolean.TRUE.equals(task.getIsRecurring());
+        if (explicitRecurring) {
+            String rule = task.getRecurrenceRule() != null
+                    ? task.getRecurrenceRule().trim().toUpperCase(Locale.ROOT)
+                    : "DAILY";
+            if ("WEEKDAYS".equals(rule)) {
+                DayOfWeek dow = targetDate.getDayOfWeek();
+                return dow != DayOfWeek.SATURDAY && dow != DayOfWeek.SUNDAY;
+            }
+            if ("WEEKLY".equals(rule)) {
+                LocalDate ref = latestBlockDateByTaskId.get(task.getId());
+                return ref == null || ref.getDayOfWeek() == targetDate.getDayOfWeek();
+            }
+            if ("MONTHLY".equals(rule)) {
+                LocalDate ref = latestBlockDateByTaskId.get(task.getId());
+                return ref == null || ref.getDayOfMonth() == targetDate.getDayOfMonth();
+            }
+            return true;
+        }
+
+        // Không xếp tự động các việc dự án / hạn chót một lần hoặc lịch hẹn cố định một lần
+        if (isFixedTask(task) || TaskStreakMatcher.hasOneOffProjectKeywords(task.getTitle(), task.getNote())) {
+            return false;
+        }
+
+        String core = TaskStreakMatcher.normalizeCoreTitle(task.getTitle(), task.getLocationName());
+        if (!core.isEmpty()) {
+            Set<LocalDate> activeDates = datesByCore.get(core);
+            if (activeDates != null && activeDates.size() >= 2) {
+                return true;
+            }
+        }
+        return TaskStreakMatcher.isDailyRoutineActivity(task.getTitle(), task.getLocationName());
+    }
+
+    private long computeOccupiedMinutesInWindow(
+            List<KhoiThoiGian> blocks,
+            OffsetDateTime dayStart,
+            OffsetDateTime dayEnd,
+            ScheduleSlot breakWindow) {
+        List<ScheduleSlot> intervals = new ArrayList<>();
+        for (KhoiThoiGian b : blocks) {
+            OffsetDateTime s = b.getStartTime().isAfter(dayStart) ? b.getStartTime() : dayStart;
+            OffsetDateTime e = b.getEndTime().isBefore(dayEnd) ? b.getEndTime() : dayEnd;
+            if (!e.isAfter(s)) continue;
+            if (breakWindow != null && overlaps(s, e, breakWindow.start(), breakWindow.end())) {
+                if (s.isBefore(breakWindow.start())) {
+                    intervals.add(new ScheduleSlot(s, breakWindow.start()));
+                }
+                if (e.isAfter(breakWindow.end())) {
+                    intervals.add(new ScheduleSlot(breakWindow.end(), e));
+                }
+            } else {
+                intervals.add(new ScheduleSlot(s, e));
+            }
+        }
+        if (intervals.isEmpty()) return 0;
+        intervals.sort(Comparator.comparing(ScheduleSlot::start));
+        long total = 0;
+        OffsetDateTime curStart = intervals.get(0).start();
+        OffsetDateTime curEnd = intervals.get(0).end();
+        for (int i = 1; i < intervals.size(); i++) {
+            ScheduleSlot next = intervals.get(i);
+            if (!next.start().isAfter(curEnd)) {
+                if (next.end().isAfter(curEnd)) curEnd = next.end();
+            } else {
+                total += Duration.between(curStart, curEnd).toMinutes();
+                curStart = next.start();
+                curEnd = next.end();
+            }
+        }
+        total += Duration.between(curStart, curEnd).toMinutes();
+        return total;
+    }
+
+    private record RoutineHistory30d(
+            Set<LocalDate> activeDates,
+            int completedCount,
+            Integer typicalHour,
+            Integer typicalDurationMinutes,
+            Set<DayOfWeek> weekdays) {}
+
+    private record AiAutoSchedulePlan(
+            String summary,
+            List<AutoScheduleDto.ScheduledTaskProposal> proposals,
+            int totalMinutes,
+            boolean pausedForBurnoutGuard,
+            String modelUsed) {}
+
+    private Map<String, RoutineHistory30d> build30DayRoutineHistory(
+            List<KhoiThoiGian> allActiveUserBlocks,
+            Map<Long, CongViec> candidateById,
+            LocalDate historyStart,
+            LocalDate historyEnd,
+            ZoneId zone) {
+        Map<String, Set<LocalDate>> datesMap = new HashMap<>();
+        Map<String, Integer> completedMap = new HashMap<>();
+        Map<String, List<Integer>> hoursMap = new HashMap<>();
+        Map<String, List<Integer>> durationsMap = new HashMap<>();
+        Map<String, Set<DayOfWeek>> dowMap = new HashMap<>();
+
+        for (KhoiThoiGian block : allActiveUserBlocks) {
+            if (Boolean.TRUE.equals(block.getIsLocked())) continue;
+            LocalDate bDate = block.getStartTime().atZoneSameInstant(zone).toLocalDate();
+            if (bDate.isBefore(historyStart) || bDate.isAfter(historyEnd)) continue;
+
+            CongViec task = block.getTaskId() != null ? candidateById.get(block.getTaskId()) : null;
+            if (task != null && Boolean.TRUE.equals(task.getIsLocked())) continue;
+
+            String title = task != null && task.getTitle() != null ? task.getTitle() : block.getTitle();
+            String loc = task != null && task.getLocationName() != null ? task.getLocationName() : block.getLocationName();
+            String core = TaskStreakMatcher.normalizeCoreTitle(title, loc);
+            if (core.isEmpty()) continue;
+
+            datesMap.computeIfAbsent(core, ignored -> new HashSet<>()).add(bDate);
+            dowMap.computeIfAbsent(core, ignored -> EnumSet.noneOf(DayOfWeek.class)).add(bDate.getDayOfWeek());
+            hoursMap.computeIfAbsent(core, ignored -> new ArrayList<>())
+                    .add(block.getStartTime().atZoneSameInstant(zone).getHour());
+            int dur = (int) Math.max(15, Math.min(90, Duration.between(block.getStartTime(), block.getEndTime()).toMinutes()));
+            durationsMap.computeIfAbsent(core, ignored -> new ArrayList<>()).add(dur);
+
+            boolean isDone = "COMPLETED".equalsIgnoreCase(block.getStatus())
+                    || (task != null && "COMPLETED".equalsIgnoreCase(task.getStatus()));
+            if (isDone) {
+                completedMap.merge(core, 1, Integer::sum);
+            }
+        }
+
+        Map<String, RoutineHistory30d> result = new HashMap<>();
+        for (Map.Entry<String, Set<LocalDate>> entry : datesMap.entrySet()) {
+            String core = entry.getKey();
+            List<Integer> hours = hoursMap.getOrDefault(core, List.of());
+            List<Integer> durs = durationsMap.getOrDefault(core, List.of());
+            Integer typicalHour = hours.isEmpty() ? null : medianInt(hours);
+            Integer typicalDur = durs.isEmpty() ? null : medianInt(durs);
+            result.put(core, new RoutineHistory30d(
+                    entry.getValue(),
+                    completedMap.getOrDefault(core, 0),
+                    typicalHour,
+                    typicalDur,
+                    dowMap.getOrDefault(core, EnumSet.noneOf(DayOfWeek.class))));
+        }
+        return result;
+    }
+
+    private int medianInt(List<Integer> values) {
+        List<Integer> sorted = new ArrayList<>(values);
+        Collections.sort(sorted);
+        return sorted.get(sorted.size() / 2);
+    }
+
+    private int findContainingFreeSlotIndex(List<ScheduleSlot> freeSlots, OffsetDateTime start, OffsetDateTime end) {
+        for (int i = 0; i < freeSlots.size(); i++) {
+            ScheduleSlot slot = freeSlots.get(i);
+            if (!start.isBefore(slot.start()) && !end.isAfter(slot.end())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private AiAutoSchedulePlan planDailyRoutinesWithGeminiAi(
+            CaiDatNguoiDung pref,
+            LocalDate targetDate,
+            boolean isWeekend,
+            ZoneId zone,
+            List<CongViec> eligibleRoutines,
+            Map<String, RoutineHistory30d> history30dByCore,
+            Map<Long, String> categoryTypesById,
+            List<ScheduleSlot> freeSlots,
+            OffsetDateTime dayStart,
+            int effectiveBuffer,
+            int recoveryBuffer,
+            int maxRoutineCount,
+            long remainingBurnoutBudget,
+            long existingOccupiedMinutes) {
+        try {
+            boolean english = RequestLanguageResolver.resolveIsEnglish(null, pref);
+            DateTimeFormatter hmFmt = DateTimeFormatter.ofPattern("HH:mm");
+            String slotsDesc = freeSlots.stream()
+                    .map(s -> s.start().atZoneSameInstant(zone).format(hmFmt) + "-" + s.end().atZoneSameInstant(zone).format(hmFmt))
+                    .collect(Collectors.joining(", "));
+
+            StringBuilder candidatesDesc = new StringBuilder();
+            int limit = Math.min(eligibleRoutines.size(), 15);
+            for (int i = 0; i < limit; i++) {
+                CongViec t = eligibleRoutines.get(i);
+                String core = TaskStreakMatcher.normalizeCoreTitle(t.getTitle(), t.getLocationName());
+                RoutineHistory30d h = history30dByCore.get(core);
+                int dur = resolveRoutineDurationMinutes(t, h);
+                String cat = t.getCategoryId() != null ? categoryTypesById.getOrDefault(t.getCategoryId(), "WORK") : "WORK";
+                String histInfo = h != null
+                        ? String.format("30d_days=%d, completed=%d, typical_hour=%s, weekdays=%s",
+                                h.activeDates().size(), h.completedCount(),
+                                h.typicalHour() != null ? String.format("%02d:00", h.typicalHour()) : "unknown",
+                                h.weekdays().stream().map(d -> d.name().substring(0, 3)).collect(Collectors.joining(",")))
+                        : "30d_days=0";
+                candidatesDesc.append(String.format(
+                        "- taskId=%d | title=\"%s\" | cat=%s | recurring=%s(%s) | dur=%dmin | %s\n",
+                        t.getId(),
+                        t.getTitle() != null ? t.getTitle().replace("\"", "'") : "",
+                        cat,
+                        Boolean.TRUE.equals(t.getIsRecurring()),
+                        t.getRecurrenceRule() != null ? t.getRecurrenceRule() : "NONE",
+                        dur,
+                        histInfo));
+            }
+
+            String systemPrompt = english
+                    ? """
+                      You are SmartTask AI, a personal routine & anti-burnout scheduler.
+                      Analyze the user's past 30 days of habit/routine history and pick a realistic, sustainable set of DAILY ROUTINES for the target day.
+                      STRICT RULES:
+                      1. Schedule ONLY from the provided candidate taskIds (never invent taskIds).
+                      2. Respect anti-burnout limits: max %d routines, max %d total added minutes, at least %d minutes gap between sessions (%d min after 2 sessions or >=60m session).
+                      3. Every slot MUST fit strictly inside one of the provided open time windows (HH:mm).
+                      4. Prefer the user's 30-day typical_hour and matching weekday habits; skip routines that look unsuited for this weekday or would overload the day.
+                      5. Respond in concise natural English as strict JSON ONLY:
+                         {"summary":"1-2 concise sentences explaining the 30-day habit analysis & workload balance","schedule":[{"taskId":123,"startTime":"07:00","endTime":"07:45","rationale":"1 concise sentence referencing 30-day habit pattern or energy balance"}]}
+                      """.formatted(maxRoutineCount, remainingBurnoutBudget, effectiveBuffer, recoveryBuffer)
+                    : """
+                      Bạn là SmartTask AI, chuyên gia lập lịch thói quen thường ngày và phòng chống quá tải (anti-burnout).
+                      Hãy phân tích lịch sử 30 ngày gần nhất của người dùng và chọn lịch trình HOẠT ĐỘNG THƯỜNG NGÀY thật hợp lý, bền bỉ cho ngày mục tiêu.
+                      QUY TẮC BẮT BUỘC:
+                      1. CHỈ chọn từ danh sách taskId ứng viên được cung cấp (tuyệt đối không bịa taskId).
+                      2. Tuân thủ nghiêm giới hạn chống đuối việc: tối đa %d hoạt động, tổng thời lượng thêm tối đa %d phút, nghỉ tối thiểu %d phút giữa các phiên (%d phút sau mỗi 2 phiên hoặc phiên >=60p).
+                      3. Mọi khung giờ (HH:mm) BẮT BUỘC nằm trọn trong các khoảng trống khả dụng đã cho.
+                      4. Ưu tiên giờ quen làm (typical_hour) và thói quen theo thứ trong 30 ngày qua; không nhồi nhét nếu ngày đã bận.
+                      5. Trả lời hoàn toàn bằng tiếng Việt tự nhiên dưới dạng JSON thuần duy nhất:
+                         {"summary":"1-2 câu súc tích giải thích phân tích lịch sử 30 ngày qua & cân bằng tải","schedule":[{"taskId":123,"startTime":"07:00","endTime":"07:45","rationale":"1 câu ngắn gọn nêu lý do theo thói quen 30 ngày qua hoặc cân bằng năng lượng"}]}
+                      """.formatted(maxRoutineCount, remainingBurnoutBudget, effectiveBuffer, recoveryBuffer);
+
+            String userPrompt = String.format(
+                    "Target date: %s (%s, weekend=%s)\nAlready occupied today: %d min\nOpen windows: %s\nAnti-burnout cap: max %d routines, max %d added min\n\nEligible daily routines with 30-day history:\n%s",
+                    targetDate, targetDate.getDayOfWeek(), isWeekend,
+                    existingOccupiedMinutes, slotsDesc, maxRoutineCount, remainingBurnoutBudget, candidatesDesc);
+
+            Optional<GeminiApiClient.GeneratedContent> aiRespOpt = geminiApiClient.generateJson(
+                    GeminiApiClient.AiTask.GENERAL, systemPrompt, userPrompt);
+            if (aiRespOpt.isEmpty() || aiRespOpt.get().text() == null || aiRespOpt.get().text().isBlank()) {
+                return null;
+            }
+
+            String rawJson = GeminiApiClient.extractJsonString(aiRespOpt.get().text());
+            JsonNode root = objectMapper.readTree(rawJson);
+            JsonNode scheduleNode = root.path("schedule");
+            if (!scheduleNode.isArray()) {
+                return null;
+            }
+
+            Map<Long, CongViec> eligibleById = eligibleRoutines.stream()
+                    .filter(t -> t.getId() != null)
+                    .collect(Collectors.toMap(CongViec::getId, t -> t, (a, b) -> a));
+            List<ScheduleSlot> workingSlots = new ArrayList<>(freeSlots);
+            List<AutoScheduleDto.ScheduledTaskProposal> accepted = new ArrayList<>();
+            Set<Long> usedIds = new HashSet<>();
+            int totalMins = 0;
+            boolean paused = false;
+
+            for (JsonNode item : scheduleNode) {
+                if (accepted.size() >= maxRoutineCount) {
+                    paused = true;
+                    break;
+                }
+                long tid = item.path("taskId").asLong(-1);
+                CongViec task = eligibleById.get(tid);
+                if (task == null || usedIds.contains(tid) || workingSlots.isEmpty()) continue;
+
+                String startStr = item.path("startTime").asString("").trim();
+                String endStr = item.path("endTime").asString("").trim();
+                String core = TaskStreakMatcher.normalizeCoreTitle(task.getTitle(), task.getLocationName());
+                RoutineHistory30d h30 = history30dByCore.get(core);
+                int fallbackDur = resolveRoutineDurationMinutes(task, h30);
+
+                OffsetDateTime chosenStart = null;
+                OffsetDateTime chosenEnd = null;
+                int chosenSlotIdx = -1;
+                int duration = fallbackDur;
+
+                try {
+                    if (!startStr.isEmpty() && !endStr.isEmpty()) {
+                        LocalTime ltStart = LocalTime.parse(startStr);
+                        LocalTime ltEnd = LocalTime.parse(endStr);
+                        if (ltEnd.isAfter(ltStart)) {
+                            int parsedDur = (int) Duration.between(ltStart, ltEnd).toMinutes();
+                            if (parsedDur >= 15 && parsedDur <= 90) {
+                                OffsetDateTime s = targetDate.atTime(ltStart).atZone(zone).toOffsetDateTime();
+                                OffsetDateTime e = targetDate.atTime(ltEnd).atZone(zone).toOffsetDateTime();
+                                int idx = findContainingFreeSlotIndex(workingSlots, s, e);
+                                if (idx >= 0) {
+                                    chosenStart = s;
+                                    chosenEnd = e;
+                                    chosenSlotIdx = idx;
+                                    duration = parsedDur;
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Fall through to nearest valid free slot below
+                }
+
+                if (chosenSlotIdx < 0) {
+                    ScheduleSlotOptimizer.TaskRequirement req = new ScheduleSlotOptimizer.TaskRequirement(
+                            fallbackDur, null, null, resolveUrgencyWeight(task, targetDate, zone));
+                    List<ScheduleSlotOptimizer.Slot> optSlots = workingSlots.stream()
+                            .map(sl -> new ScheduleSlotOptimizer.Slot(sl.start(), sl.end()))
+                            .toList();
+                    ScheduleSlotOptimizer.Choice choice = ScheduleSlotOptimizer.findBestSlot(
+                            optSlots, req, dayStart, effectiveBuffer);
+                    if (choice == null) continue;
+                    chosenStart = choice.start();
+                    chosenEnd = chosenStart.plusMinutes(fallbackDur);
+                    chosenSlotIdx = choice.slotIndex();
+                    duration = fallbackDur;
+                }
+
+                if (totalMins + duration > remainingBurnoutBudget) {
+                    paused = true;
+                    continue;
+                }
+
+                String rationale = item.path("rationale").asString("").trim();
+                if (rationale.isEmpty()) {
+                    rationale = buildRoutineRationale(task, chosenStart, zone, false, null, null, null, chosenEnd);
+                }
+
+                usedIds.add(tid);
+                accepted.add(buildScheduleProposal(task, chosenStart, chosenEnd, categoryTypesById, rationale));
+                totalMins += duration;
+                int appliedBuffer = (accepted.size() % 2 == 0 || duration >= 60) ? recoveryBuffer : effectiveBuffer;
+                reserveSlot(workingSlots, chosenSlotIdx, chosenStart, chosenEnd, appliedBuffer);
+            }
+
+            if (accepted.isEmpty()) {
+                return null;
+            }
+            if (eligibleRoutines.size() > accepted.size() && (accepted.size() >= maxRoutineCount || totalMins + 30 > remainingBurnoutBudget)) {
+                paused = true;
+            }
+            String aiSummary = root.path("summary").asString("").trim();
+            return new AiAutoSchedulePlan(
+                    aiSummary.isEmpty() ? null : aiSummary,
+                    accepted,
+                    totalMins,
+                    paused,
+                    aiRespOpt.get().model());
+        } catch (Exception ex) {
+            log.warn("Gemini AI auto-schedule fallback sang bo toi uu 30 ngay: {}", ex.getMessage());
+            return null;
+        }
+    }
+
+    private int resolveRoutineDurationMinutes(CongViec task, RoutineHistory30d history) {
+        if (history != null && history.typicalDurationMinutes() != null
+                && history.typicalDurationMinutes() >= 15 && history.typicalDurationMinutes() <= 90) {
+            return history.typicalDurationMinutes();
+        }
+        Integer configured = task.getEstimatedDurationMinutes();
+        if (configured == null || configured <= 0) return 45;
+        if (configured < 15) return 15;
+        if (configured > 90) return 60;
+        return configured;
+    }
+
+    private String buildRoutineRationale(
+            CongViec task,
+            OffsetDateTime slotStart,
+            ZoneId zone,
+            boolean usedLearnedWindow,
+            Integer learnedHour,
+            ScheduleSlot preferredWindow,
+            ScheduleSlot peakWindow,
+            OffsetDateTime slotEnd) {
+        int hour = slotStart.atZoneSameInstant(zone).getHour();
+        String timeOfDay = (hour < 12) ? "buổi sáng" : (hour < 17) ? "buổi chiều" : "buổi tối";
+        StringBuilder sb = new StringBuilder();
+        if (Boolean.TRUE.equals(task.getIsRecurring())) {
+            sb.append("Duy trì thói quen định kỳ vào khung ").append(timeOfDay).append(".");
+        } else {
+            sb.append("Xếp hoạt động thường ngày vào khung ").append(timeOfDay).append(" cân bằng tải.");
+        }
+        if (usedLearnedWindow && preferredWindow != null && !slotStart.isBefore(preferredWindow.start())
+                && slotEnd.compareTo(preferredWindow.end()) <= 0) {
+            sb.append(String.format(" Khớp thói quen lịch sử AI (~%02d:00).", learnedHour));
+        } else if (isFocusTask(task) && peakWindow != null && !slotStart.isBefore(peakWindow.start())
+                && slotEnd.compareTo(peakWindow.end()) <= 0) {
+            sb.append(" Ưu tiên khung giờ hiệu suất cao đã cài đặt.");
+        }
+        return sb.toString();
+    }
+
+    private String buildRoutineScheduleSummary(
+            LocalDate date,
+            boolean workDay,
+            boolean weekendLeisureMode,
+            int scheduledCount,
+            int totalMinutes,
+            int remainingCount,
+            int bufferMinutes,
+            boolean pausedForBurnoutGuard) {
+        String dateText = date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"));
+        if (!workDay && !weekendLeisureMode) {
+            return String.format("Ngày %s không nằm trong ngày làm việc đã cài đặt và tùy chọn cuối tuần đang tắt, nên chưa xếp thêm hoạt động thường ngày.", dateText);
+        }
+        if (scheduledCount == 0) {
+            if (pausedForBurnoutGuard) {
+                return String.format("Lịch ngày %s đã đủ tải nên AI không xếp thêm hoạt động thường ngày để tránh quá sức.", dateText);
+            }
+            return String.format("Không còn hoạt động thường ngày nào cần xếp thêm cho ngày %s (các thói quen đã có lịch hoặc chưa có thói quen lặp lại).", dateText);
+        }
+        if (pausedForBurnoutGuard && remainingCount > 0) {
+            return String.format("Đã xếp %d hoạt động thường ngày (%d phút) cho ngày %s với khoảng nghỉ tối thiểu %d phút; tạm dừng xếp thêm %d hoạt động để tránh quá sức.",
+                    scheduledCount, totalMinutes, dateText, bufferMinutes, remainingCount);
+        }
+        return String.format("Đã xếp %d hoạt động thường ngày (%d phút) cho ngày %s với khoảng nghỉ tối thiểu %d phút giữa các phiên để giữ nhịp bền bỉ.",
+                scheduledCount, totalMinutes, dateText, bufferMinutes);
+    }
+
     private String normalizeCategoryType(String categoryName) {
         String normalized = categoryName != null ? categoryName.trim().toLowerCase(Locale.ROOT) : "";
         if (normalized.contains("học") || normalized.contains("study")) return "STUDY";
         if (normalized.contains("sức khỏe") || normalized.contains("health")) return "HEALTH";
         if (normalized.contains("giải trí") || normalized.contains("entertainment")) return "ENTERTAINMENT";
         return "WORK";
-    }
-
-    private String buildScheduleSummary(
-            LocalDate date,
-            boolean workDay,
-            boolean weekendLeisureMode,
-            int scheduledCount,
-            int remainingCount,
-            int bufferMinutes,
-            CaiDatNguoiDung preference) {
-        String dateText = date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"));
-        if (weekendLeisureMode) {
-            return String.format("Cuối tuần (%s): đã xếp %d hoạt động cá nhân, sức khỏe hoặc giải trí theo khoảng nghỉ %d phút; còn %d việc chưa có khung phù hợp.",
-                    dateText, scheduledCount, bufferMinutes, remainingCount);
-        }
-        if (!workDay) {
-            return String.format("Ngày %s không nằm trong ngày làm việc đã cài đặt. Lịch cố định được giữ nguyên; không xếp thêm việc linh hoạt.", dateText);
-        }
-        String rawPeak = preference != null && preference.getPeakProductivityTime() != null
-                ? preference.getPeakProductivityTime().trim().toUpperCase(Locale.ROOT)
-                : "MORNING";
-        String peak = switch (rawPeak) {
-            case "AFTERNOON" -> "buổi chiều";
-            case "EVENING" -> "buổi tối";
-            case "ALL_DAY" -> "cả ngày";
-            default -> "buổi sáng";
-        };
-        return String.format("Đã xếp %d việc cho ngày %s theo hạn chót, mức ưu tiên và ma trận Eisenhower; việc cần tập trung được ưu tiên vào khung hiệu suất cao (%s). Đã chừa %d phút giữa các phiên; còn %d việc chưa có khung phù hợp.",
-                scheduledCount, dateText, peak, bufferMinutes, remainingCount);
     }
 
     private int getQuadrantRank(String quadrant, String priority) {
@@ -2555,30 +3040,6 @@ public class AiServiceImpl implements AiService {
         if ("HIGH".equalsIgnoreCase(priority)) return 2;
         if ("LOW".equalsIgnoreCase(priority)) return 4;
         return 2;
-    }
-
-    private String generateRationale(CongViec task, OffsetDateTime slot, ZoneId zone) {
-        String quad = task.getEisenhowerQuadrant() != null ? task.getEisenhowerQuadrant().toUpperCase() : "SCHEDULE";
-        int hour = slot.getHour();
-        String timeOfDay = (hour < 12) ? "buổi sáng" : (hour < 17) ? "buổi chiều" : "buổi tối";
-        String rationale = switch (quad) {
-            case "DO_FIRST" -> "Ưu tiên đầu ngày cho việc khẩn cấp và quan trọng (Q1).";
-            case "SCHEDULE" -> "Dành khung " + timeOfDay + " cho việc quan trọng cần lên lịch (Q2).";
-            case "DELEGATE" -> "Xếp việc Q3 sau các nhiệm vụ ưu tiên cao.";
-            case "DONT_DO" -> "Xếp việc Q4 sau khi đã phân bổ các nhiệm vụ ưu tiên hơn.";
-            default -> "Xếp theo mức ưu tiên và khung giờ còn trống.";
-        };
-        if ("URGENT".equalsIgnoreCase(task.getPriority())) {
-            rationale += " Mức ưu tiên khẩn cấp.";
-        } else if ("HIGH".equalsIgnoreCase(task.getPriority())) {
-            rationale += " Mức ưu tiên cao.";
-        }
-        if (task.getDueDate() != null) {
-            String deadline = task.getDueDate().atZoneSameInstant(zone)
-                    .format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"));
-            rationale += " Hạn chót: " + deadline + ".";
-        }
-        return rationale;
     }
 
     @Override

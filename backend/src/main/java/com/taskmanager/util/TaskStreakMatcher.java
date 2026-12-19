@@ -364,6 +364,53 @@ public final class TaskStreakMatcher {
         return null;
     }
 
+    private static final Set<String> DAILY_ROUTINE_CANONICALS = Set.of(
+            "gym", "chaybo", "dibo", "dapxe", "boiloi", "docsach",
+            "tienganh", "ielts", "toeic", "hocbai", "thien", "yoga",
+            "theduc", "nhatky", "uongnuoc", "ngusom", "laptrinh",
+            "caulong", "bongda", "bongban", "bongro", "bongchuyen", "pickleball", "tennis"
+    );
+
+    private static final List<String> ONE_OFF_PROJECT_PHRASES = List.of(
+            "deadline", "han chot", "bao ve", "ky thi", "di thi", "bai thi",
+            "kiem tra", "fix bug", "sua loi", "su co", "hop khan", "phong van",
+            "interview", "hop dong", "dong hoc phi", "thanh toan", "nop bao cao",
+            "nop bai", "nop do an", "luan van", "do an", "khach hang", "thuyet trinh"
+    );
+
+    /**
+     * Kiểm tra tiêu đề có thuộc nhóm hoạt động thường ngày / thói quen lành mạnh chuẩn hóa hay không.
+     */
+    public static boolean isDailyRoutineActivity(String title, String locationName) {
+        String core = normalizeCoreTitle(title, locationName);
+        if (isTooGenericOrShort(core)) {
+            return false;
+        }
+        List<String> tokens = meaningfulTokens(core);
+        if (tokens.isEmpty() || tokens.size() > 4) {
+            return false;
+        }
+        return DAILY_ROUTINE_CANONICALS.contains(tokens.get(0));
+    }
+
+    /**
+     * Nhận diện công việc dự án / hạn chót một lần (không nên tự động nhồi vào lịch thường ngày).
+     */
+    public static boolean hasOneOffProjectKeywords(String title, String note) {
+        String combined = stripDiacritics((title == null ? "" : title) + " " + (note == null ? "" : note));
+        String cleaned = collapseSpaces(NON_ALNUM.matcher(combined).replaceAll(" "));
+        if (cleaned.isEmpty()) {
+            return false;
+        }
+        String padded = " " + cleaned + " ";
+        for (String phrase : ONE_OFF_PROJECT_PHRASES) {
+            if (padded.contains(" " + phrase + " ")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean containsAnyToken(String padded, String... phrases) {
         for (String phrase : phrases) {
             if (padded.contains(" " + phrase + " ")) {
