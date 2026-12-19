@@ -14,4 +14,5 @@ public class AiParseTaskRequest {
     private String currentDateTime; // Chuỗi ISO-8601 từ client, ví dụ: "2026-10-17T14:50:00+07:00"
     private Long workspaceId;
     private Long userId;
+    private String language;
 }

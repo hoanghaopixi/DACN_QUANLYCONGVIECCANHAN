@@ -261,6 +261,17 @@ app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://loc
 | | `DELETE /api/notes/{id}` | Xóa mềm ghi chú |
 | | `PATCH /api/notes/{id}/pin` | Bật/tắt ghim ghi chú |
 | | `PATCH /api/notes/{id}/lock` | Bật/tắt khóa riêng tư ghi chú |
+| **Locations** | `POST /api/locations/nearby` | Tìm tối đa 10 địa điểm thực tế gần nhất theo lịch trình |
+| | `GET /api/locations/reverse` | Quy đổi tọa độ `(lat, lng)` sang địa danh thật tiếng Việt (Nominatim/ArcGIS/BigDataCloud) |
+| | `GET /api/locations/geocode` | Quy đổi tên khu vực/địa chỉ sang tọa độ GPS & địa danh thật |
+| | `GET /api/locations/network-locate` | Định vị mạng thực tế cho máy bàn không có GPS khi người dùng đã cấp quyền |
+| | `POST /api/locations/record-visit` | Lưu lịch sử & tần suất địa điểm người dùng hay ghé |
+| **Admin** | `GET /api/admin/overview` | Thống kê tổng quan hệ thống (tài khoản, phiên, công việc, AI 24h) |
+| | `GET /api/admin/users` | Quản lý danh sách người dùng, khóa/mở, phân quyền, thu hồi phiên |
+| | `GET /api/admin/activity-logs` | Theo dõi & dọn nhật ký hoạt động hệ thống |
+| | `GET /api/admin/ai/stats` | Giám sát tình trạng xoay vòng model AI & nhật ký AI |
+| | `GET /api/admin/storage` | Kiểm tra dung lượng & dọn media mồ côi |
+| | `GET/PUT /api/admin/settings` | Cấu hình hệ thống & thông báo toàn hệ thống (`broadcast`) |
 
 ---
 

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { useLanguage } from '../i18n/LanguageContext';
 import {
   Sparkles, Mic, MicOff, ArrowUp, Calendar as CalendarIcon,
   Flag, AlertTriangle, BookOpen, ExternalLink, Loader2, CheckCircle2, Clock,
@@ -22,6 +23,20 @@ import Time24Input from './Time24Input';
 import HoverSelect from './HoverSelect';
 import { formatApiErrorMessage } from '../utils/apiErrorHandler';
 import './AIAssistantPanel.css';
+
+const EMPTY_TEAM_WORKSPACES: TeamWorkspaceSummary[] = [];
+
+type Translate = (vi: string, en: string) => string;
+type UiMessage = { render: (tr: Translate, isEnglish: boolean) => string };
+
+const englishProposalDate = new Intl.DateTimeFormat('en-US', {
+  weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+});
+
+function formatEnglishDate(iso: string): string {
+  const date = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
+  return Number.isNaN(date.getTime()) ? '' : englishProposalDate.format(date);
+}
 
 interface AIAssistantPanelProps {
   onScheduleTask: (newTask: Partial<TimeBlock>) => Promise<any> | void;
@@ -46,7 +61,7 @@ export default function AIAssistantPanel({
   currentDate: _currentDate,
   scope = 'PERSONAL',
   teamWorkspace = null,
-  teamWorkspaces = [],
+  teamWorkspaces = EMPTY_TEAM_WORKSPACES,
   onTeamWorkspaceUpdated,
   activeWorkspace,
   onShowToast,
@@ -56,10 +71,16 @@ export default function AIAssistantPanel({
   isCollapsed = false,
   onToggleCollapse,
 }: AIAssistantPanelProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
+  const isEnglishRef = useRef(isEnglish);
+  isEnglishRef.current = isEnglish;
+  const trCurrent = (vi: string, en: string) => isEnglishRef.current ? en : vi;
   const isTeamMode = scope === 'TEAM';
   const [inputText, setInputText] = useState('');
   const [isListening, setIsListening] = useState(false);
-  const [speechError, setSpeechError] = useState<string | null>(null);
+  const [speechLocale, setSpeechLocale] = useState('vi-VN');
+  const [speechError, setSpeechError] = useState<UiMessage | null>(null);
   const [isFocused, setIsFocused] = useState(false);
 
   // AI Privacy & Workspace Permission State
@@ -121,7 +142,7 @@ export default function AIAssistantPanel({
   const handleToggleTeamAiPermission = async () => {
     if (!teamWorkspace || isUnlockingAi) return;
     if (!canManageTeamAi) {
-      onShowToast?.('Chỉ Trưởng nhóm hoặc Phó nhóm mới có thể thay đổi quyền AI của nhóm.');
+      onShowToast?.(trCurrent('Chỉ Trưởng nhóm hoặc Phó nhóm mới có thể thay đổi quyền AI của nhóm.', "Only the team owner or an admin can change team AI permissions."));
       return;
     }
     const next = !teamAiAllowedLocal;
@@ -133,19 +154,19 @@ export default function AIAssistantPanel({
       onTeamWorkspaceUpdated?.(updated);
       onShowToast?.(
         next
-          ? `Đã mở quyền Trợ lý AI cho nhóm "${teamWorkspace.name}".`
-          : `Đã khóa quyền Trợ lý AI đối với nhóm "${teamWorkspace.name}".`
+          ? trCurrent(`Đã mở quyền Trợ lý AI cho nhóm "${teamWorkspace.name}".`, `AI access enabled for team "${teamWorkspace.name}".`)
+          : trCurrent(`Đã khóa quyền Trợ lý AI đối với nhóm "${teamWorkspace.name}".`, `AI access disabled for team "${teamWorkspace.name}".`)
       );
     } catch {
       setTeamAiAllowedLocal(!next);
-      onShowToast?.('Không thể cập nhật quyền AI của nhóm lúc này.');
+      onShowToast?.(trCurrent('Không thể cập nhật quyền AI của nhóm lúc này.', "Could not update team AI permissions right now."));
     } finally {
       setIsUnlockingAi(false);
     }
   };
 
   // AI response state
-  const [parsedTask, setParsedTask] = useState<AiParseTaskResponse | null>(null);
+  const [parsedTask, setParsedTask] = useState<(AiParseTaskResponse & { lockedWorkspaceName?: string }) | null>(null);
   const [pendingTeamIssues, setPendingTeamIssues] = useState<TeamAiProposedIssue[]>([]);
   const [noteSummary, setNoteSummary] = useState<AiNoteSummaryResponse | null>(null);
   const [noteSummaryOpen, setNoteSummaryOpen] = useState(false);
@@ -155,14 +176,13 @@ export default function AIAssistantPanel({
   );
   const [isLoading, setIsLoading] = useState(false);
   const [thinkingStep, setThinkingStep] = useState(0); // 0, 1, 2
-  const [apiError, setApiError] = useState<string | null>(null);
+  const [apiError, setApiError] = useState<UiMessage | null>(null);
   const [isConfirmed, setIsConfirmed] = useState(false);
   const [createdTask, setCreatedTask] = useState<{ id: number; title: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [offHoursPendingConfirm, setOffHoursPendingConfirm] = useState<{
     useAlternative: boolean;
-    reason: string;
-    promptMessage: string;
+    reasonForLanguage: (isEnglish: boolean) => string;
   } | null>(null);
   const [autoSchedule, setAutoSchedule] = useState<boolean>(() => {
     try {
@@ -201,7 +221,7 @@ export default function AIAssistantPanel({
     window.addEventListener('smarttask:ai-prefs-changed', syncAutoSchedule);
     return () => window.removeEventListener('smarttask:ai-prefs-changed', syncAutoSchedule);
   }, []);
-  const [justCompletedToast, setJustCompletedToast] = useState<string | null>(null);
+  const [justCompletedToast, setJustCompletedToast] = useState<UiMessage | null>(null);
   const [scheduleFiles, setScheduleFiles] = useState<File[]>([]);
   const [scheduleImagePreviews, setScheduleImagePreviews] = useState<Array<{ file: File; url: string }>>([]);
   const [activeImagePreview, setActiveImagePreview] = useState<string | null>(null);
@@ -217,7 +237,7 @@ export default function AIAssistantPanel({
   const [scheduleActions, setScheduleActions] = useState<Record<string, 'IMPORT' | 'SKIP' | 'REPLACE' | 'MOVE_EXISTING'>>({});
   const [scheduleImportLoading, setScheduleImportLoading] = useState(false);
   const [scheduleApplyLoading, setScheduleApplyLoading] = useState(false);
-  const [scheduleImportError, setScheduleImportError] = useState<string | null>(null);
+  const [scheduleImportError, setScheduleImportError] = useState<UiMessage | null>(null);
   const scheduleFileInputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const expandedShellRef = useRef<HTMLDivElement>(null);
@@ -299,20 +319,20 @@ export default function AIAssistantPanel({
     if (!incoming.length) return;
     const combined = [...scheduleFiles, ...incoming];
     if (combined.length > 5) {
-      setScheduleImportError('Mỗi lần có thể đính kèm tối đa 5 tệp.');
+      setScheduleImportError({ render: (tr) => tr('Mỗi lần có thể đính kèm tối đa 5 tệp.', "You can attach up to 5 files at a time.") });
       return;
     }
     if (combined.some((file) => file.size > 10 * 1024 * 1024)) {
-      setScheduleImportError('Mỗi tệp không được vượt quá 10 MB.');
+      setScheduleImportError({ render: (tr) => tr('Mỗi tệp không được vượt quá 10 MB.', "Each file must be 10 MB or smaller.") });
       return;
     }
     if (combined.reduce((sum, file) => sum + file.size, 0) > 20 * 1024 * 1024) {
-      setScheduleImportError('Tổng dung lượng tệp không được vượt quá 20 MB.');
+      setScheduleImportError({ render: (tr) => tr('Tổng dung lượng tệp không được vượt quá 20 MB.', "Attachments must be 20 MB or smaller in total.") });
       return;
     }
     const multimodalCount = combined.filter(isMultimodalAttachment).length;
     if (multimodalCount !== combined.length && combined.length > 1) {
-      setScheduleImportError('Có thể ghép nhiều ảnh/PDF, hoặc đính kèm một tệp DOCX/XLSX/TXT riêng.');
+      setScheduleImportError({ render: (tr) => tr('Có thể ghép nhiều ảnh/PDF, hoặc đính kèm một tệp DOCX/XLSX/TXT riêng.', "Attach multiple images or PDFs, or a single DOCX, XLSX, or TXT file on its own.") });
       return;
     }
     setScheduleFiles(combined);
@@ -386,7 +406,7 @@ export default function AIAssistantPanel({
           const curEnd = new Date(entry.endTime);
           const curStartHHMM = `${String(curStart.getHours()).padStart(2, '0')}:${String(curStart.getMinutes()).padStart(2, '0')}`;
           if (!isValidTimeRange(curStartHHMM, val)) {
-            onShowToast?.('⚠️ Giờ kết thúc phải lớn hơn giờ bắt đầu.');
+            onShowToast?.(trCurrent('⚠️ Giờ kết thúc phải lớn hơn giờ bắt đầu.', "⚠️ End time must be after start time."));
             return entry;
           }
           const y = curEnd.getFullYear();
@@ -421,7 +441,7 @@ export default function AIAssistantPanel({
     const newKey = `manual-${Date.now()}`;
     const newEntry = {
       key: newKey,
-      title: 'Môn học mới',
+      title: tr('Môn học mới', "New class"),
       startTime: `${y}-${m}-${d}T07:30:00+07:00`,
       endTime: `${y}-${m}-${d}T11:40:00+07:00`,
       note: '',
@@ -432,7 +452,7 @@ export default function AIAssistantPanel({
       if (!prev) {
         return {
           entries: [newEntry],
-          sourceName: 'Thủ công',
+          sourceName: trCurrent('Thủ công', 'Manual'),
           message: 'Đã thêm mục lịch mới',
           modelUsed: 'manual',
         };
@@ -464,7 +484,7 @@ export default function AIAssistantPanel({
     if (!scheduleFiles.length || scheduleImportLoading) return;
     if (isTeamMode) {
       if (!teamWorkspace) {
-        setScheduleImportError('Hãy tạo hoặc tham gia một không gian nhóm trước khi phân tích tệp.');
+        setScheduleImportError({ render: (tr) => tr('Hãy tạo hoặc tham gia một không gian nhóm trước khi phân tích tệp.', "Create or join a team workspace before analyzing a file.") });
         return;
       }
       setScheduleImportLoading(true);
@@ -503,17 +523,19 @@ export default function AIAssistantPanel({
             setInputText('');
             setActiveImagePreview(null);
             if (scheduleFileInputRef.current) scheduleFileInputRef.current.value = '';
-            onShowToast?.(`Đã tự động thêm ${preview.entries.length} công việc vào nhóm "${teamWorkspace.name}".`);
+            onShowToast?.(trCurrent(`Đã tự động thêm ${preview.entries.length} công việc vào nhóm "${teamWorkspace.name}".`, `Automatically added ${preview.entries.length} ${preview.entries.length === 1 ? 'task' : 'tasks'} to team "${teamWorkspace.name}".`));
             return;
           } catch (autoErr: any) {
             console.error('Lỗi khi tự động thêm việc nhóm từ tệp:', autoErr);
-            setScheduleImportError(formatApiErrorMessage(autoErr, 'Không thể tự động thêm công việc vào nhóm.'));
+            setScheduleImportError({ render: (tr) => formatApiErrorMessage(autoErr, tr('Không thể tự động thêm công việc vào nhóm.', "Could not automatically add tasks to the team.")) });
           } finally {
             setScheduleApplyLoading(false);
           }
         }
       } catch (error: any) {
-        setScheduleImportError(error?.response?.data?.message || 'Không thể phân tích tệp. Hãy thử ảnh rõ hơn hoặc tệp khác.');
+        setScheduleImportError({ render: (_tr, english) => english
+          ? formatApiErrorMessage(error, 'Could not analyze the file. Try a clearer image or a different file.')
+          : error?.response?.data?.message || 'Không thể phân tích tệp. Hãy thử ảnh rõ hơn hoặc tệp khác.' });
       } finally {
         setScheduleImportLoading(false);
       }
@@ -523,11 +545,11 @@ export default function AIAssistantPanel({
     if (!isCurrentWsAllowed) return;
     const targetWorkspaceId = activeWorkspace?.id ?? workspaces[0]?.id;
     if (!targetWorkspaceId) {
-      setScheduleImportError('Tài khoản chưa có không gian làm việc để lưu lịch.');
+      setScheduleImportError({ render: (tr) => tr('Tài khoản chưa có không gian làm việc để lưu lịch.', "Your account has no workspace to save the schedule to.") });
       return;
     }
     if (!aiPrivacyService.isWorkspaceAllowed(targetWorkspaceId, workspaces)) {
-      setScheduleImportError('Không gian làm việc đích đang khóa quyền với AI.');
+      setScheduleImportError({ render: (tr) => tr('Không gian làm việc đích đang khóa quyền với AI.', "AI access is disabled for the destination workspace.") });
       return;
     }
     setScheduleImportLoading(true);
@@ -568,12 +590,12 @@ export default function AIAssistantPanel({
             setActiveImagePreview(null);
             if (scheduleFileInputRef.current) scheduleFileInputRef.current.value = '';
             await onImportApplied?.();
-            onShowToast?.(`Đã tự động thêm thành công ${result.imported} lịch vào lịch trình.`);
+            onShowToast?.(trCurrent(`Đã tự động thêm thành công ${result.imported} lịch vào lịch trình.`, `Automatically added ${result.imported} ${result.imported === 1 ? 'entry' : 'entries'} to your calendar.`));
             return;
           } catch (autoErr: any) {
             console.error('Lỗi khi tự động áp dụng lịch:', autoErr);
             setScheduleImportError(
-              formatApiErrorMessage(autoErr, 'Không thể tự động áp dụng lịch trình. Vui lòng xem lại và xác nhận thủ công.')
+              { render: (tr) => formatApiErrorMessage(autoErr, tr('Không thể tự động áp dụng lịch trình. Vui lòng xem lại và xác nhận thủ công.', "Could not apply the schedule automatically. Review it and confirm manually.")) }
             );
           } finally {
             setScheduleApplyLoading(false);
@@ -581,7 +603,9 @@ export default function AIAssistantPanel({
         }
       }
     } catch (error: any) {
-      setScheduleImportError(error?.response?.data?.message || 'Không thể phân tích tệp. Hãy thử ảnh rõ hơn hoặc tệp khác.');
+      setScheduleImportError({ render: (_tr, english) => english
+        ? formatApiErrorMessage(error, 'Could not analyze the file. Try a clearer image or a different file.')
+        : error?.response?.data?.message || 'Không thể phân tích tệp. Hãy thử ảnh rõ hơn hoặc tệp khác.' });
     } finally {
       setScheduleImportLoading(false);
     }
@@ -591,7 +615,7 @@ export default function AIAssistantPanel({
     if (!schedulePreview || scheduleApplyLoading) return;
     if (isTeamMode) {
       if (!teamWorkspace) {
-        setScheduleImportError('Hãy chọn không gian nhóm để lưu công việc.');
+        setScheduleImportError({ render: (tr) => tr('Hãy chọn không gian nhóm để lưu công việc.', "Select a team workspace to save the tasks.") });
         return;
       }
       const toImport = schedulePreview.entries.filter(
@@ -619,9 +643,9 @@ export default function AIAssistantPanel({
         setInputText('');
         setActiveImagePreview(null);
         if (scheduleFileInputRef.current) scheduleFileInputRef.current.value = '';
-        onShowToast?.(`Đã thêm ${toImport.length} công việc vào nhóm "${teamWorkspace.name}".`);
+        onShowToast?.(trCurrent(`Đã thêm ${toImport.length} công việc vào nhóm "${teamWorkspace.name}".`, `Added ${toImport.length} ${toImport.length === 1 ? 'task' : 'tasks'} to team "${teamWorkspace.name}".`));
       } catch (error: any) {
-        setScheduleImportError(formatApiErrorMessage(error, 'Không thể thêm công việc vào nhóm.'));
+        setScheduleImportError({ render: (tr) => formatApiErrorMessage(error, tr('Không thể thêm công việc vào nhóm.', "Could not add tasks to the team.")) });
       } finally {
         setScheduleApplyLoading(false);
       }
@@ -630,11 +654,11 @@ export default function AIAssistantPanel({
 
     const workspaceId = activeWorkspace?.id ?? workspaces[0]?.id;
     if (!workspaceId) {
-      setScheduleImportError('Tài khoản chưa có không gian làm việc để lưu lịch.');
+      setScheduleImportError({ render: (tr) => tr('Tài khoản chưa có không gian làm việc để lưu lịch.', "Your account has no workspace to save the schedule to.") });
       return;
     }
     if (!aiPrivacyService.isWorkspaceAllowed(workspaceId, workspaces)) {
-      setScheduleImportError('Không gian làm việc đích đang khóa quyền với AI.');
+      setScheduleImportError({ render: (tr) => tr('Không gian làm việc đích đang khóa quyền với AI.', "AI access is disabled for the destination workspace.") });
       return;
     }
     const invalidImportEntry = schedulePreview.entries.find((entry) => {
@@ -643,7 +667,7 @@ export default function AIAssistantPanel({
       return new Date(entry.endTime).getTime() <= new Date(entry.startTime).getTime();
     });
     if (invalidImportEntry) {
-      setScheduleImportError(`Lịch "${invalidImportEntry.title}" có giờ kết thúc phải lớn hơn giờ bắt đầu.`);
+      setScheduleImportError({ render: (tr) => tr(`Lịch "${invalidImportEntry.title}" có giờ kết thúc phải lớn hơn giờ bắt đầu.`, `The end time for "${invalidImportEntry.title}" must be after its start time.`) });
       return;
     }
     setScheduleApplyLoading(true);
@@ -663,9 +687,11 @@ export default function AIAssistantPanel({
       setActiveImagePreview(null);
       if (scheduleFileInputRef.current) scheduleFileInputRef.current.value = '';
       await onImportApplied?.();
-      onShowToast?.(`Đã nhập ${result.imported} lịch; bỏ qua ${result.skipped}, dời ${result.movedExisting} lịch cũ.`);
+      onShowToast?.(trCurrent(`Đã nhập ${result.imported} lịch; bỏ qua ${result.skipped}, dời ${result.movedExisting} lịch cũ.`, `Imported ${result.imported}, skipped ${result.skipped}, and moved ${result.movedExisting} existing calendar entries.`));
     } catch (error: any) {
-      setScheduleImportError(error?.response?.data?.message || 'Không thể lưu bản nhập. Hãy phân tích lại để cập nhật xung đột.');
+      setScheduleImportError({ render: (_tr, english) => english
+        ? formatApiErrorMessage(error, 'Could not save the import. Analyze the files again to refresh conflicts.')
+        : error?.response?.data?.message || 'Không thể lưu bản nhập. Hãy phân tích lại để cập nhật xung đột.' });
     } finally {
       setScheduleApplyLoading(false);
     }
@@ -756,9 +782,9 @@ export default function AIAssistantPanel({
       const recognition = new SpeechRecognition();
       recognition.continuous = false;
       recognition.interimResults = true;
-      recognition.lang = 'vi-VN'; // Vietnamese voice recognition
 
       recognition.onstart = () => {
+        setSpeechLocale(recognition.lang);
         setIsListening(true);
         setSpeechError(null);
         latestTranscriptRef.current = '';
@@ -768,7 +794,7 @@ export default function AIAssistantPanel({
         let transcript = Array.from(event.results)
           .map((res: any) => res[0].transcript)
           .join('');
-        transcript = convertSpokenWordsToNumbers(transcript);
+        if (recognition.lang === 'vi-VN') transcript = convertSpokenWordsToNumbers(transcript);
         latestTranscriptRef.current = transcript;
         setInputText(transcript);
       };
@@ -777,11 +803,11 @@ export default function AIAssistantPanel({
         console.warn('Speech recognition error:', event.error);
         setIsListening(false);
         if (event.error === 'not-allowed') {
-          setSpeechError('Vui lòng nhấp vào biểu tượng 🔒 hoặc 🎙️ trên thanh địa chỉ trình duyệt để Cho phép (Allow) Microphone.');
+          setSpeechError({ render: (tr) => tr('Vui lòng nhấp vào biểu tượng 🔒 hoặc 🎙️ trên thanh địa chỉ trình duyệt để Cho phép (Allow) Microphone.', "Click the 🔒 or 🎙️ icon in your browser's address bar to allow microphone access.") });
         } else if (event.error === 'no-speech') {
-          setSpeechError('Chưa phát hiện giọng nói. Vui lòng thử lại và nói rõ hơn.');
+          setSpeechError({ render: (tr) => tr('Chưa phát hiện giọng nói. Vui lòng thử lại và nói rõ hơn.', "No speech detected. Try again and speak clearly.") });
         } else {
-          setSpeechError(`Lỗi mic (${event.error}). Bạn có thể gõ chữ trực tiếp.`);
+          setSpeechError({ render: (tr) => tr(`Lỗi mic (${event.error}). Bạn có thể gõ chữ trực tiếp.`, `Microphone error (${event.error}). You can type your request instead.`) });
         }
       };
 
@@ -820,13 +846,13 @@ export default function AIAssistantPanel({
     if (!promptText.trim()) return;
 
     if (isTeamMode && !teamWorkspace) {
-      setApiError('Hãy tạo hoặc tham gia một không gian nhóm trước khi dùng Trợ lý AI đội nhóm.');
+      setApiError({ render: (tr) => tr('Hãy tạo hoặc tham gia một không gian nhóm trước khi dùng Trợ lý AI đội nhóm.', "Create or join a team workspace before using the team AI assistant.") });
       return;
     }
 
     if (isTeamMode && teamWorkspace && !isCurrentWsAllowed) {
       setIsLoading(false);
-      setApiError(`Trợ lý AI đang bị khóa đối với không gian nhóm "${teamWorkspace.name}".`);
+      setApiError({ render: (tr) => tr(`Trợ lý AI đang bị khóa đối với không gian nhóm "${teamWorkspace.name}".`, `AI access is disabled for team workspace "${teamWorkspace.name}".`) });
       return;
     }
 
@@ -847,7 +873,7 @@ export default function AIAssistantPanel({
         formattedDateLabel: '',
         isValidTask: false,
         validationType: 'INAPPROPRIATE',
-        validationMessage: `🔒 Quyền riêng tư: Không gian "${activeWorkspace.name}" đang được đặt chế độ bảo mật riêng tư. AI không có quyền đọc dữ liệu, phân tích hay lên lịch trong không gian này để bảo vệ bí mật công việc cá nhân. Nhấp vào nút "Quyền AI" ở góc trên để mở khóa nếu cần.`,
+        lockedWorkspaceName: activeWorkspace.name,
       });
       return;
     }
@@ -868,7 +894,7 @@ export default function AIAssistantPanel({
         setNoteSummary(summaryRes);
         setNoteSummaryOpen(true);
       } catch (err: any) {
-        setApiError(formatApiErrorMessage(err, 'Không thể tổng hợp ghi chú lúc này.'));
+        setApiError({ render: (tr) => formatApiErrorMessage(err, tr('Không thể tổng hợp ghi chú lúc này.', "Could not summarize notes right now.")) });
       } finally {
         setIsLoading(false);
       }
@@ -882,12 +908,6 @@ export default function AIAssistantPanel({
         if (teamRes.proposedIssues && teamRes.proposedIssues.length > 0) {
           setPendingTeamIssues(teamRes.proposedIssues);
           const mappedTasks: AiParseTaskResponse[] = teamRes.proposedIssues.map((p) => {
-            const noteParts = [
-              p.description || '',
-              p.suggestedAssigneeName
-                ? `Gợi ý phụ trách: ${p.suggestedAssigneeName}${p.assigneeReason ? ` (${p.assigneeReason})` : ''}`
-                : '',
-            ].filter(Boolean);
             return {
               title: p.title,
               description: p.description || undefined,
@@ -897,8 +917,8 @@ export default function AIAssistantPanel({
               estimatedDurationMinutes: 60,
               priority: p.priority || 'MEDIUM',
               isFixedTime: false,
-              formattedDateLabel: p.dueDate ? `Hạn: ${p.dueDate}` : (p.suggestedAssigneeName ? `Gợi ý: ${p.suggestedAssigneeName}` : 'Công việc nhóm'),
-              note: noteParts.join(' · '),
+              formattedDateLabel: '',
+              note: p.description ?? undefined,
               isValidTask: true,
               validationType: 'VALID',
               validationMessage: teamRes.aiMessage,
@@ -939,7 +959,7 @@ export default function AIAssistantPanel({
               setOffHoursPendingConfirm(null);
               setIsConfirmed(true);
             } catch (scheduleErr) {
-              setApiError(formatApiErrorMessage(scheduleErr, 'Không thể tự động thêm công việc vào nhóm.'));
+              setApiError({ render: (tr) => formatApiErrorMessage(scheduleErr, tr('Không thể tự động thêm công việc vào nhóm.', "Could not automatically add tasks to the team.")) });
             } finally {
               setIsSubmitting(false);
             }
@@ -1009,14 +1029,14 @@ export default function AIAssistantPanel({
           setIsConfirmed(true);
         } catch (scheduleErr) {
           console.error('Lỗi khi tự động thêm vào lịch:', scheduleErr);
-          setApiError(formatApiErrorMessage(scheduleErr, 'Không thể tự động thêm vào lịch trình. Vui lòng thử lại.'));
+          setApiError({ render: (tr) => formatApiErrorMessage(scheduleErr, tr('Không thể tự động thêm vào lịch trình. Vui lòng thử lại.', "Could not automatically add tasks to the calendar. Please try again.")) });
         } finally {
           setIsSubmitting(false);
         }
       }
     } catch (err: any) {
       console.error('Lỗi phân tích AI:', err);
-      setApiError(formatApiErrorMessage(err, 'Không thể kết nối đến Trợ lý AI. Vui lòng thử lại.'));
+      setApiError({ render: (tr) => formatApiErrorMessage(err, tr('Không thể kết nối đến Trợ lý AI. Vui lòng thử lại.', "Could not connect to the AI assistant. Please try again.")) });
     } finally {
       setIsLoading(false);
     }
@@ -1027,7 +1047,7 @@ export default function AIAssistantPanel({
     if (!isCurrentWsAllowed && activeWorkspace) {
       setParsedTask(null);
       setNoteSummaryOpen(false);
-      setApiError(`Không gian "${activeWorkspace.name}" đang khóa quyền AI. Nhấn "Quyền AI" để mở khóa.`);
+      setApiError({ render: (tr) => tr(`Không gian "${activeWorkspace.name}" đang khóa quyền AI. Nhấn "Quyền AI" để mở khóa.`, `AI access is disabled for "${activeWorkspace.name}". Select "AI permissions" to enable it.`) });
       return;
     }
     setIsLoading(true);
@@ -1039,7 +1059,7 @@ export default function AIAssistantPanel({
       setNoteSummary(summaryRes);
       setNoteSummaryOpen(true);
     } catch (err: any) {
-      setApiError(formatApiErrorMessage(err, 'Không thể tổng hợp ghi chú lúc này.'));
+      setApiError({ render: (tr) => formatApiErrorMessage(err, tr('Không thể tổng hợp ghi chú lúc này.', "Could not summarize notes right now.")) });
     } finally {
       setIsLoading(false);
     }
@@ -1062,16 +1082,18 @@ export default function AIAssistantPanel({
         try {
           setSpeechError(null);
           latestTranscriptRef.current = '';
+          recognitionRef.current.lang = trCurrent('vi-VN', 'en-US');
           recognitionRef.current.start();
         } catch (e) {
           recognitionRef.current.stop();
           setTimeout(() => recognitionRef.current?.start(), 150);
         }
       } else {
+        setSpeechLocale(trCurrent('vi-VN', 'en-US'));
         setIsListening(true);
-        setSpeechError('Trình duyệt chưa hỗ trợ Web Speech trực tiếp. Đang giả lập ghi âm...');
+        setSpeechError({ render: (tr) => tr('Trình duyệt chưa hỗ trợ Web Speech trực tiếp. Đang giả lập ghi âm...', "Your browser does not support speech recognition. Simulating a recording...") });
         setTimeout(() => {
-          const sample = 'Nhắc tôi tập thể dục 30 phút vào tối nay lúc 7h';
+          const sample = trCurrent('Nhắc tôi tập thể dục 30 phút vào tối nay lúc 7h', "Remind me to exercise for 30 minutes at 7 PM tonight");
           setInputText(sample);
           setIsListening(false);
           setSpeechError(null);
@@ -1121,7 +1143,7 @@ export default function AIAssistantPanel({
         setOffHoursPendingConfirm(null);
         setIsConfirmed(true);
       } catch (e) {
-        setApiError(formatApiErrorMessage(e, 'Không thể thêm công việc vào nhóm. Vui lòng thử lại.'));
+        setApiError({ render: (tr) => formatApiErrorMessage(e, tr('Không thể thêm công việc vào nhóm. Vui lòng thử lại.', "Could not add the tasks to the team. Please try again.")) });
       } finally {
         setIsSubmitting(false);
       }
@@ -1152,7 +1174,7 @@ export default function AIAssistantPanel({
         setIsConfirmed(true);
       } catch (e) {
         console.error('Lỗi khi thêm nhiều công việc vào lịch:', e);
-        setApiError(formatApiErrorMessage(e, 'Không thể thêm các công việc vào lịch. Vui lòng thử lại.'));
+        setApiError({ render: (tr) => formatApiErrorMessage(e, tr('Không thể thêm các công việc vào lịch. Vui lòng thử lại.', "Could not add the tasks to the calendar. Please try again.")) });
       } finally {
         setIsSubmitting(false);
       }
@@ -1173,8 +1195,7 @@ export default function AIAssistantPanel({
       if (val.isOutsideWorkHours) {
         setOffHoursPendingConfirm({
           useAlternative,
-          reason: val.reason || 'Lưu ý về khung giờ sinh hoạt và làm việc.',
-          promptMessage: val.promptMessage || 'Bạn có muốn tiếp tục lưu lịch vào khung giờ này không?',
+          reasonForLanguage: val.reasonForLanguage,
         });
         return;
       }
@@ -1201,7 +1222,7 @@ export default function AIAssistantPanel({
       setIsConfirmed(true);
     } catch (e) {
       console.error('Lỗi khi thêm vào lịch từ AI:', e);
-      setApiError(formatApiErrorMessage(e, 'Không thể thêm công việc vào lịch. Vui lòng thử lại.'));
+      setApiError({ render: (tr) => formatApiErrorMessage(e, tr('Không thể thêm công việc vào lịch. Vui lòng thử lại.', "Could not add the task to the calendar. Please try again.")) });
     } finally {
       setIsSubmitting(false);
     }
@@ -1284,21 +1305,21 @@ export default function AIAssistantPanel({
             detail: { alwaysAskBeforeChange: !reverted },
           })
         );
-        onShowToast?.('Không thể lưu cài đặt tự động thêm lịch. Vui lòng thử lại.');
+        onShowToast?.(trCurrent('Không thể lưu cài đặt tự động thêm lịch. Vui lòng thử lại.', "Could not save the auto-add setting. Please try again."));
       }
     }
   };
 
   const handleFinishTask = () => {
     const taskCount = (parsedTask?.tasks && parsedTask.tasks.length > 0) ? parsedTask.tasks.length : 1;
-    const msg = isTeamMode
+    const render = (tr: Translate) => isTeamMode
       ? (taskCount > 1
-          ? `Đã thêm ${taskCount} công việc vào bảng đội nhóm!`
-          : 'Đã thêm công việc vào bảng đội nhóm!')
+          ? tr(`Đã thêm ${taskCount} công việc vào bảng đội nhóm!`, `Added ${taskCount} tasks to the team board!`)
+          : tr('Đã thêm công việc vào bảng đội nhóm!', "Task added to the team board!"))
       : (taskCount > 1
-          ? `Đã xác nhận hoàn tất ${taskCount} công việc trong lịch trình!`
-          : 'Đã xác nhận hoàn tất thêm công việc vào lịch trình!');
-    setJustCompletedToast(msg);
+          ? tr(`Đã xác nhận hoàn tất ${taskCount} công việc trong lịch trình!`, `Confirmed ${taskCount} tasks on your calendar!`)
+          : tr('Đã xác nhận hoàn tất thêm công việc vào lịch trình!', "Task added to your calendar!"));
+    setJustCompletedToast({ render });
     setTimeout(() => {
       setJustCompletedToast(null);
     }, 3500);
@@ -1310,12 +1331,53 @@ export default function AIAssistantPanel({
     setOffHoursPendingConfirm(null);
   };
 
+  const getImportPreviewMessage = (message: string) => {
+    switch (message) {
+      case 'Đã thêm mục lịch mới': return tr(message, 'New calendar entry added');
+      case 'Không tìm thấy lịch đủ ngày và giờ để nhập.': return tr(message, 'No entries with both a date and a time were found.');
+      case 'Không có mục lịch hợp lệ để nhập.': return tr(message, 'No valid calendar entries to import.');
+      case 'Đã trích xuất. Kiểm tra từng mục trước khi lưu.': return tr(message, 'Schedule extracted. Review each entry before saving.');
+      default: return message;
+    }
+  };
+
+  const getDisplayDateLabel = (task: AiParseTaskResponse, issue?: TeamAiProposedIssue) => {
+    if (issue) {
+      if (issue.dueDate) return tr(`Hạn: ${issue.dueDate}`, `Due: ${formatEnglishDate(issue.dueDate) || issue.dueDate}`);
+      return issue.suggestedAssigneeName
+        ? tr(`Gợi ý: ${issue.suggestedAssigneeName}`, `Suggested: ${issue.suggestedAssigneeName}`)
+        : tr('Công việc nhóm', 'Team task');
+    }
+    const date = isEnglish && task.startTime ? formatEnglishDate(task.startTime) : '';
+    if (!date) return task.formattedDateLabel;
+    const start = task.startTime.slice(11, 16);
+    const end = task.endTime.slice(11, 16);
+    return start && end ? `${date}, ${start}–${end}` : date;
+  };
+
+  const getDisplayConflict = (message?: string) => {
+    if (!isEnglish || !message) return message;
+    // These are fixed API templates, not AI-generated text. Keep titles and times verbatim.
+    const overlap = /^Trùng khung giờ với '([\s\S]+)' \((\d{2}:\d{2}–\d{2}:\d{2})\)\.$/.exec(message);
+    if (overlap) return `Overlaps with '${overlap[1]}' (${overlap[2]}).`;
+    const alternative = /^Trùng với ([\s\S]+) \((\d{2}:\d{2}–\d{2}:\d{2})\)\. Hệ thống đề xuất dời sang giờ trống: (\d{2}:\d{2}–\d{2}:\d{2})\.$/.exec(message);
+    if (alternative) return `Overlaps with ${alternative[1]} (${alternative[2]}). Suggested open slot: ${alternative[3]}.`;
+    return message;
+  };
+
+  const getDisplayNote = (task: AiParseTaskResponse, issue?: TeamAiProposedIssue) => {
+    if (!issue?.suggestedAssigneeName) return task.note;
+    const name = issue.suggestedAssigneeName;
+    const reason = issue.assigneeReason ? ` (${issue.assigneeReason})` : '';
+    return [task.note, tr(`Gợi ý phụ trách: ${name}${reason}`, `Suggested assignee: ${name}${reason}`)].filter(Boolean).join(' · ');
+  };
+
   const getPriorityLabel = (pri?: string) => {
     switch (pri) {
-      case 'URGENT': return 'Khẩn cấp';
-      case 'HIGH': return 'Cao';
-      case 'LOW': return 'Thấp';
-      default: return 'Trung bình';
+      case 'URGENT': return tr('Khẩn cấp', "Urgent");
+      case 'HIGH': return tr('Cao', "High");
+      case 'LOW': return tr('Thấp', "Low");
+      default: return tr('Trung bình', "Medium");
     }
   };
 
@@ -1330,11 +1392,11 @@ export default function AIAssistantPanel({
 
   const getCategoryLabel = (cat?: string) => {
     switch (cat?.toUpperCase()) {
-      case 'STUDY': return 'HỌC TẬP';
-      case 'HEALTH': return 'SỨC KHỎE';
-      case 'ENTERTAINMENT': return 'GIẢI TRÍ';
+      case 'STUDY': return tr('HỌC TẬP', "STUDY");
+      case 'HEALTH': return tr('SỨC KHỎE', "HEALTH");
+      case 'ENTERTAINMENT': return tr('GIẢI TRÍ', "ENTERTAINMENT");
       case 'WORK':
-      default: return 'CÔNG VIỆC';
+      default: return tr('CÔNG VIỆC', "WORK");
     }
   };
 
@@ -1350,14 +1412,14 @@ export default function AIAssistantPanel({
     effectiveWidth < 240
       ? 'AI'
       : effectiveWidth < fullTitleMinWidth
-        ? 'Trợ lý AI'
-        : 'Trợ lý SmartTask';
+        ? tr('Trợ lý AI', "AI assistant")
+        : tr('Trợ lý SmartTask', "SmartTask assistant");
   const autoToggleText =
     effectiveWidth < 230
-      ? 'Tự lưu lịch'
+      ? tr('Tự lưu lịch', "Auto-add")
       : effectiveWidth < 285
-        ? 'Tự động lưu lịch'
-        : 'Tự động thêm vào lịch không cần xác nhận';
+        ? tr('Tự động lưu lịch', "Auto-add to calendar")
+        : tr('Tự động thêm vào lịch không cần xác nhận', "Add to calendar without confirmation");
 
   const showRailLayer = isCollapsed || isPanelTransitioning;
   const showExpandedLayer = !isCollapsed || isPanelTransitioning;
@@ -1384,8 +1446,8 @@ export default function AIAssistantPanel({
             type="button"
             className="ai-panel-collapse-btn collapsed"
             onClick={onToggleCollapse}
-            title="Mở rộng Trợ lý AI (Click để mở)"
-            aria-label="Mở rộng Trợ lý AI"
+            title={tr("Mở rộng Trợ lý AI (Click để mở)", "Expand AI assistant")}
+            aria-label={tr("Mở rộng Trợ lý AI", "Expand AI assistant")}
           >
             <PanelRightOpen size={20} />
           </button>
@@ -1395,7 +1457,7 @@ export default function AIAssistantPanel({
             type="button"
             className="ai-collapsed-icon-btn"
             onClick={onToggleCollapse}
-            title="Trợ lý SmartTask AI - Click để mở"
+            title={tr("Trợ lý SmartTask AI - Click để mở", "Open SmartTask AI assistant")}
             style={{
               width: 38,
               height: 38,
@@ -1421,7 +1483,7 @@ export default function AIAssistantPanel({
               onToggleCollapse?.();
               setTimeout(() => toggleListening(), 500);
             }}
-            title="Nhập giọng nói - Mở Trợ lý AI"
+            title={tr("Nhập giọng nói - Mở Trợ lý AI", "Voice input – Open AI assistant")}
             style={{
               width: 38,
               height: 38,
@@ -1444,7 +1506,7 @@ export default function AIAssistantPanel({
             type="button"
             className="ai-collapsed-icon-btn"
             onClick={() => setShowPrivacyModal(true)}
-            title={isTeamMode ? 'Quản lý quyền AI truy cập Đội nhóm' : 'Quản lý quyền AI truy cập Không gian làm việc'}
+            title={isTeamMode ? tr('Quản lý quyền AI truy cập Đội nhóm', "Manage team AI permissions") : tr('Quản lý quyền AI truy cập Không gian làm việc', "Manage workspace AI permissions")}
             style={{
               width: 38,
               height: 32,
@@ -1502,10 +1564,10 @@ export default function AIAssistantPanel({
           </div>
           <h3
             className="ai-header-title"
-            title={isTeamMode ? (teamWorkspace ? `Trợ lý AI Nhóm · ${teamWorkspace.name}` : 'Trợ lý AI Đội nhóm') : 'Trợ lý SmartTask'}
+            title={isTeamMode ? (teamWorkspace ? tr(`Trợ lý AI Nhóm · ${teamWorkspace.name}`, `Team AI assistant · ${teamWorkspace.name}`) : tr('Trợ lý AI Đội nhóm', "Team AI assistant")) : tr('Trợ lý SmartTask', "SmartTask assistant")}
           >
             {isTeamMode
-              ? (teamWorkspace ? `AI · ${teamWorkspace.projectKey}` : 'AI Đội nhóm')
+              ? (teamWorkspace ? `AI · ${teamWorkspace.projectKey}` : tr('AI Đội nhóm', "Team AI"))
               : headerTitle}
           </h3>
         </div>
@@ -1515,8 +1577,8 @@ export default function AIAssistantPanel({
               type="button"
               className="ai-panel-collapse-btn"
               onClick={onToggleCollapse}
-              title="Thu gọn Trợ lý AI"
-              aria-label="Thu gọn Trợ lý AI"
+              title={tr("Thu gọn Trợ lý AI", "Collapse AI assistant")}
+              aria-label={tr("Thu gọn Trợ lý AI", "Collapse AI assistant")}
             >
               <PanelRightClose size={16} />
             </button>
@@ -1528,8 +1590,8 @@ export default function AIAssistantPanel({
             onClick={() => setShowPrivacyModal(true)}
             title={
               isTeamMode
-                ? `Quản lý quyền AI đội nhóm (${teamWorkspaces.filter((w) => (w.id === teamWorkspace?.id ? teamAiAllowedLocal : w.aiAllowed !== false)).length}/${teamWorkspaces.length || 1} nhóm được phép)`
-                : `Quản lý quyền AI (${allowedWorkspaceIds.length}/${workspaces.length || 1} không gian được phép)`
+                ? tr(`Quản lý quyền AI đội nhóm (${teamWorkspaces.filter((w) => (w.id === teamWorkspace?.id ? teamAiAllowedLocal : w.aiAllowed !== false)).length}/${teamWorkspaces.length || 1} nhóm được phép)`, `Team AI permissions (${teamWorkspaces.filter((w) => (w.id === teamWorkspace?.id ? teamAiAllowedLocal : w.aiAllowed !== false)).length}/${teamWorkspaces.length || 1} with access)`)
+                : tr(`Quản lý quyền AI (${allowedWorkspaceIds.length}/${workspaces.length || 1} không gian được phép)`, `AI permissions (${allowedWorkspaceIds.length}/${workspaces.length || 1} with access)`)
             }
           >
             {isCurrentWsAllowed ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
@@ -1538,7 +1600,7 @@ export default function AIAssistantPanel({
                 ? isTeamMode
                   ? `${teamWorkspaces.filter((w) => (w.id === teamWorkspace?.id ? teamAiAllowedLocal : w.aiAllowed !== false)).length}/${teamWorkspaces.length || 1}`
                   : `${allowedWorkspaceIds.length}/${workspaces.length || 1}`
-                : 'Đã khóa'}
+                : tr('Đã khóa', "Locked")}
             </span>
           </button>
         </div>
@@ -1552,11 +1614,14 @@ export default function AIAssistantPanel({
               <ShieldAlert size={16} style={{ flexShrink: 0, marginTop: 1 }} />
               <div>
                 <strong style={{ display: 'block', marginBottom: 2 }}>
-                  Không gian "{isTeamMode ? teamWorkspace?.name : activeWorkspace?.name}" đã khóa quyền với AI
+                  {tr(
+                    `Không gian "${isTeamMode ? teamWorkspace?.name : activeWorkspace?.name}" đã khóa quyền với AI`,
+                    `AI access is disabled for "${isTeamMode ? teamWorkspace?.name : activeWorkspace?.name}"`,
+                  )}
                 </strong>
                 {isTeamMode
-                  ? 'Trợ lý AI không được phép đọc công việc hoặc tạo đầu việc trong nhóm này.'
-                  : 'AI không được phép đọc dữ liệu hoặc lên lịch trong không gian này.'}
+                  ? tr('Trợ lý AI không được phép đọc công việc hoặc tạo đầu việc trong nhóm này.', "The AI assistant cannot read or create tasks in this team.")
+                  : tr('AI không được phép đọc dữ liệu hoặc lên lịch trong không gian này.', "AI cannot read data or schedule tasks in this workspace.")}
               </div>
             </div>
             <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
@@ -1565,7 +1630,7 @@ export default function AIAssistantPanel({
                 className="ai-mini-btn"
                 onClick={() => setShowPrivacyModal(true)}
               >
-                Cài đặt quyền
+                {tr("Cài đặt quyền", "AI permissions")}
               </button>
               {(!isTeamMode || canManageTeamAi) && (
                 <button
@@ -1582,15 +1647,15 @@ export default function AIAssistantPanel({
                     setIsUnlockingAi(true);
                     try {
                       await aiPrivacyService.setWorkspaceAllowed(activeWorkspace.id, true, workspaces);
-                      onShowToast?.(`Đã cấp quyền AI cho không gian "${activeWorkspace.name}"!`);
+                      onShowToast?.(trCurrent(`Đã cấp quyền AI cho không gian "${activeWorkspace.name}"!`, `AI access enabled for workspace "${activeWorkspace.name}"!`));
                     } catch {
-                      onShowToast?.('Không thể cập nhật quyền AI lúc này. Vui lòng thử lại.');
+                      onShowToast?.(trCurrent('Không thể cập nhật quyền AI lúc này. Vui lòng thử lại.', "Could not update AI permissions. Please try again."));
                     } finally {
                       setIsUnlockingAi(false);
                     }
                   }}
                 >
-                  {isUnlockingAi ? 'Đang mở...' : 'Mở quyền cho AI'}
+                  {isUnlockingAi ? tr('Đang mở...', "Enabling...") : tr('Mở quyền cho AI', "Enable AI access")}
                 </button>
               )}
             </div>
@@ -1601,7 +1666,7 @@ export default function AIAssistantPanel({
         {justCompletedToast && (
           <div className="ai-alert-box is-success">
             <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
-            <span>{justCompletedToast}</span>
+            <span>{justCompletedToast.render(tr, isEnglish)}</span>
           </div>
         )}
 
@@ -1617,15 +1682,15 @@ export default function AIAssistantPanel({
             title={
               isTeamMode
                 ? teamAutoAdd
-                  ? 'Đang bật tự động thêm công việc vào nhóm'
-                  : 'Bật tự động thêm công việc vào nhóm không cần xác nhận'
+                  ? tr('Đang bật tự động thêm công việc vào nhóm', "Automatically adding tasks to the team is enabled")
+                  : tr('Bật tự động thêm công việc vào nhóm không cần xác nhận', "Automatically add tasks to the team without confirmation")
                 : autoSchedule
-                  ? 'Đang bật tự động thêm vào lịch'
-                  : 'Bật tự động thêm vào lịch mà không cần xác nhận'
+                  ? tr('Đang bật tự động thêm vào lịch', "Automatically adding to the calendar is enabled")
+                  : tr('Bật tự động thêm vào lịch mà không cần xác nhận', "Automatically add to the calendar without confirmation")
             }
           >
             {isTeamMode
-              ? (isUltraCompact ? 'Tự động thêm vào nhóm' : 'Tự động thêm vào nhóm không cần xác nhận')
+              ? (isUltraCompact ? tr('Tự động thêm vào nhóm', "Auto-add to team") : tr('Tự động thêm vào nhóm không cần xác nhận', "Add to team without confirmation"))
               : autoToggleText}
           </div>
 
@@ -1634,6 +1699,7 @@ export default function AIAssistantPanel({
             type="button"
             role="switch"
             aria-checked={effectiveAutoAdd}
+            aria-label={isTeamMode ? tr('Tự động thêm vào nhóm', 'Auto-add to team') : autoToggleText}
             className={`ai-switch ${effectiveAutoAdd ? 'is-on' : ''}`}
             onClick={() =>
               isTeamMode
@@ -1643,11 +1709,11 @@ export default function AIAssistantPanel({
             title={
               isTeamMode
                 ? teamAutoAdd
-                  ? 'Đang bật tự động thêm công việc vào nhóm'
-                  : 'Bật tự động thêm công việc vào nhóm không cần xác nhận'
+                  ? tr('Đang bật tự động thêm công việc vào nhóm', "Automatically adding tasks to the team is enabled")
+                  : tr('Bật tự động thêm công việc vào nhóm không cần xác nhận', "Automatically add tasks to the team without confirmation")
                 : autoSchedule
-                  ? 'Đang bật tự động thêm vào lịch'
-                  : 'Bật tự động thêm vào lịch mà không cần xác nhận'
+                  ? tr('Đang bật tự động thêm vào lịch', "Automatically adding to the calendar is enabled")
+                  : tr('Bật tự động thêm vào lịch mà không cần xác nhận', "Automatically add to the calendar without confirmation")
             }
           >
             <span className="ai-switch-thumb" />
@@ -1674,6 +1740,7 @@ export default function AIAssistantPanel({
             <div className="ai-textarea-wrap">
               <textarea
                 ref={textareaRef}
+                  aria-label={tr('Yêu cầu cho Trợ lý AI', 'Request for AI assistant')}
                 className="ai-textarea"
                 value={inputText}
                 disabled={isTeamMode && !teamWorkspace}
@@ -1692,13 +1759,13 @@ export default function AIAssistantPanel({
                 placeholder={
                   isTeamMode
                     ? teamWorkspace
-                      ? `Mô tả công việc cho nhóm ${teamWorkspace.projectKey}...`
-                      : 'Tạo hoặc tham gia nhóm để dùng AI đội nhóm...'
+                      ? tr(`Mô tả công việc cho nhóm ${teamWorkspace.projectKey}...`, `Describe a task for team ${teamWorkspace.projectKey}...`)
+                      : tr('Tạo hoặc tham gia nhóm để dùng AI đội nhóm...', "Create or join a team to use its AI assistant...")
                     : scheduleFiles.length > 0
-                      ? 'Ghi chú thêm cho AI (vd: Thiệp cưới, lịch học...)'
+                      ? tr('Ghi chú thêm cho AI (vd: Thiệp cưới, lịch học...)', "Add context for AI (e.g., wedding invitation, class timetable...)")
                       : isUltraCompact
-                        ? 'Nhập hoặc nói công việc...'
-                        : 'Nói hoặc gõ công việc cần làm... (VD: Đọc sách sáng mai 8h)'
+                        ? tr('Nhập hoặc nói công việc...', "Type or say a task...")
+                        : tr('Nói hoặc gõ công việc cần làm... (VD: Đọc sách sáng mai 8h)', "Say or type a task... (e.g., Read tomorrow at 8 AM)")
                 }
                 style={{ paddingRight: inputText ? 26 : 0 }}
               />
@@ -1711,8 +1778,8 @@ export default function AIAssistantPanel({
                     setInputText('');
                     textareaRef.current?.focus();
                   }}
-                  title="Xóa nhanh"
-                  aria-label="Xóa nhanh nội dung"
+                  title={tr("Xóa nhanh", "Clear text")}
+                  aria-label={tr("Xóa nhanh nội dung", "Clear input")}
                 >
                   <X size={12} />
                 </button>
@@ -1722,26 +1789,28 @@ export default function AIAssistantPanel({
             {isListening && (
               <div className="ai-alert-box is-danger" style={{ flexDirection: 'row', alignItems: 'center', padding: '6px 9px' }}>
                 <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#DC2626', animation: 'pulse-mic 1s infinite', flexShrink: 0 }} />
-                <span style={{ flex: 1, fontSize: '0.74rem' }}>Đang lắng nghe tiếng Việt...</span>
+                <span style={{ flex: 1, fontSize: '0.74rem' }}>{speechLocale === 'en-US'
+                   ? tr('Đang lắng nghe tiếng Anh...', 'Listening in English...')
+                   : tr('Đang lắng nghe tiếng Việt...', 'Listening in Vietnamese...')}</span>
                 <button
                   type="button"
                   onClick={toggleListening}
                   className="ai-mini-btn"
                   style={{ background: '#DC2626', color: '#fff', borderColor: '#DC2626' }}
                 >
-                  Dừng
+                  {tr("Dừng", "Stop")}
                 </button>
               </div>
             )}
 
             {speechError && (
               <div className="ai-alert-box is-danger" style={{ flexDirection: 'row', alignItems: 'center', padding: '6px 9px' }}>
-                <span style={{ flex: 1, fontSize: '0.73rem' }}>{speechError}</span>
+                <span style={{ flex: 1, fontSize: '0.73rem' }}>{speechError.render(tr, isEnglish)}</span>
                 <button
                   type="button"
                   onClick={() => setSpeechError(null)}
                   style={{ color: 'inherit', cursor: 'pointer', padding: 2 }}
-                  aria-label="Đóng thông báo"
+                  aria-label={tr("Đóng thông báo", "Dismiss message")}
                 >
                   <X size={13} />
                 </button>
@@ -1766,8 +1835,8 @@ export default function AIAssistantPanel({
                   onClick={() => scheduleFileInputRef.current?.click()}
                   disabled={(isTeamMode ? !teamWorkspace : !isCurrentWsAllowed) || scheduleImportLoading || scheduleApplyLoading}
                   className={`ai-tool-btn ${scheduleFiles.length ? 'is-active' : ''}`}
-                  aria-label="Chọn tệp hoặc ảnh"
-                  title="Tải ảnh / tệp: Kế hoạch, Ghi chép, Bảng công việc (PNG, JPG, PDF, XLSX, DOCX)"
+                  aria-label={tr("Chọn tệp hoặc ảnh", "Choose a file or image")}
+                  title={tr("Tải ảnh / tệp: Kế hoạch, Ghi chép, Bảng công việc (PNG, JPG, PDF, XLSX, DOCX)", "Attach images or files: plans, notes, or task lists (PNG, JPG, PDF, XLSX, DOCX)")}
                 >
                   <Upload size={15} />
                 </button>
@@ -1777,8 +1846,8 @@ export default function AIAssistantPanel({
                   onClick={toggleListening}
                   disabled={isTeamMode && !teamWorkspace}
                   className={`ai-tool-btn ${isListening ? 'is-recording' : ''}`}
-                  title={isListening ? 'Nhấn để dừng thu âm' : 'Nhập bằng giọng nói tiếng Việt'}
-                  aria-label="Nhập giọng nói"
+                  title={isListening ? tr('Nhấn để dừng thu âm', "Stop recording") : tr('Nhập bằng giọng nói tiếng Việt', "Enter a task using English voice input")}
+                  aria-label={tr("Nhập giọng nói", "Voice input")}
                 >
                   {isListening ? <MicOff size={15} /> : <Mic size={15} />}
                 </button>
@@ -1789,7 +1858,7 @@ export default function AIAssistantPanel({
                 className="ai-send-btn"
                 onClick={handleSend}
                 disabled={isLoading || scheduleImportLoading || scheduleApplyLoading || (!inputText.trim() && !scheduleFiles.length) || (!!scheduleFiles.length && !isCurrentWsAllowed)}
-                title={scheduleFiles.length ? 'Phân tích thời khóa biểu / tệp đính kèm' : 'Phân tích và lập lịch'}
+                title={scheduleFiles.length ? tr('Phân tích thời khóa biểu / tệp đính kèm', "Analyze timetable or attachments") : tr('Phân tích và lập lịch', "Analyze and schedule")}
               >
                 {isLoading || scheduleImportLoading ? (
                   <Loader2 size={14} className="animate-spin" />
@@ -1797,7 +1866,7 @@ export default function AIAssistantPanel({
                   <ArrowUp size={15} strokeWidth={2.4} />
                 )}
                 <span className="ai-send-label">
-                  {scheduleImportLoading ? 'Đang xử lý' : isLoading ? 'Đang gửi' : scheduleFiles.length ? 'Phân tích' : 'Gửi'}
+                  {scheduleImportLoading ? tr('Đang xử lý', "Processing") : isLoading ? tr('Đang gửi', "Sending") : scheduleFiles.length ? tr('Phân tích', "Analyze") : tr('Gửi', "Send")}
                 </span>
               </button>
             </div>
@@ -1807,7 +1876,7 @@ export default function AIAssistantPanel({
                 <div className="ai-ocr-note">
                   <Sparkles size={13} style={{ flexShrink: 0, marginTop: 1 }} />
                   <span>
-                    <strong>Trích xuất lịch:</strong> Hỗ trợ ảnh chụp, thiệp mời, PDF và bảng thời khóa biểu.
+                    <strong>{tr("Trích xuất lịch:", "Extract schedule:")}</strong> {tr("Hỗ trợ ảnh chụp, thiệp mời, PDF và bảng thời khóa biểu.", "Supports photos, invitations, PDFs, and timetables.")}
                   </span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 7, overflowX: 'auto', padding: '2px 0', maxWidth: '100%' }}>
@@ -1816,9 +1885,9 @@ export default function AIAssistantPanel({
                     return (
                       <div key={`${file.name}-${index}`} style={{ position: 'relative', width: 52, height: 52, flex: '0 0 52px' }}>
                         {preview ? (
-                          <button type="button" onClick={() => setActiveImagePreview(preview.url)} aria-label={`Xem ảnh ${file.name}`} title="Bấm để xem ảnh lớn"
+                          <button type="button" onClick={() => setActiveImagePreview(preview.url)} aria-label={tr(`Xem ảnh ${file.name}`, `View image ${file.name}`)} title={tr("Bấm để xem ảnh lớn", "View full-size image")}
                             style={{ width: 52, height: 52, border: '1px solid var(--border)', borderRadius: 8, padding: 0, overflow: 'hidden', background: 'var(--surface)', cursor: 'zoom-in' }}>
-                            <img src={preview.url} alt={`Ảnh đính kèm ${index + 1}`} style={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }} />
+                            <img src={preview.url} alt={tr(`Ảnh đính kèm ${index + 1}`, `Attached image ${index + 1}`)} style={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }} />
                           </button>
                         ) : (
                           <div title={file.name} style={{ width: 52, height: 52, border: '1px solid var(--border)', borderRadius: 8, background: 'var(--primary-bg)', color: 'var(--primary)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
@@ -1826,7 +1895,7 @@ export default function AIAssistantPanel({
                             <span style={{ maxWidth: 46, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '0.56rem' }}>{file.name}</span>
                           </div>
                         )}
-                        <button type="button" aria-label={`Bỏ tệp ${file.name}`} onClick={() => {
+                        <button type="button" aria-label={tr(`Bỏ tệp ${file.name}`, `Remove file ${file.name}`)} onClick={() => {
                           setScheduleFiles((current) => current.filter((_, fileIndex) => fileIndex !== index));
                           setSchedulePreview(null);
                           setScheduleImportError(null);
@@ -1842,27 +1911,28 @@ export default function AIAssistantPanel({
 
           <div className="ai-hint-row">
             <span className="ai-hint-text">
-              <strong>Enter</strong> gửi
+              <strong>Enter</strong> {tr("gửi", "to send")}
               {effectiveWidth >= 345 && (
-                <span className="ai-hint-extra"> · <strong>Shift+Enter</strong> xuống dòng</span>
+                <span className="ai-hint-extra"> · <strong>Shift+Enter</strong> {tr("xuống dòng", "for a new line")}</span>
               )}
-              {' '}· <strong>Ctrl+V</strong> dán ảnh
+              {' '}· <strong>Ctrl+V</strong> {tr("dán ảnh", "to paste an image")}
             </span>
-            {inputText.trim() && <span className="ai-char-count">{inputText.trim().length} ký tự</span>}
+            {inputText.trim() && <span className="ai-char-count">{tr(`${inputText.trim().length} ký tự`, `${inputText.trim().length} ${inputText.trim().length === 1 ? 'character' : 'characters'}`)}</span>}
           </div>
         </div>
 
         {(scheduleImportError || schedulePreview) && (
           <section className={`ai-preview-box ${scheduleImportError ? 'has-error' : ''}`}>
-            {scheduleImportError && <div role="alert" style={{ color: 'var(--danger-text)', fontSize: '0.76rem', fontWeight: 550 }}>{scheduleImportError}</div>}
+            {scheduleImportError && <div role="alert" style={{ color: 'var(--danger-text)', fontSize: '0.76rem', fontWeight: 550 }}>{scheduleImportError.render(tr, isEnglish)}</div>}
             {schedulePreview && <>
               <div className="ai-preview-head">
                 <div style={{ minWidth: 0 }}>
                   <div style={{ color: 'var(--text)', fontSize: '0.8rem', fontWeight: 700 }}>
-                    {schedulePreview.message} ({schedulePreview.entries.length} mục)
+                    {getImportPreviewMessage(schedulePreview.message)}{' '}
+                    ({tr(`${schedulePreview.entries.length} mục`, `${schedulePreview.entries.length} ${schedulePreview.entries.length === 1 ? 'entry' : 'entries'}`)})
                   </div>
                   <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: 2 }}>
-                    Kiểm tra và chỉnh sửa trước khi lưu:
+                    {tr("Kiểm tra và chỉnh sửa trước khi lưu:", "Review and edit before saving:")}
                   </div>
                 </div>
                 <div className="ai-preview-head-actions">
@@ -1870,17 +1940,17 @@ export default function AIAssistantPanel({
                     type="button"
                     className="ai-mini-btn is-accent"
                     onClick={() => setIsPeriodModalOpen(true)}
-                    title="Cài đặt khung giờ cố định và ghi chú cho AI"
+                    title={tr("Cài đặt khung giờ cố định và ghi chú cho AI", "Configure fixed time slots and notes for AI")}
                   >
-                    <Clock size={12} /> Khung giờ
+                    <Clock size={12} /> {tr("Khung giờ", "Time slots")}
                   </button>
                   <button
                     type="button"
                     className="ai-mini-btn"
                     onClick={addManualEntry}
-                    title="Thêm một mục lịch thủ công"
+                    title={tr("Thêm một mục lịch thủ công", "Add a calendar entry manually")}
                   >
-                    <Plus size={12} /> Thêm mục
+                    <Plus size={12} /> {tr("Thêm mục", "Add entry")}
                   </button>
                 </div>
               </div>
@@ -1893,14 +1963,16 @@ export default function AIAssistantPanel({
                         type="text"
                         value={entry.title}
                         onChange={(e) => updateEntryField(entry.key, 'title', e.target.value)}
-                        placeholder="Tên môn học / công việc"
+                        placeholder={tr("Tên môn học / công việc", "Class or task name")}
+                        aria-label={tr('Tên môn học / công việc', 'Class or task name')}
                         className="ai-entry-field"
                         style={{ flex: 1, fontWeight: 650 }}
                       />
                       <button
                         type="button"
                         onClick={() => removeEntry(entry.key)}
-                        title="Xóa mục này"
+                        title={tr("Xóa mục này", "Delete this entry")}
+                        aria-label={tr('Xóa mục này', 'Delete this entry')}
                         style={{ color: '#EF4444', cursor: 'pointer', padding: 4, display: 'flex', alignItems: 'center' }}
                       >
                         <X size={15} />
@@ -1912,7 +1984,7 @@ export default function AIAssistantPanel({
                         value={getEntryDatePart(entry.startTime)}
                         onChange={(val) => updateEntryField(entry.key, 'date', val)}
                         className="ai-entry-date-input"
-                        ariaLabel={`Ngày cho ${entry.title || 'mục lịch'}`}
+                        ariaLabel={tr(`Ngày cho ${entry.title || 'mục lịch'}`, `Date for ${entry.title || 'calendar entry'}`)}
                       />
                       <div className="ai-entry-time-pair">
                         <Time24Input
@@ -1934,7 +2006,8 @@ export default function AIAssistantPanel({
 
                     <input
                       type="text"
-                      placeholder="Ghi chú (phòng học, địa điểm...)"
+                      placeholder={tr("Ghi chú (phòng học, địa điểm...)", "Notes (classroom, location...)")}
+                      aria-label={tr('Ghi chú', 'Notes')}
                       value={entry.note || ''}
                       onChange={(e) => updateEntryField(entry.key, 'note', e.target.value)}
                       className="ai-entry-field"
@@ -1942,25 +2015,25 @@ export default function AIAssistantPanel({
 
                     {entry.conflicts.length > 0 && (
                       <div className="ai-entry-conflict-note">
-                        <strong>Trùng giờ:</strong> {entry.conflicts.map((c) => `${c.title} (${new Date(c.startTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}–${new Date(c.endTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })})`).join(', ')}
+                        <strong>{tr("Trùng giờ:", "Time conflict:")}</strong> {entry.conflicts.map((c) => `${c.title} (${new Date(c.startTime).toLocaleTimeString(tr('vi-VN', 'en-GB'), { hour: '2-digit', minute: '2-digit' })}–${new Date(c.endTime).toLocaleTimeString(tr('vi-VN', 'en-GB'), { hour: '2-digit', minute: '2-digit' })})`).join(', ')}
                       </div>
                     )}
 
                     <HoverSelect
-                      aria-label={`Cách xử lý ${entry.title}`}
+                      aria-label={tr(`Cách xử lý ${entry.title}`, `Action for ${entry.title}`)}
                       value={scheduleActions[entry.key] || (entry.conflicts.length ? 'SKIP' : 'IMPORT')}
                       onChange={(event) => setScheduleActions((prev) => ({ ...prev, [entry.key]: event.target.value as any }))}
                       className="ai-entry-select"
                     >
                       {entry.conflicts.length === 0 ? (
-                        <option value="IMPORT">Nhập lịch này</option>
+                        <option value="IMPORT">{tr("Nhập lịch này", "Import this entry")}</option>
                       ) : (
                         <>
-                          <option value="REPLACE">Thay thế lịch đang trùng</option>
-                          <option value="MOVE_EXISTING">Dời lịch cũ sang giờ trống</option>
+                          <option value="REPLACE">{tr("Thay thế lịch đang trùng", "Replace conflicting entry")}</option>
+                          <option value="MOVE_EXISTING">{tr("Dời lịch cũ sang giờ trống", "Move existing entry to an open slot")}</option>
                         </>
                       )}
-                      <option value="SKIP">Bỏ qua lịch này</option>
+                      <option value="SKIP">{tr("Bỏ qua lịch này", "Skip this entry")}</option>
                     </HoverSelect>
                   </article>
                 ))}
@@ -1972,7 +2045,7 @@ export default function AIAssistantPanel({
                 onClick={applySchedulePreview}
                 disabled={scheduleApplyLoading || schedulePreview.entries.length === 0}
               >
-                {scheduleApplyLoading ? 'Đang lưu lịch…' : 'Xác nhận và áp dụng vào lịch trình'}
+                {scheduleApplyLoading ? tr('Đang lưu lịch…', "Saving schedule…") : tr('Xác nhận và áp dụng vào lịch trình', "Confirm and apply to calendar")}
               </button>
             </>}
           </section>
@@ -1996,9 +2069,9 @@ export default function AIAssistantPanel({
                   }}
                   key={thinkingStep}
                 >
-                  {thinkingStep === 0 && 'Đang phân tích câu lệnh...'}
-                  {thinkingStep === 1 && 'Đang đối chiếu lịch tuần...'}
-                  {thinkingStep === 2 && 'Đang hoàn thiện đề xuất...'}
+                  {thinkingStep === 0 && tr('Đang phân tích câu lệnh...', "Analyzing your request...")}
+                  {thinkingStep === 1 && tr('Đang đối chiếu lịch tuần...', "Checking your weekly calendar...")}
+                  {thinkingStep === 2 && tr('Đang hoàn thiện đề xuất...', "Finalizing the suggestion...")}
                 </div>
                 <div
                   style={{
@@ -2009,9 +2082,9 @@ export default function AIAssistantPanel({
                   }}
                   key={`sub-${thinkingStep}`}
                 >
-                  {thinkingStep === 0 && 'Trích xuất nội dung, nhóm việc và khung giờ'}
-                  {thinkingStep === 1 && 'Kiểm tra xung đột & chọn khung giờ phù hợp'}
-                  {thinkingStep === 2 && 'Chuẩn bị thẻ xác nhận lịch trình'}
+                  {thinkingStep === 0 && tr('Trích xuất nội dung, nhóm việc và khung giờ', "Extracting task details, categories, and times")}
+                  {thinkingStep === 1 && tr('Kiểm tra xung đột & chọn khung giờ phù hợp', "Checking for conflicts and finding suitable times")}
+                  {thinkingStep === 2 && tr('Chuẩn bị thẻ xác nhận lịch trình', "Preparing a schedule preview")}
                 </div>
               </div>
             </div>
@@ -2020,8 +2093,8 @@ export default function AIAssistantPanel({
 
         {/* ── Error Banner ── */}
         {apiError && !isLoading && (
-          <div className="ai-alert-box is-danger">
-            {apiError}
+          <div className="ai-alert-box is-danger" role="alert">
+            {apiError.render(tr, isEnglish)}
           </div>
         )}
 
@@ -2031,13 +2104,13 @@ export default function AIAssistantPanel({
             <div className="ai-note-summary-head">
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--primary)', fontSize: '0.82rem' }}>
                 <StickyNote size={15} />
-                <span>Tổng hợp {noteSummary.noteCount} ghi chú</span>
+                <span>{tr(`Tổng hợp ${noteSummary.noteCount} ghi chú`, `Summary of ${noteSummary.noteCount} ${noteSummary.noteCount === 1 ? 'note' : 'notes'}`)}</span>
               </div>
               <button
                 type="button"
                 className="ai-mini-btn"
                 onClick={() => setNoteSummaryOpen(false)}
-                aria-label="Đóng tóm tắt ghi chú"
+                aria-label={tr("Đóng tóm tắt ghi chú", "Close note summary")}
               >
                 <X size={13} />
               </button>
@@ -2045,7 +2118,10 @@ export default function AIAssistantPanel({
             <p className="ai-note-summary-text">{noteSummary.summary}</p>
             {noteSummary.skippedLockedCount > 0 && (
               <div className="ai-note-summary-privacy">
-                Đã bỏ qua {noteSummary.skippedLockedCount} ghi chú đang khóa riêng tư.
+                {tr(
+                  `Đã bỏ qua ${noteSummary.skippedLockedCount} ghi chú đang khóa riêng tư.`,
+                  `Skipped ${noteSummary.skippedLockedCount} locked ${noteSummary.skippedLockedCount === 1 ? 'note' : 'notes'}.`,
+                )}
               </div>
             )}
             {noteSummary.keyPoints.length > 0 && (
@@ -2057,7 +2133,7 @@ export default function AIAssistantPanel({
             )}
             {noteSummary.actionItems.length > 0 && (
               <div className="ai-note-summary-actions">
-                <div className="ai-note-summary-sub">Việc gợi ý từ ghi chú:</div>
+                <div className="ai-note-summary-sub">{tr("Việc gợi ý từ ghi chú:", "Suggested tasks from your notes:")}</div>
                 {noteSummary.actionItems.map((act, idx) => (
                   <div key={idx} className="ai-note-action-row">
                     <span>{act.title}</span>
@@ -2083,7 +2159,7 @@ export default function AIAssistantPanel({
                         }));
                       }}
                     >
-                      <Plus size={11} /> Thêm lịch
+                      <Plus size={11} /> {tr("Thêm lịch", "Schedule task")}
                     </button>
                   </div>
                 ))}
@@ -2117,12 +2193,12 @@ export default function AIAssistantPanel({
                 </div>
                 <span>
                   {parsedTask.validationType === 'INAPPROPRIATE'
-                    ? 'Nội dung không phù hợp'
+                    ? tr('Nội dung không phù hợp', "Inappropriate content")
                     : isTeamMode
-                      ? 'Trợ lý AI Đội nhóm'
+                      ? tr('Trợ lý AI Đội nhóm', "Team AI assistant")
                       : parsedTask.validationType === 'CHAT' || parsedTask.validationType === 'GREETING'
-                        ? 'Trợ lý SmartTask AI'
-                        : 'Chưa đủ thông tin công việc'}
+                        ? tr('Trợ lý SmartTask AI', "SmartTask AI assistant")
+                        : tr('Chưa đủ thông tin công việc', "Not enough task details")}
                 </span>
               </div>
 
@@ -2137,25 +2213,30 @@ export default function AIAssistantPanel({
                 }`}
               >
                 <p className="ai-val-message" style={{ whiteSpace: 'pre-line' }}>
-                  {parsedTask.validationMessage ||
+                  {parsedTask.lockedWorkspaceName !== undefined
+                    ? tr(
+                        `🔒 Quyền riêng tư: Không gian "${parsedTask.lockedWorkspaceName}" đang được đặt chế độ bảo mật riêng tư. AI không có quyền đọc dữ liệu, phân tích hay lên lịch trong không gian này để bảo vệ bí mật công việc cá nhân. Nhấp vào nút "Quyền AI" ở góc trên để mở khóa nếu cần.`,
+                        `🔒 AI access is disabled for "${parsedTask.lockedWorkspaceName}". AI cannot read, analyze, or schedule tasks in this workspace. Open AI permissions to enable access.`,
+                      )
+                    : parsedTask.validationMessage ||
                     (isTeamMode
-                      ? 'Mô tả công việc cần thêm vào nhóm hoặc yêu cầu đánh giá tiến độ thành viên.'
+                      ? tr('Mô tả công việc cần thêm vào nhóm hoặc yêu cầu đánh giá tiến độ thành viên.', "Describe a task to add to the team or ask for a progress review.")
                       : parsedTask.validationType === 'CHAT' || parsedTask.validationType === 'GREETING'
-                        ? 'Chào bạn! SmartTask AI rất vui được hỗ trợ bạn. Bạn có công việc gì cần lên lịch không?'
-                        : 'Nội dung chưa đủ cụ thể để lên lịch trình. Vui lòng nhập việc cần làm kèm thời gian bạn nhé.')}
+                        ? tr('Chào bạn! SmartTask AI rất vui được hỗ trợ bạn. Bạn có công việc gì cần lên lịch không?', "Hello! What would you like SmartTask AI to schedule for you?")
+                        : tr('Nội dung chưa đủ cụ thể để lên lịch trình. Vui lòng nhập việc cần làm kèm thời gian bạn nhé.', "There aren't enough details to schedule this. Enter a task and a time."))}
                 </p>
 
                 {/* Sample quick-pick chips — CHỈ hiển thị ở chế độ Cá nhân, không hiển thị trong Đội nhóm */}
                 {!isTeamMode && parsedTask.validationType !== 'INAPPROPRIATE' && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
                     <div className="ai-val-sample-hint">
-                      Thử bấm chọn mẫu để SmartTask lên lịch ngay:
+                      {tr("Thử bấm chọn mẫu để SmartTask lên lịch ngay:", "Try an example to see SmartTask schedule it:")}
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                       {[
-                        { text: 'Học tiếng Anh 1 tiếng lúc 20h tối mai', icon: '📚' },
-                        { text: 'Chạy bộ 30 phút vào 6h sáng mai', icon: '🏃' },
-                        { text: 'Họp nhóm đồ án lúc 9h sáng thứ 6', icon: '💻' },
+                        { text: tr('Học tiếng Anh 1 tiếng lúc 20h tối mai', "Study English for one hour tomorrow at 8 PM"), icon: '📚' },
+                        { text: tr('Chạy bộ 30 phút vào 6h sáng mai', "Go running for 30 minutes tomorrow at 6 AM"), icon: '🏃' },
+                        { text: tr('Họp nhóm đồ án lúc 9h sáng thứ 6', "Meet with my project team on Friday at 9 AM"), icon: '💻' },
                       ].map((item, idx) => (
                         <button
                           key={idx}
@@ -2168,7 +2249,7 @@ export default function AIAssistantPanel({
                         >
                           <span>{item.icon}</span>
                           <span style={{ flex: 1 }}>{item.text}</span>
-                          <span className="ai-val-sample-arrow">Lên lịch →</span>
+                          <span className="ai-val-sample-arrow">{tr("Lên lịch →", "Schedule →")}</span>
                         </button>
                       ))}
                     </div>
@@ -2186,11 +2267,11 @@ export default function AIAssistantPanel({
                 <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {isTeamMode
                     ? (parsedTask.tasks && parsedTask.tasks.length > 1
-                        ? `Đề xuất ${parsedTask.tasks.length} công việc nhóm`
-                        : 'Đề xuất công việc nhóm')
+                        ? tr(`Đề xuất ${parsedTask.tasks.length} công việc nhóm`, `${parsedTask.tasks.length} suggested team tasks`)
+                        : tr('Đề xuất công việc nhóm', "Suggested team task"))
                     : (parsedTask.tasks && parsedTask.tasks.length > 1
-                        ? `Đề xuất ${parsedTask.tasks.length} lịch trình`
-                        : 'Đề xuất lịch trình')}
+                        ? tr(`Đề xuất ${parsedTask.tasks.length} lịch trình`, `${parsedTask.tasks.length} suggested calendar entries`)
+                        : tr('Đề xuất lịch trình', "Suggested calendar entry"))}
                 </span>
               </div>
 
@@ -2218,19 +2299,19 @@ export default function AIAssistantPanel({
 
                       <div className="ai-proposal-meta">
                         <CalendarIcon size={14} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-                        <span style={{ fontWeight: 550 }}>{taskItem.formattedDateLabel}</span>
+                        <span style={{ fontWeight: 550 }}>{getDisplayDateLabel(taskItem, pendingTeamIssues[idx])}</span>
                       </div>
 
                       {!isTeamMode && (
                         <div className="ai-proposal-meta">
                           <Flag size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-                          <span>Thời lượng ước tính: {taskItem.estimatedDurationMinutes} phút</span>
+                          <span>{tr(`Thời lượng ước tính: ${taskItem.estimatedDurationMinutes} phút`, `Estimated duration: ${taskItem.estimatedDurationMinutes} min`)}</span>
                         </div>
                       )}
 
-                      {taskItem.note && (
+                      {getDisplayNote(taskItem, pendingTeamIssues[idx]) && (
                         <p className="ai-proposal-note" style={{ fontStyle: 'italic' }}>
-                          💬 {taskItem.note}
+                          💬 {getDisplayNote(taskItem, pendingTeamIssues[idx])}
                         </p>
                       )}
 
@@ -2239,10 +2320,10 @@ export default function AIAssistantPanel({
                         <div className="ai-proposal-conflict-box">
                           <div className="ai-proposal-conflict-head">
                             <AlertTriangle size={14} />
-                            <span>Khung giờ này đang bận</span>
+                            <span>{tr("Khung giờ này đang bận", "This time slot is busy")}</span>
                           </div>
                           <p className="ai-proposal-conflict-desc">
-                            {taskItem.conflictMessage}
+                            {getDisplayConflict(taskItem.conflictMessage)}
                           </p>
                         </div>
                       )}
@@ -2257,36 +2338,38 @@ export default function AIAssistantPanel({
                         <div>
                           <div className="ai-confirmed-title">
                             {isTeamMode
-                              ? `Đã thêm ${parsedTask.tasks.length} công việc vào bảng nhóm!`
-                              : `Đã lưu an toàn cả ${parsedTask.tasks.length} công việc vào lịch!`}
+                              ? tr(`Đã thêm ${parsedTask.tasks.length} công việc vào bảng nhóm!`, `Added ${parsedTask.tasks.length} tasks to the team board!`)
+                              : tr(`Đã lưu an toàn cả ${parsedTask.tasks.length} công việc vào lịch!`, `Saved all ${parsedTask.tasks.length} tasks to your calendar!`)}
                           </div>
                           <div className="ai-confirmed-sub">
                             {isTeamMode
-                              ? 'Các công việc đã hiển thị trên Bảng Kanban và Danh sách nhóm.'
-                              : 'Tất cả các công việc đã hiển thị trên bảng thời gian của bạn.'}
+                              ? tr('Các công việc đã hiển thị trên Bảng Kanban và Danh sách nhóm.', "The tasks are now on the team Kanban board and task list.")
+                              : tr('Tất cả các công việc đã hiển thị trên bảng thời gian của bạn.', "All tasks are now on your calendar.")}
                           </div>
                         </div>
                       </div>
 
-                      <div style={{ display: 'flex', gap: 8, marginTop: 4, flexWrap: 'wrap' }}>
+                      <div className="ai-confirmed-actions">
                         <button
                           type="button"
                           onClick={handleFinishTask}
                           className="ai-confirmed-done-btn"
-                          title="Xác nhận hoàn tất các công việc đã thêm vào lịch trình"
+                          title={tr("Xác nhận hoàn tất các công việc đã thêm vào lịch trình", "Finish adding tasks to the calendar")}
                         >
                           <Check size={15} />
-                          <span>Hoàn tất</span>
+                          <span>{tr("Hoàn tất", "Done")}</span>
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={handleStartNewTask}
-                          className="ai-confirm-primary-btn"
-                        >
-                          <PlusCircle size={14} />
-                          <span>{isTeamMode ? 'Thêm công việc nhóm khác' : 'Lên lịch công việc khác'}</span>
-                        </button>
+                        <div className="ai-confirmed-secondary-row">
+                          <button
+                            type="button"
+                            onClick={handleStartNewTask}
+                            className="ai-confirm-secondary-btn"
+                          >
+                            <PlusCircle size={14} />
+                            <span>{isTeamMode ? tr('Thêm công việc nhóm khác', "Add another team task") : tr('Lên lịch công việc khác', "Schedule another task")}</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ) : (
@@ -2300,10 +2383,10 @@ export default function AIAssistantPanel({
                         {isSubmitting ? (
                           <>
                             <Loader2 size={15} className="animate-spin" />
-                            <span>Đang lưu {parsedTask.tasks.length} việc...</span>
+                            <span>{tr(`Đang lưu ${parsedTask.tasks.length} việc...`, `Saving ${parsedTask.tasks.length} tasks...`)}</span>
                           </>
                         ) : (
-                          <span>Xác nhận & thêm {parsedTask.tasks.length} việc</span>
+                          <span>{tr(`Xác nhận & thêm ${parsedTask.tasks.length} việc`, `Confirm and add ${parsedTask.tasks.length} tasks`)}</span>
                         )}
                       </button>
 
@@ -2312,7 +2395,7 @@ export default function AIAssistantPanel({
                         onClick={handleStartNewTask}
                         className="ai-text-link-btn"
                       >
-                        Hủy bỏ đề xuất này
+                        {tr("Hủy bỏ đề xuất này", "Discard this suggestion")}
                       </button>
                     </div>
                   )}
@@ -2336,19 +2419,19 @@ export default function AIAssistantPanel({
 
                   <div className="ai-proposal-meta">
                     <CalendarIcon size={14} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-                    <span style={{ fontWeight: 550 }}>{parsedTask.formattedDateLabel}</span>
+                    <span style={{ fontWeight: 550 }}>{getDisplayDateLabel(parsedTask, pendingTeamIssues[0])}</span>
                   </div>
 
                   {!isTeamMode && (
                     <div className="ai-proposal-meta">
                       <Flag size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-                      <span>Thời lượng ước tính: {parsedTask.estimatedDurationMinutes} phút</span>
+                      <span>{tr(`Thời lượng ước tính: ${parsedTask.estimatedDurationMinutes} phút`, `Estimated duration: ${parsedTask.estimatedDurationMinutes} min`)}</span>
                     </div>
                   )}
 
-                  {parsedTask.note && (
+                  {getDisplayNote(parsedTask, pendingTeamIssues[0]) && (
                     <p className="ai-proposal-note" style={{ fontStyle: 'italic' }}>
-                      💬 {parsedTask.note}
+                      💬 {getDisplayNote(parsedTask, pendingTeamIssues[0])}
                     </p>
                   )}
 
@@ -2363,7 +2446,7 @@ export default function AIAssistantPanel({
                           <span>{check.promptTitle}</span>
                         </div>
                         <p className="ai-offhours-notice-desc">
-                          {check.reason}
+                          {check.reasonForLanguage(isEnglish)}
                         </p>
                       </div>
                     );
@@ -2374,10 +2457,10 @@ export default function AIAssistantPanel({
                     <div className="ai-proposal-conflict-box">
                       <div className="ai-proposal-conflict-head">
                         <AlertTriangle size={15} />
-                        <span>Khung giờ này đang bận</span>
+                        <span>{tr("Khung giờ này đang bận", "This time slot is busy")}</span>
                       </div>
                       <p className="ai-proposal-conflict-desc">
-                        {parsedTask.conflictMessage}
+                        {getDisplayConflict(parsedTask.conflictMessage)}
                       </p>
                     </div>
                   )}
@@ -2387,10 +2470,10 @@ export default function AIAssistantPanel({
                     <div className="ai-offhours-confirm-box">
                       <div className="ai-offhours-confirm-head">
                         <Clock size={16} />
-                        <span>{offHoursPendingConfirm.promptMessage}</span>
+                        <span>{tr('Bạn có muốn tiếp tục lưu lịch vào khung giờ này không?', 'Do you want to save this task at the selected time anyway?')}</span>
                       </div>
                       <p className="ai-offhours-confirm-desc">
-                        {offHoursPendingConfirm.reason}
+                        {offHoursPendingConfirm.reasonForLanguage(isEnglish) || tr('Lưu ý về khung giờ sinh hoạt và làm việc.', 'This time falls outside your usual schedule.')}
                       </p>
                       <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
                         <button
@@ -2399,14 +2482,14 @@ export default function AIAssistantPanel({
                           className="ai-confirm-secondary-btn"
                           style={{ flex: 1 }}
                         >
-                          Hủy bỏ
+                          {tr("Hủy bỏ", "Cancel")}
                         </button>
                         <button
                           type="button"
                           onClick={() => handleConfirmSchedule(offHoursPendingConfirm.useAlternative, true)}
                           className="ai-offhours-confirm-btn"
                         >
-                          Tiếp tục lưu lịch
+                          {tr("Tiếp tục lưu lịch", "Save anyway")}
                         </button>
                       </div>
                     </div>
@@ -2419,50 +2502,50 @@ export default function AIAssistantPanel({
                         <CheckCircle2 size={18} className="ai-confirmed-icon" />
                         <div>
                           <div className="ai-confirmed-title">
-                            {isTeamMode ? 'Đã thêm vào bảng công việc nhóm!' : 'Đã lưu an toàn vào lịch!'}
+                            {isTeamMode ? tr('Đã thêm vào bảng công việc nhóm!', "Added to the team board!") : tr('Đã lưu an toàn vào lịch!', "Saved to your calendar!")}
                           </div>
                           <div className="ai-confirmed-sub">
                             {isTeamMode
-                              ? 'Công việc đã hiển thị trên Bảng Kanban và Danh sách nhóm.'
-                              : 'Công việc đã hiển thị trên bảng thời gian của bạn.'}
+                              ? tr('Công việc đã hiển thị trên Bảng Kanban và Danh sách nhóm.', "The task is now on the team Kanban board and task list.")
+                              : tr('Công việc đã hiển thị trên bảng thời gian của bạn.', "The task is now on your calendar.")}
                           </div>
                         </div>
                       </div>
 
-                      <div style={{ display: 'flex', gap: 8, marginTop: 4, flexWrap: 'wrap' }}>
+                      <div className="ai-confirmed-actions">
                         <button
                           type="button"
                           onClick={handleFinishTask}
                           className="ai-confirmed-done-btn"
-                          title={isTeamMode ? 'Hoàn tất thêm công việc vào nhóm' : 'Xác nhận hoàn tất công việc đã thêm vào lịch trình'}
+                          title={isTeamMode ? tr('Hoàn tất thêm công việc vào nhóm', "Finish adding task to the team") : tr('Xác nhận hoàn tất công việc đã thêm vào lịch trình', "Finish adding task to the calendar")}
                         >
                           <Check size={15} />
-                          <span>Hoàn tất</span>
+                          <span>{tr("Hoàn tất", "Done")}</span>
                         </button>
 
-                        {!isTeamMode && (
+                        <div className="ai-confirmed-secondary-row">
+                          {!isTeamMode && (
+                            <button
+                              type="button"
+                              onClick={handleEditCreatedTask}
+                              className="ai-confirm-secondary-btn"
+                              title={tr("Chỉnh sửa công việc này nếu cần thay đổi (không tạo trùng lặp)", "Edit this task without creating a duplicate")}
+                            >
+                              <Edit3 size={13} style={{ color: 'var(--primary)' }} />
+                              <span>{tr("Sửa lịch trình", "Edit schedule")}</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
-                            onClick={handleEditCreatedTask}
+                            onClick={handleStartNewTask}
                             className="ai-confirm-secondary-btn"
-                            style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
-                            title="Chỉnh sửa công việc này nếu cần thay đổi (không tạo trùng lặp)"
+                            title={tr("Nhập công việc khác", "Enter another task")}
                           >
-                            <Edit3 size={13} style={{ color: 'var(--primary)' }} />
-                            <span>Sửa lịch trình</span>
+                            <PlusCircle size={13} />
+                            <span>{tr("Tạo việc khác", "Create another task")}</span>
                           </button>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={handleStartNewTask}
-                          className="ai-confirm-secondary-btn"
-                          style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
-                          title="Nhập công việc khác"
-                        >
-                          <PlusCircle size={13} />
-                          <span>Tạo việc khác</span>
-                        </button>
+                        </div>
                       </div>
                     </div>
                   ) : !offHoursPendingConfirm ? (
@@ -2479,7 +2562,7 @@ export default function AIAssistantPanel({
                               className="ai-confirm-primary-btn"
                             >
                               {isSubmitting ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
-                              <span>Chuyển sang giờ trống ({parsedTask.suggestedAlternativeStartTime.substring(11, 16)}–{parsedTask.suggestedAlternativeEndTime?.substring(11, 16)})</span>
+                              <span>{tr("Chuyển sang giờ trống (", "Move to an open slot (")}{parsedTask.suggestedAlternativeStartTime.substring(11, 16)}–{parsedTask.suggestedAlternativeEndTime?.substring(11, 16)})</span>
                             </button>
                           )}
 
@@ -2490,7 +2573,7 @@ export default function AIAssistantPanel({
                             disabled={isSubmitting}
                             className="ai-conflict-keep-btn"
                           >
-                            <span>Vẫn giữ giờ này ({parsedTask.startTime.substring(11, 16)}–{parsedTask.endTime.substring(11, 16)})</span>
+                            <span>{tr("Vẫn giữ giờ này (", "Keep this time (")}{parsedTask.startTime.substring(11, 16)}–{parsedTask.endTime.substring(11, 16)})</span>
                           </button>
                         </>
                       ) : (
@@ -2503,10 +2586,10 @@ export default function AIAssistantPanel({
                           {isSubmitting ? (
                             <>
                               <Loader2 size={15} className="animate-spin" />
-                              <span>{isTeamMode ? 'Đang thêm vào nhóm...' : 'Đang lưu vào lịch...'}</span>
+                              <span>{isTeamMode ? tr('Đang thêm vào nhóm...', "Adding to the team...") : tr('Đang lưu vào lịch...', "Saving to the calendar...")}</span>
                             </>
                           ) : (
-                            <span>{isTeamMode ? 'Xác nhận & thêm vào nhóm' : 'Xác nhận & thêm vào lịch'}</span>
+                            <span>{isTeamMode ? tr('Xác nhận & thêm vào nhóm', "Confirm and add to team") : tr('Xác nhận & thêm vào lịch', "Confirm and add to calendar")}</span>
                           )}
                         </button>
                       )}
@@ -2537,7 +2620,7 @@ export default function AIAssistantPanel({
                           }}
                           className="ai-text-link-btn is-primary"
                         >
-                          Chỉnh sửa chi tiết trước khi lưu
+                          {tr("Chỉnh sửa chi tiết trước khi lưu", "Edit details before saving")}
                         </button>
                       )}
                     </div>
@@ -2551,19 +2634,19 @@ export default function AIAssistantPanel({
         {/* ── Suggestions Section (Personal mode only — NO schedule suggestions in Team mode) ── */}
         {!isTeamMode && (
           <div className="ai-suggestions">
-            <div className="ai-suggestions-title">Bạn cũng có thể thử</div>
+            <div className="ai-suggestions-title">{tr("Bạn cũng có thể thử", "You can also try")}</div>
             <div className="ai-suggestions-grid">
               <button
                 type="button"
                 className="ai-suggest-item"
                 onClick={() => {
-                  const prompt = 'Sắp xếp cho tôi 2 tiếng đọc sách vào sáng mai lúc 8h';
+                  const prompt = tr('Sắp xếp cho tôi 2 tiếng đọc sách vào sáng mai lúc 8h', "Schedule two hours of reading tomorrow at 8 AM");
                   setInputText(prompt);
                   executeAiParse(prompt);
                 }}
               >
                 <BookOpen size={15} className="ai-suggest-icon" />
-                <span className="ai-suggest-text">Sắp xếp 2 tiếng đọc sách sáng mai 8h</span>
+                <span className="ai-suggest-text">{tr("Sắp xếp 2 tiếng đọc sách sáng mai 8h", "Read for two hours tomorrow at 8 AM")}</span>
                 <ExternalLink size={13} className="ai-suggest-arrow" />
               </button>
 
@@ -2571,13 +2654,13 @@ export default function AIAssistantPanel({
                 type="button"
                 className="ai-suggest-item"
                 onClick={() => {
-                  const prompt = 'Nhắc tôi chạy bộ 45 phút vào 6h sáng thứ 2 tuần sau';
+                  const prompt = tr('Nhắc tôi chạy bộ 45 phút vào 6h sáng thứ 2 tuần sau', "Remind me to run for 45 minutes next Monday at 6 AM");
                   setInputText(prompt);
                   executeAiParse(prompt);
                 }}
               >
                 <Sparkles size={15} className="ai-suggest-icon" />
-                <span className="ai-suggest-text">Nhắc chạy bộ 45 phút vào 6h sáng thứ 2</span>
+                <span className="ai-suggest-text">{tr("Nhắc chạy bộ 45 phút vào 6h sáng thứ 2", "Run for 45 minutes on Monday at 6 AM")}</span>
                 <ExternalLink size={13} className="ai-suggest-arrow" />
               </button>
 
@@ -2585,13 +2668,13 @@ export default function AIAssistantPanel({
                 type="button"
                 className="ai-suggest-item"
                 onClick={() => {
-                  const prompt = 'Hãy lặp cho tôi một lịch Tiếng Anh 2 vào lúc 1h đến 2h30p khoảng 1tiếng rưỡi chiều ngày hôm sau thứ 7';
+                  const prompt = tr('Hãy lặp cho tôi một lịch Tiếng Anh 2 vào lúc 1h đến 2h30p khoảng 1tiếng rưỡi chiều ngày hôm sau thứ 7', "Schedule a recurring English 2 class on Saturday from 1 PM to 2:30 PM");
                   setInputText(prompt);
                   executeAiParse(prompt);
                 }}
               >
                 <BookOpen size={15} className="ai-suggest-icon" />
-                <span className="ai-suggest-text">Lịch Tiếng Anh 1h đến 2h30 chiều</span>
+                <span className="ai-suggest-text">{tr("Lịch Tiếng Anh 1h đến 2h30 chiều", "English class from 1 PM to 2:30 PM")}</span>
                 <ExternalLink size={13} className="ai-suggest-arrow" />
               </button>
               <button
@@ -2600,7 +2683,7 @@ export default function AIAssistantPanel({
                 onClick={() => void handleSummarizeAllNotes()}
               >
                 <StickyNote size={15} className="ai-suggest-icon" />
-                <span className="ai-suggest-text">Tổng hợp ghi chú cá nhân của tôi</span>
+                <span className="ai-suggest-text">{tr("Tổng hợp ghi chú cá nhân của tôi", "Summarize my personal notes")}</span>
                 <ExternalLink size={13} className="ai-suggest-arrow" />
               </button>
             </div>
@@ -2612,7 +2695,7 @@ export default function AIAssistantPanel({
 
       {/* ── AI Workspace Privacy Permission Modal ── */}
       {shouldRenderImagePreview && cachedImagePreview && createPortal(
-        <div role="dialog" aria-modal="true" aria-label="Xem ảnh đính kèm" onClick={() => setActiveImagePreview(null)}
+        <div role="dialog" aria-modal="true" aria-label={tr("Xem ảnh đính kèm", "View attached image")} onClick={() => setActiveImagePreview(null)}
           style={{
             position: 'fixed',
             inset: 0,
@@ -2627,11 +2710,11 @@ export default function AIAssistantPanel({
             animation: isClosingImagePreview ? 'modalBackdropFadeOut 0.18s ease-in forwards' : 'modalBackdropFadeIn 0.2s ease-out both',
             pointerEvents: isClosingImagePreview ? 'none' : 'auto',
           }}>
-          <button type="button" aria-label="Đóng ảnh xem trước" onClick={() => setActiveImagePreview(null)}
+          <button type="button" aria-label={tr("Đóng ảnh xem trước", "Close image preview")} onClick={() => setActiveImagePreview(null)}
             style={{ position: 'absolute', top: 20, right: 20, width: 40, height: 40, border: '1px solid rgba(255,255,255,0.35)', borderRadius: '50%', background: 'rgba(15,23,42,0.72)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
             <X size={20} />
           </button>
-          <img src={cachedImagePreview} alt="Ảnh thời khóa biểu đã đính kèm" onClick={(event) => event.stopPropagation()}
+          <img src={cachedImagePreview} alt={tr("Ảnh thời khóa biểu đã đính kèm", "Attached timetable image")} onClick={(event) => event.stopPropagation()}
             style={{
               maxWidth: 'min(92vw, 1200px)',
               maxHeight: '88vh',

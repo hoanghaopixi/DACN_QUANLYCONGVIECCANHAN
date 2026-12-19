@@ -1,12 +1,15 @@
-import { useRef, useState } from 'react';
+import { useLanguage } from '../i18n/LanguageContext';
+import { localizeBuiltInCategory } from '../i18n/locale';
+import { useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
   CheckCircle2, Circle, Clock, Plus, Search, Edit3, Trash2,
-  CheckSquare, Flame, List, LayoutGrid, X, MapPin
+  CheckSquare, Flame, List, LayoutGrid, X, MapPin, ArrowUp, ArrowDown
 } from 'lucide-react';
 import { TimeBlock, Category, EisenhowerQuadrant } from '../types';
 import { matchesSearch } from '../utils/vietnameseSearch';
 import { formatDateDDMMYYYY } from '../utils/dateTimeFormat';
+import { buildByIdMap, buildCategoryLookupMaps, resolveCategoryFromMaps } from '../utils/lookupMaps';
 import ConfirmModal from './ConfirmModal';
 import EisenhowerMatrix from './EisenhowerMatrix';
 import HoverSelect from './HoverSelect';
@@ -43,6 +46,8 @@ export default function TasksView({
   onShowToast,
   onReload,
 }: TasksViewProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const [lockedTaskUnlock, setLockedTaskUnlock] = useState<{ id: number; rect: DOMRect } | null>(null);
   const isTaskCurrentlyLocked = (task: TimeBlock) =>
     Boolean(task.isLocked && !isPrivacyUnlocked && !unlockedScheduleIds?.has(task.id));
@@ -54,6 +59,7 @@ export default function TasksView({
   const [statusTab, setStatusTab] = useState<'ALL' | 'TODO' | 'IN_PROGRESS' | 'OVERDUE' | 'COMPLETED' | 'HABITS'>('ALL');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedPriority, setSelectedPriority] = useState<string>('ALL');
+  const [timeSortOrder, setTimeSortOrder] = useState<'asc' | 'desc'>('desc');
 
   const handleViewLayoutChange = (nextLayout: 'LIST' | 'EISENHOWER') => {
     if (nextLayout === viewLayout || isLayoutTransitioning) return;
@@ -132,6 +138,13 @@ export default function TasksView({
     colorCode: c.colorCode,
   }));
 
+  // Chỉ mục HashMap O(1) cho danh mục và công việc theo id
+  const categoryMaps = useMemo(() => buildCategoryLookupMaps(categories), [categories]);
+  const tasksById = useMemo(() => buildByIdMap(tasks), [tasks]);
+  const selectedCategoryObj = selectedCategory !== 'ALL'
+    ? categoryMaps.byId.get(Number(selectedCategory))
+    : undefined;
+
   // Filtered tasks
   const filteredTasks = tasks.filter((t) => {
     if (statusTab === 'TODO') {
@@ -146,11 +159,10 @@ export default function TasksView({
       if (!t.isRecurring && (t.streakCount || 0) < 2) return false;
     }
     if (selectedCategory !== 'ALL') {
-      const targetCat = categories.find((c) => String(c.id) === selectedCategory);
-      if (targetCat) {
+      if (selectedCategoryObj) {
         if (t.categoryId != null) {
-          if (Number(t.categoryId) !== Number(targetCat.id)) return false;
-        } else if (t.categoryType !== targetCat.type) {
+          if (Number(t.categoryId) !== Number(selectedCategoryObj.id)) return false;
+        } else if (t.categoryType !== selectedCategoryObj.type) {
           return false;
         }
       } else if (t.categoryType !== selectedCategory) {
@@ -169,15 +181,17 @@ export default function TasksView({
     return true;
   });
 
-  // Sort: incomplete first chronologically, then completed chronologically
+  // Sort: incomplete first, then by scheduled time (A-Z ascending or Z-A descending)
   const sortedTasks = [...filteredTasks].sort((a, b) => {
     const aCompleted = a.status === 'COMPLETED';
     const bCompleted = b.status === 'COMPLETED';
     if (aCompleted !== bCompleted) return aCompleted ? 1 : -1;
     const timeA = getTimeValue(a);
     const timeB = getTimeValue(b);
-    if (timeA !== timeB) return timeA - timeB;
-    return a.id - b.id;
+    if (timeA !== timeB) {
+      return timeSortOrder === 'asc' ? timeA - timeB : timeB - timeA;
+    }
+    return timeSortOrder === 'asc' ? a.id - b.id : b.id - a.id;
   });
 
   const hasActiveFilters =
@@ -193,52 +207,52 @@ export default function TasksView({
   const getPriorityMeta = (p?: string) => {
     switch (p) {
       case 'URGENT':
-        return { label: 'Khẩn cấp', cls: 'tv-prio-urgent' };
+        return { label: tr("Khẩn cấp", "Urgent"), cls: 'tv-prio-urgent' };
       case 'HIGH':
-        return { label: 'Cao', cls: 'tv-prio-high' };
+        return { label: tr("Cao", "High"), cls: 'tv-prio-high' };
       case 'LOW':
-        return { label: 'Thấp', cls: 'tv-prio-low' };
+        return { label: tr("Thấp", "Low"), cls: 'tv-prio-low' };
       case 'MEDIUM':
       default:
-        return { label: 'Trung bình', cls: 'tv-prio-medium' };
+        return { label: tr("Trung bình", "Medium"), cls: 'tv-prio-medium' };
     }
   };
 
   const getQuadrantMeta = (q?: string) => {
     switch (q) {
       case 'DO_FIRST':
-        return { label: 'Q1 · Làm ngay', cls: 'tv-quad-q1' };
+        return { label: tr("Q1 · Làm ngay", "Q1 · Do first"), cls: 'tv-quad-q1' };
       case 'DELEGATE':
-        return { label: 'Q3 · Xử lý nhanh', cls: 'tv-quad-q3' };
+        return { label: tr("Q3 · Xử lý nhanh", "Q3 · Delegate"), cls: 'tv-quad-q3' };
       case 'DONT_DO':
-        return { label: 'Q4 · Cắt giảm', cls: 'tv-quad-q4' };
+        return { label: tr("Q4 · Cắt giảm", "Q4 · Drop"), cls: 'tv-quad-q4' };
       case 'SCHEDULE':
       default:
-        return { label: 'Q2 · Lên lịch', cls: 'tv-quad-q2' };
+        return { label: tr("Q2 · Lên lịch", "Q2 · Schedule"), cls: 'tv-quad-q2' };
     }
   };
 
   const getCategoryMeta = (task: TimeBlock) => {
-    const sub = (task.subtext || '').trim().toLowerCase();
-    const found =
-      (task.categoryId != null
-        ? categories.find((c) => Number(c.id) === Number(task.categoryId))
-        : undefined) ||
-      (sub ? categories.find((c) => c.name?.trim().toLowerCase() === sub) : undefined) ||
-      categories.find((c) => c.type === task.categoryType);
-    return found || { name: 'Công việc', colorCode: task.colorOverride || '#426C67' };
+    const found = resolveCategoryFromMaps(categoryMaps, {
+      categoryId: task.categoryId,
+      subtextOrName: task.subtext,
+      categoryType: task.categoryType,
+    });
+    return found || { name: tr("Công việc", "Work"), colorCode: task.colorOverride || '#426C67' };
   };
 
   const formatDateTimeDetails = (startStr?: string, endStr?: string) => {
     if (!startStr) {
-      return { dateText: 'Chưa đặt lịch', timeText: '', fullText: 'Chưa đặt lịch' };
+      return { dateText: tr("Chưa đặt lịch", "Not scheduled"), timeText: '', fullText: tr("Chưa đặt lịch", "Not scheduled") };
     }
     const s = new Date(startStr);
     if (isNaN(s.getTime())) {
-      return { dateText: 'Chưa đặt lịch', timeText: '', fullText: 'Chưa đặt lịch' };
+      return { dateText: tr("Chưa đặt lịch", "Not scheduled"), timeText: '', fullText: tr("Chưa đặt lịch", "Not scheduled") };
     }
     const dayNames = ['CN', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
-    const dateText = `${dayNames[s.getDay()]}, ${formatDateDDMMYYYY(s)}`;
+    const dateText = isEnglish
+      ? s.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+      : `${dayNames[s.getDay()]}, ${formatDateDDMMYYYY(s)}`;
 
     const startTimeText = `${s.getHours().toString().padStart(2, '0')}:${s.getMinutes().toString().padStart(2, '0')}`;
     let timeText = startTimeText;
@@ -264,16 +278,16 @@ export default function TasksView({
       {/* ── Unified Page Header ── */}
       <header className="tv-header">
         <div className="tv-heading-group">
-          <h1 className="tv-title">Danh sách công việc</h1>
+          <h1 className="tv-title">{tr("Danh sách công việc", "Task list")}</h1>
           <p className="tv-subtitle">
             {totalCount === 0
-              ? 'Chưa có công việc nào trong không gian hiện tại.'
-              : `${totalCount} công việc · ${completedCount} đã hoàn thành${pastCount > 0 ? ` · ${pastCount} cần xử lý sớm` : ''}`}
+              ? tr("Chưa có công việc nào trong không gian hiện tại.", "No tasks in the current workspace.")
+              : tr(`${totalCount} công việc · ${completedCount} đã hoàn thành${pastCount > 0 ? ` · ${pastCount} cần xử lý sớm` : ''}`, `${totalCount} ${totalCount === 1 ? 'task' : 'tasks'} · ${completedCount} completed${pastCount > 0 ? ` · ${pastCount} need attention` : ''}`)}
           </p>
         </div>
 
         <div className="tv-header-actions">
-          <div className="tv-segmented" role="tablist" aria-label="Chế độ hiển thị công việc">
+          <div className="tv-segmented" role="tablist" aria-label={tr("Chế độ hiển thị công việc", "Task view mode")}>
             <button
               type="button"
               role="tab"
@@ -282,7 +296,7 @@ export default function TasksView({
               onClick={() => handleViewLayoutChange('LIST')}
             >
               <List size={15} />
-              <span>Danh sách</span>
+              <span>{tr("Danh sách", "List")}</span>
             </button>
             <button
               type="button"
@@ -292,13 +306,13 @@ export default function TasksView({
               onClick={() => handleViewLayoutChange('EISENHOWER')}
             >
               <LayoutGrid size={15} />
-              <span>Ma trận Eisenhower</span>
+              <span>{tr("Ma trận Eisenhower", "Eisenhower matrix")}</span>
             </button>
           </div>
 
           <button type="button" className="tv-primary-btn" onClick={onAddTask}>
             <Plus size={16} />
-            <span>Thêm công việc</span>
+            <span>{tr("Thêm công việc", "Add task")}</span>
           </button>
         </div>
       </header>
@@ -312,7 +326,7 @@ export default function TasksView({
                 isTaskCurrentlyLocked(t)
                   ? {
                       ...t,
-                      title: 'Lịch trình đã khóa',
+                      title: tr("Lịch trình đã khóa", "Locked schedule"),
                       description: undefined,
                       note: undefined,
                       locationName: undefined,
@@ -331,17 +345,17 @@ export default function TasksView({
                 }
               }}
               onEditTask={(task) => {
-                const original = tasks.find((orig) => orig.id === task.id) || task;
+                const original = tasksById.get(task.id) || task;
                 if (isTaskCurrentlyLocked(original)) {
-                  onShowToast?.('Vui lòng mở khóa lịch trình trước khi chỉnh sửa.');
+                  onShowToast?.(tr("Vui lòng mở khóa lịch trình trước khi chỉnh sửa.", "Unlock the schedule before editing."));
                   return;
                 }
                 onEditTask(original);
               }}
               onToggleStatus={(task) => {
-                const original = tasks.find((orig) => orig.id === task.id) || task;
+                const original = tasksById.get(task.id) || task;
                 if (isTaskCurrentlyLocked(original)) {
-                  onShowToast?.('Vui lòng mở khóa lịch trình trước khi chỉnh sửa.');
+                  onShowToast?.(tr("Vui lòng mở khóa lịch trình trước khi chỉnh sửa.", "Unlock the schedule before editing."));
                   return;
                 }
                 onToggleStatus(original);
@@ -353,13 +367,13 @@ export default function TasksView({
         ) : (
           <>
             {/* ── 5 KPI Status Filters ── */}
-            <div className="tv-kpi-strip" role="tablist" aria-label="Lọc theo trạng thái">
+            <div className="tv-kpi-strip" role="tablist" aria-label={tr("Lọc theo trạng thái", "Filter by status")}>
               {([
-                { id: 'ALL' as const, label: 'Tất cả công việc', value: totalCount, tone: 'tone-all' },
-                { id: 'TODO' as const, label: 'Đang thực hiện', value: todoCount, tone: 'tone-todo' },
-                { id: 'OVERDUE' as const, label: 'Quá hạn', value: pastCount, tone: 'tone-overdue' },
-                { id: 'COMPLETED' as const, label: 'Hoàn thành', value: completedCount, tone: 'tone-completed' },
-                { id: 'HABITS' as const, label: 'Thói quen & chuỗi', value: habitCount, tone: 'tone-habits' },
+                { id: 'ALL' as const, label: tr("Tất cả công việc", "All tasks"), value: totalCount, tone: 'tone-all' },
+                { id: 'TODO' as const, label: tr("Đang thực hiện", "Active tasks"), value: todoCount, tone: 'tone-todo' },
+                { id: 'OVERDUE' as const, label: tr("Quá hạn", "Overdue"), value: pastCount, tone: 'tone-overdue' },
+                { id: 'COMPLETED' as const, label: tr("Hoàn thành", "Completed"), value: completedCount, tone: 'tone-completed' },
+                { id: 'HABITS' as const, label: tr("Thói quen & chuỗi", "Habits and streaks"), value: habitCount, tone: 'tone-habits' },
               ]).map((kpi) => (
                 <button
                   key={kpi.id}
@@ -386,7 +400,7 @@ export default function TasksView({
                   <input
                     type="text"
                     className="tv-search-input"
-                    placeholder="Tìm theo tên hoặc ghi chú..."
+                    placeholder={tr("Tìm theo tên hoặc ghi chú...", "Search by name or note...")}
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                   />
@@ -395,20 +409,20 @@ export default function TasksView({
                       type="button"
                       className="tv-search-clear"
                       onClick={() => setSearch('')}
-                      aria-label="Xóa từ khóa tìm kiếm"
+                      aria-label={tr("Xóa từ khóa tìm kiếm", "Clear search")}
                     >
                       <X size={12} />
                     </button>
                   )}
                 </div>
 
-                <div className="tv-cat-chips" role="group" aria-label="Lọc theo nhóm">
+                <div className="tv-cat-chips" role="group" aria-label={tr("Lọc theo nhóm", "Filter by category")}>
                   <button
                     type="button"
                     className={`tv-cat-chip${selectedCategory === 'ALL' ? ' is-active' : ''}`}
                     onClick={() => setSelectedCategory('ALL')}
                   >
-                    Tất cả nhóm
+                    {tr("Tất cả nhóm", "All categories")}
                   </button>
                   {categoryOptions.map((cat) => (
                     <button
@@ -418,29 +432,30 @@ export default function TasksView({
                       onClick={() => setSelectedCategory(cat.id)}
                     >
                       <span className="tv-cat-chip-dot" style={{ background: cat.colorCode }} />
-                      <span>{cat.name}</span>
+                      <span>{localizeBuiltInCategory(cat.name, isEnglish)}</span>
                     </button>
                   ))}
                 </div>
               </div>
 
               <div className="tv-toolbar-right">
-                <span className="tv-result-count">{sortedTasks.length} kết quả</span>
+                <span className="tv-result-count">{tr(`${sortedTasks.length} kết quả`, `${sortedTasks.length} ${sortedTasks.length === 1 ? 'result' : 'results'}`)}</span>
                 {hasActiveFilters && (
                   <button type="button" className="tv-reset-btn" onClick={resetFilters}>
-                    Đặt lại
+                    {tr("Đặt lại", "Reset")}
                   </button>
                 )}
                 <HoverSelect
+                  aria-label={tr("Lọc theo mức ưu tiên", "Filter by priority")}
                   value={selectedPriority}
                   onChange={(e) => setSelectedPriority(e.target.value)}
                   className="tv-priority-select"
                 >
-                  <option value="ALL">Tất cả ưu tiên</option>
-                  <option value="URGENT">Khẩn cấp</option>
-                  <option value="HIGH">Cao</option>
-                  <option value="MEDIUM">Trung bình</option>
-                  <option value="LOW">Thấp</option>
+                  <option value="ALL">{tr("Tất cả ưu tiên", "All priorities")}</option>
+                  <option value="URGENT">{tr("Khẩn cấp", "Urgent")}</option>
+                  <option value="HIGH">{tr("Cao", "High")}</option>
+                  <option value="MEDIUM">{tr("Trung bình", "Medium")}</option>
+                  <option value="LOW">{tr("Thấp", "Low")}</option>
                 </HoverSelect>
               </div>
             </div>
@@ -451,24 +466,46 @@ export default function TasksView({
                 <div className="tv-empty-icon">
                   <CheckSquare size={22} />
                 </div>
-                <div className="tv-empty-title">Không có công việc nào phù hợp</div>
+                <div className="tv-empty-title">{tr("Không có công việc nào phù hợp", "No matching tasks")}</div>
                 <p className="tv-empty-sub">
                   {hasActiveFilters
-                    ? 'Hãy thử điều chỉnh bộ lọc hoặc từ khóa tìm kiếm.'
-                    : 'Bắt đầu bằng cách thêm công việc mới vào lịch của bạn.'}
+                    ? tr("Hãy thử điều chỉnh bộ lọc hoặc từ khóa tìm kiếm.", "Try changing your filters or search terms.")
+                    : tr("Bắt đầu bằng cách thêm công việc mới vào lịch của bạn.", "Start by adding a task to your schedule.")}
                 </p>
               </div>
             ) : (
-              <div className="tv-table-card" role="table" aria-label="Bảng công việc">
+              <div className="tv-table-card" role="table" aria-label={tr("Bảng công việc", "Task table")}>
                 <div className="tv-table-head" role="row">
                   <span aria-hidden="true" />
-                  <span role="columnheader">Công việc</span>
-                  <span role="columnheader">Thời gian</span>
-                  <span role="columnheader" className="tv-th-center">Nhóm</span>
-                  <span role="columnheader" className="tv-th-center">Ưu tiên</span>
-                  <span role="columnheader" className="tv-th-center">Ma trận</span>
-                  <span role="columnheader" className="tv-th-center">Trạng thái</span>
-                  <span role="columnheader" className="tv-th-center">Thao tác</span>
+                  <span role="columnheader">{tr("Công việc", "Task")}</span>
+                  <span role="columnheader" aria-sort={timeSortOrder === 'asc' ? 'ascending' : 'descending'}>
+                    <button
+                      type="button"
+                      className="tv-th-sort-btn"
+                      onClick={() => setTimeSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                      title={
+                        timeSortOrder === 'asc'
+                          ? tr('Thời gian: tăng dần (A → Z) — Bấm để đảo chiều Z → A', 'Time: ascending (oldest first) — Click to sort descending')
+                          : tr('Thời gian: giảm dần (Z → A) — Bấm để đảo chiều A → Z', 'Time: descending (newest first) — Click to sort ascending')
+                      }
+                      aria-label={
+                        timeSortOrder === 'asc'
+                          ? tr('Sắp xếp thời gian giảm dần (Z đến A)', 'Sort time descending')
+                          : tr('Sắp xếp thời gian tăng dần (A đến Z)', 'Sort time ascending')
+                      }
+                    >
+                      <span>{tr("Thời gian", "Time")}</span>
+                      <span className="tv-sort-arrows" aria-hidden="true">
+                        <ArrowUp size={11} className={`tv-sort-arrow${timeSortOrder === 'asc' ? ' is-active' : ''}`} />
+                        <ArrowDown size={11} className={`tv-sort-arrow${timeSortOrder === 'desc' ? ' is-active' : ''}`} />
+                      </span>
+                    </button>
+                  </span>
+                  <span role="columnheader" className="tv-th-center">{tr("Nhóm", "Category")}</span>
+                  <span role="columnheader" className="tv-th-center">{tr("Ưu tiên", "Priority")}</span>
+                  <span role="columnheader" className="tv-th-center">{tr("Ma trận", "Quadrant")}</span>
+                  <span role="columnheader" className="tv-th-center">{tr("Trạng thái", "Status")}</span>
+                  <span role="columnheader" className="tv-th-center">{tr("Thao tác", "Actions")}</span>
                 </div>
 
                 {sortedTasks.map((task, index) => {
@@ -486,7 +523,7 @@ export default function TasksView({
                     <div key={task.id} className="tv-row-wrapper">
                       {isFirstCompleted && (
                         <div className="tv-completed-divider">
-                          <span>Đã hoàn thành ({completedInViewCount})</span>
+                          <span>{tr(`Đã hoàn thành (${completedInViewCount})`, `Completed (${completedInViewCount})`)}</span>
                         </div>
                       )}
 
@@ -501,8 +538,8 @@ export default function TasksView({
                             }
                             onToggleStatus(task);
                           }}
-                          title={isLocked ? 'Nhấp để mở khóa' : isCompleted ? 'Đánh dấu chưa hoàn thành' : 'Đánh dấu hoàn thành'}
-                          aria-label={isLocked ? 'Mở khóa lịch trình' : isCompleted ? 'Đánh dấu chưa hoàn thành' : 'Đánh dấu hoàn thành'}
+                          title={isLocked ? tr("Nhấp để mở khóa", "Click to unlock") : isCompleted ? tr("Đánh dấu chưa hoàn thành", "Mark as incomplete") : tr("Đánh dấu hoàn thành", "Mark as complete")}
+                          aria-label={isLocked ? tr("Mở khóa lịch trình", "Unlock schedule") : isCompleted ? tr("Đánh dấu chưa hoàn thành", "Mark as incomplete") : tr("Đánh dấu hoàn thành", "Mark as complete")}
                         >
                           {isCompleted ? <CheckCircle2 size={19} /> : <Circle size={19} />}
                         </button>
@@ -511,7 +548,7 @@ export default function TasksView({
                           <div
                             className={`tv-task-title${isCompleted ? ' is-completed' : ''}`}
                             style={isLocked ? { display: 'inline-flex', alignItems: 'center', gap: 6, color: '#EF4444' } : undefined}
-                            title={isLocked ? 'Nhấp để nhập mật khẩu mở khóa' : task.title}
+                            title={isLocked ? tr("Nhấp để nhập mật khẩu mở khóa", "Click to enter the unlock password") : task.title}
                             onClick={(e) => {
                               if (isLocked) {
                                 setLockedTaskUnlock({ id: task.id, rect: e.currentTarget.getBoundingClientRect() });
@@ -521,7 +558,7 @@ export default function TasksView({
                             }}
                           >
                             {isLocked && <EyeLockIcon locked size={13} color="#EF4444" />}
-                            <span>{isLocked ? 'Lịch trình đã khóa' : task.title}</span>
+                            <span>{isLocked ? tr("Lịch trình đã khóa", "Locked schedule") : task.title}</span>
                           </div>
                           {!isLocked && task.note && (
                             <div className="tv-task-note" title={task.note}>
@@ -533,16 +570,16 @@ export default function TasksView({
                               {task.subtasksCount ? (
                                 <span className="tv-meta-chip">
                                   <CheckSquare size={11} />
-                                  {task.completedSubtasksCount || 0}/{task.subtasksCount} việc con
+                                  {tr(`${task.completedSubtasksCount || 0}/${task.subtasksCount} việc con`, `${task.completedSubtasksCount || 0}/${task.subtasksCount} ${task.subtasksCount === 1 ? 'subtask' : 'subtasks'}`)}
                                 </span>
                               ) : null}
                               {((task.streakCount || 0) >= 2 || task.isRecurring) && (
                                 <span
                                   className="tv-meta-chip is-streak"
-                                  title="Chuỗi ngày liên tiếp (tự động gom các công việc tên tương đồng, chấp nhận khác vài ký tự và có/không có địa điểm)"
+                                  title={tr("Chuỗi ngày liên tiếp (tự động gom các công việc tên tương đồng, chấp nhận khác vài ký tự và có/không có địa điểm)", "Consecutive days (similar task names are grouped, ignoring minor differences and location)")}
                                 >
                                   <Flame size={11} fill="currentColor" />
-                                  {(task.streakCount || 0) > 0 ? `${task.streakCount} ngày chuỗi` : 'Lặp lại'}
+                                  {(task.streakCount || 0) > 0 ? tr(`${task.streakCount} ngày chuỗi`, `${task.streakCount}-day streak`) : tr("Lặp lại", "Repeats")}
                                 </span>
                               )}
                               {task.locationName && (
@@ -574,10 +611,10 @@ export default function TasksView({
                               background: `color-mix(in srgb, ${cat.colorCode} 14%, transparent)`,
                               color: cat.colorCode,
                             }}
-                            title={cat.name}
+                            title={localizeBuiltInCategory(cat.name, isEnglish)}
                           >
                             <span className="tv-pill-dot" style={{ background: cat.colorCode }} />
-                            <span>{cat.name}</span>
+                            <span>{localizeBuiltInCategory(cat.name, isEnglish)}</span>
                           </span>
                         </div>
 
@@ -604,12 +641,12 @@ export default function TasksView({
                             }`}
                           >
                             {isCompleted
-                              ? 'Hoàn thành'
+                              ? tr("Hoàn thành", "Completed")
                               : isPast
-                              ? 'Quá hạn'
+                              ? tr("Quá hạn", "Overdue")
                               : task.status === 'IN_PROGRESS'
-                              ? 'Đang làm'
-                              : 'Cần làm'}
+                              ? tr("Đang làm", "In progress")
+                              : tr("Cần làm", "To do")}
                           </span>
                         </div>
 
@@ -624,8 +661,8 @@ export default function TasksView({
                               }
                               onEditTask(task);
                             }}
-                            title={isLocked ? 'Mở khóa lịch trình' : 'Chỉnh sửa công việc'}
-                            aria-label={isLocked ? 'Mở khóa lịch trình' : 'Chỉnh sửa công việc'}
+                            title={isLocked ? tr("Mở khóa lịch trình", "Unlock schedule") : tr("Chỉnh sửa công việc", "Edit task")}
+                            aria-label={isLocked ? tr("Mở khóa lịch trình", "Unlock schedule") : tr("Chỉnh sửa công việc", "Edit task")}
                           >
                             {isLocked ? <EyeLockIcon locked size={14} color="#EF4444" /> : <Edit3 size={14} />}
                           </button>
@@ -639,8 +676,8 @@ export default function TasksView({
                               }
                               setTaskToDelete(task);
                             }}
-                            title={isLocked ? 'Mở khóa trước khi xóa' : 'Xóa công việc'}
-                            aria-label="Xóa công việc"
+                            title={isLocked ? tr("Mở khóa trước khi xóa", "Unlock before deleting") : tr("Xóa công việc", "Delete task")}
+                            aria-label={tr("Xóa công việc", "Delete task")}
                           >
                             <Trash2 size={14} />
                           </button>
@@ -658,9 +695,10 @@ export default function TasksView({
       {/* Confirm Delete Task Modal */}
       <ConfirmModal
         isOpen={taskToDelete !== null}
-        title="Xóa công việc"
-        message={`Bạn có chắc chắn muốn xóa công việc "${taskToDelete?.title}" khỏi lịch không?`}
-        confirmText="Xóa công việc"
+        title={tr("Xóa công việc", "Delete task")}
+        message={tr(`Bạn có chắc chắn muốn xóa công việc "${taskToDelete?.title}" khỏi lịch không?`, `Are you sure you want to remove "${taskToDelete?.title}" from the schedule?`)}
+        confirmText={tr("Xóa công việc", "Delete task")}
+        cancelText={tr("Hủy bỏ", "Cancel")}
         onConfirm={() => {
           if (taskToDelete) {
             onDeleteTask(taskToDelete.id);
@@ -672,7 +710,7 @@ export default function TasksView({
 
       <PrivacyCalloutPopover
         isOpen={lockedTaskUnlock !== null}
-        title="Vui lòng nhập mật khẩu để mở khóa lịch trình này!"
+        title={tr("Vui lòng nhập mật khẩu để mở khóa lịch trình này!", "Enter your password to unlock this schedule.")}
         targetRect={lockedTaskUnlock?.rect ?? null}
         onClose={() => setLockedTaskUnlock(null)}
         onSuccess={() => {

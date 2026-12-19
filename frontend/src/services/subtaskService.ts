@@ -1,4 +1,5 @@
 import api from './api';
+import { isEnglishActive } from '../i18n/locale';
 import { Subtask } from '../types';
 
 export const subtaskService = {
@@ -45,6 +46,7 @@ export const subtaskService = {
       title: payload?.title || '',
       description: payload?.description || '',
       durationMinutes: payload?.durationMinutes || 60,
+      language: isEnglishActive() ? 'en' : 'vi',
     });
     return response.data;
   },

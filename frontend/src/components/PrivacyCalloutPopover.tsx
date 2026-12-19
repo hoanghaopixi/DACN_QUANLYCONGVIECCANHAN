@@ -1,9 +1,10 @@
+import { useLanguage } from '../i18n/LanguageContext';
+import { authErrorFeedback, authFeedback, type AuthFeedback } from '../utils/authValidation';
 import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import EyeLockIcon from './EyeLockIcon';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import { authService } from '../services/authService';
-import { formatAuthErrorMessage } from '../utils/authValidation';
 import PrivacyCalloutFrame, { CalloutPlacement, CalloutArrowAlign } from './PrivacyCalloutFrame';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 import GoogleAccountLinkModal from './GoogleAccountLinkModal';
@@ -29,10 +30,19 @@ export default function PrivacyCalloutPopover({
   targetRect,
   style = {},
 }: PrivacyCalloutPopoverProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
+  // Translate the stock prompts passed by calendar/task callers; leave custom titles alone.
+  const displayTitle = title === 'Vui lòng nhập mật khẩu để mở khóa lịch trình này!'
+    ? tr(title, 'Enter your password to unlock this schedule.')
+    : title === 'Vui lòng nhập mật khẩu để mở khóa toàn bộ lịch trình!'
+      ? tr(title, 'Enter your password to unlock all schedules.')
+      : title;
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 180);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [errorFeedback, setError] = useState<AuthFeedback | null>(null);
+  const error = errorFeedback?.();
   const [isLoading, setIsLoading] = useState(false);
   const [showGoogleSetup, setShowGoogleSetup] = useState(false);
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
@@ -104,7 +114,7 @@ export default function PrivacyCalloutPopover({
       observer.observe(formRef.current);
     }
     return () => observer?.disconnect();
-  }, [shouldRender, isGoogleNoPassword, error, title, placement]);
+  }, [shouldRender, isGoogleNoPassword, error, displayTitle, placement]);
 
   if (!shouldRender) return null;
 
@@ -120,7 +130,7 @@ export default function PrivacyCalloutPopover({
 
     const trimmed = (password || '').trim();
     if (!trimmed) {
-      setError('Vui lòng nhập mật khẩu.');
+      setError(() => authFeedback('Vui lòng nhập mật khẩu.', 'Please enter your password.'));
       inputRef.current?.focus();
       return;
     }
@@ -133,7 +143,7 @@ export default function PrivacyCalloutPopover({
       onClose();
     } catch (err: any) {
       setIsLoading(false);
-      setError(formatAuthErrorMessage(err));
+      setError(() => authErrorFeedback(err));
       inputRef.current?.focus();
     }
   };
@@ -292,7 +302,7 @@ export default function PrivacyCalloutPopover({
           }}
         >
           <EyeLockIcon locked={true} size={15} color="#EF4444" />
-          <span>{title}</span>
+          <span>{displayTitle}</span>
         </div>
 
         <div style={{ position: 'relative', width: '100%' }}>
@@ -300,6 +310,7 @@ export default function PrivacyCalloutPopover({
             ref={inputRef}
             name="privacy_unlock_token_code"
             id="privacy_unlock_token_code"
+            aria-label={tr('Mật khẩu tài khoản', 'Account password')}
             autoComplete="new-password"
             autoCorrect="off"
             autoCapitalize="off"
@@ -313,7 +324,7 @@ export default function PrivacyCalloutPopover({
               setPassword(e.target.value);
               if (error) setError(null);
             }}
-            placeholder="Nhập mật khẩu tài khoản..."
+            placeholder={tr('Nhập mật khẩu tài khoản...', 'Enter your account password...')}
             disabled={isLoading}
             style={{
               width: '100%',
@@ -336,6 +347,7 @@ export default function PrivacyCalloutPopover({
           <button
             type="button"
             onClick={() => setShowPassword(!showPassword)}
+            aria-label={showPassword ? tr('Ẩn mật khẩu', 'Hide password') : tr('Hiện mật khẩu', 'Show password')}
             tabIndex={-1}
             style={{
               position: 'absolute',
@@ -381,7 +393,7 @@ export default function PrivacyCalloutPopover({
               textAlign: 'center',
             }}
           >
-            Tài khoản Google của bạn chưa liên kết với tài khoản SmartTask. Vui lòng tạo tài khoản SmartTask để có thể khóa lịch trình!
+            {tr('Tài khoản Google của bạn chưa liên kết với tài khoản SmartTask. Vui lòng tạo tài khoản SmartTask để có thể khóa lịch trình!', 'Your Google account isn’t linked to a SmartTask account. Create a SmartTask account to lock schedules.')}
           </button>
         )}
 
@@ -401,12 +413,12 @@ export default function PrivacyCalloutPopover({
               cursor: 'pointer',
             }}
           >
-            Hủy
+            {tr('Hủy', 'Cancel')}
           </button>
           <button
             type="submit"
             disabled={isUnlockDisabled}
-            title={isGoogleNoPassword ? 'Vui lòng tạo tài khoản SmartTask trước khi mở khóa' : undefined}
+            title={isGoogleNoPassword ? tr('Vui lòng tạo tài khoản SmartTask trước khi mở khóa', 'Create a SmartTask account before unlocking') : undefined}
             style={{
               padding: '5px 15px',
               borderRadius: 6,
@@ -423,7 +435,7 @@ export default function PrivacyCalloutPopover({
               boxShadow: isUnlockDisabled ? 'none' : '0 2px 6px rgba(108, 92, 231, 0.3)',
             }}
           >
-            {isLoading ? <Loader2 size={12} className="spin-animate" /> : 'Mở khóa'}
+            {isLoading ? <Loader2 size={12} className="spin-animate" /> : tr('Mở khóa', 'Unlock')}
           </button>
         </div>
       </form>

@@ -8,12 +8,16 @@ import com.taskmanager.dto.ProductivityReportDto.DailySummaryDto;
 import com.taskmanager.dto.ProductivityReportDto.TaskItemDto;
 import com.taskmanager.entity.DanhMuc;
 import com.taskmanager.entity.NhatKyNangSuat;
+import com.taskmanager.entity.NhatKyThoiQuen;
 import com.taskmanager.entity.CongViec;
 import com.taskmanager.entity.KhoiThoiGian;
 import com.taskmanager.repository.CategoryRepository;
+import com.taskmanager.repository.HabitLogRepository;
 import com.taskmanager.repository.ProductivityLogRepository;
 import com.taskmanager.repository.TaskRepository;
 import com.taskmanager.repository.TimeBlockRepository;
+import com.taskmanager.repository.UserPreferenceRepository;
+import com.taskmanager.util.RequestLanguageResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -38,9 +42,11 @@ public class ProductivityService {
     private final ProductivityLogRepository productivityLogRepository;
     private final CategoryRepository categoryRepository;
     private final TimeBlockRepository timeBlockRepository;
+    private final HabitLogRepository habitLogRepository;
     private final GeminiApiClient geminiApiClient;
     private final JsonMapper objectMapper;
     private final AiMemoryService aiMemoryService;
+    private final UserPreferenceRepository userPreferenceRepository;
 
     private static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm");
@@ -164,8 +170,8 @@ public class ProductivityService {
                 totalTasksToday, completedCount, totalFocusMinutes,
                 onTimeRate.doubleValue(), overdueCount, !reportDate.isBefore(todayVn));
 
-        // 5. Streak calculation (unified with block dates)
-        int streak = calculateStreak(allUserTasks, blocksByTaskId, reportDate, todayVn);
+        // 5. Streak calculation (unified with block dates & habit check-in logs)
+        int streak = calculateStreak(userId, allUserTasks, blocksByTaskId, reportDate, todayVn);
 
         // 6. Map completed and pending task items (including standalone blocks)
         List<TaskItemDto> completedItems = new ArrayList<>(completedTodayList.stream()
@@ -202,6 +208,8 @@ public class ProductivityService {
                 .count();
 
         // 8. AI Coach Insights (always invoke Gemini AI when configured; bypass cache if forceRefresh=true)
+        boolean isEnglish = RequestLanguageResolver.resolveIsEnglish(
+                null, userPreferenceRepository.findByUserId(userId).orElse(null));
         String aiFeedback = generateFallbackFeedback(score, completedCount, totalTasksToday, totalFocusMinutes);
         String aiStrengths = generateFallbackStrengths(onTimeRate.doubleValue(), completedCount, totalFocusMinutes);
         String aiTips = generateFallbackTips(overdueCount, totalFocusMinutes, totalTasksToday);
@@ -210,6 +218,7 @@ public class ProductivityService {
         if (geminiApiClient.isConfigured()) {
             String metricsSignature = String.join("|",
                     String.valueOf(userId), reportDate.toString(),
+                    isEnglish ? "en" : "vi",
                     String.valueOf(completedCount), String.valueOf(totalTasksToday),
                     String.valueOf(totalFocusMinutes), String.valueOf(overdueCount),
                     String.valueOf(score), String.valueOf(streak),
@@ -222,26 +231,36 @@ public class ProductivityService {
                 aiFeedbackGenerated = true;
             } else try {
                 String completedTitles = completedTodayList.stream()
-                        .map(t -> Boolean.TRUE.equals(t.getIsLocked()) ? "công việc riêng tư" : t.getTitle())
+                        .map(t -> Boolean.TRUE.equals(t.getIsLocked()) ? (isEnglish ? "private task" : "công việc riêng tư") : t.getTitle())
                         .filter(Objects::nonNull)
                         .limit(5)
                         .collect(Collectors.joining(", "));
                 String pendingTitles = pendingItems.stream()
-                        .map(item -> Boolean.TRUE.equals(item.getIsLocked()) ? "công việc riêng tư" : item.getTitle())
+                        .map(item -> Boolean.TRUE.equals(item.getIsLocked()) ? (isEnglish ? "private task" : "công việc riêng tư") : item.getTitle())
                         .filter(Objects::nonNull)
                         .limit(3)
                         .collect(Collectors.joining(", "));
-                String prompt = String.format(
-                        "Số liệu năng suất ngày %s: hoàn thành %d/%d công việc (%s); còn lại: %s; tập trung %d phút qua %d phiên; trễ hạn %d; đúng hạn %s%%; điểm %d/100; chuỗi %d ngày. Tổng 7 ngày qua: %d việc xong, %d phút tập trung. Lịch 7 ngày tới: %d việc sắp tới.",
-                        reportDate, completedCount, totalTasksToday,
-                        completedTitles.isBlank() ? "không có" : completedTitles,
-                        pendingTitles.isBlank() ? "không có" : pendingTitles,
-                        totalFocusMinutes, totalFocusSessions, overdueCount, onTimeRate, score, streak,
-                        weeklyCompleted, weeklyFocusMins, upcomingNext7DaysCount);
-                String systemInstruction = "Bạn là huấn luyện viên năng suất cá nhân của SmartTask. "
-                        + "Dựa trên số liệu, trả về duy nhất JSON hợp lệ dạng {\"feedback\": string, \"strengths\": string, \"tips\": string}. "
-                        + "feedback tối đa 2 câu, strengths 1 câu, tips 1-2 gợi ý hành động cụ thể. "
-                        + "Viết tiếng Việt tự nhiên, khích lệ, không dùng emoji, không bịa thêm dữ liệu.";
+                String prompt = isEnglish
+                        ? String.format(
+                                "Productivity metrics for %s: completed %d/%d tasks (%s); remaining: %s; focused %d minutes across %d sessions; overdue %d; on-time rate %s%%; score %d/100; streak %d days. Last 7 days: %d tasks completed, %d focus minutes. Next 7 days: %d upcoming tasks.",
+                                reportDate, completedCount, totalTasksToday,
+                                completedTitles.isBlank() ? "none" : completedTitles,
+                                pendingTitles.isBlank() ? "none" : pendingTitles,
+                                totalFocusMinutes, totalFocusSessions, overdueCount, onTimeRate, score, streak,
+                                weeklyCompleted, weeklyFocusMins, upcomingNext7DaysCount)
+                        : String.format(
+                                "Số liệu năng suất ngày %s: hoàn thành %d/%d công việc (%s); còn lại: %s; tập trung %d phút qua %d phiên; trễ hạn %d; đúng hạn %s%%; điểm %d/100; chuỗi %d ngày. Tổng 7 ngày qua: %d việc xong, %d phút tập trung. Lịch 7 ngày tới: %d việc sắp tới.",
+                                reportDate, completedCount, totalTasksToday,
+                                completedTitles.isBlank() ? "không có" : completedTitles,
+                                pendingTitles.isBlank() ? "không có" : pendingTitles,
+                                totalFocusMinutes, totalFocusSessions, overdueCount, onTimeRate, score, streak,
+                                weeklyCompleted, weeklyFocusMins, upcomingNext7DaysCount);
+                String systemInstruction = isEnglish
+                        ? "You are SmartTask's personal productivity coach. Based on the metrics, return ONLY valid JSON: {\"feedback\": string, \"strengths\": string, \"tips\": string}. Keep feedback <= 2 sentences, strengths = 1 sentence, tips = 1-2 concrete actions. Write natural, encouraging English without emojis or invented numbers."
+                        : "Bạn là huấn luyện viên năng suất cá nhân của SmartTask. "
+                                + "Dựa trên số liệu, trả về duy nhất JSON hợp lệ dạng {\"feedback\": string, \"strengths\": string, \"tips\": string}. "
+                                + "feedback tối đa 2 câu, strengths 1 câu, tips 1-2 gợi ý hành động cụ thể. "
+                                + "Viết tiếng Việt tự nhiên, khích lệ, không dùng emoji, không bịa thêm dữ liệu.";
 
                 long aiStart = System.currentTimeMillis();
                 Optional<GeminiApiClient.GeneratedContent> generated = geminiApiClient.generateJson(
@@ -490,27 +509,66 @@ public class ProductivityService {
         return (int) Math.max(20, Math.min(100, Math.round(totalScore)));
     }
 
+    /**
+     * Thu thập toàn bộ ngày có công việc hoàn thành vào HashSet trong 1 lượt duyệt O(N)
+     * thay cho vòng lặp quét lại toàn bộ danh sách công việc tối đa 365 lần (O(365 * N)).
+     */
+    private Set<LocalDate> collectCompletedDates(
+            Long userId,
+            List<CongViec> allTasks,
+            Map<Long, List<KhoiThoiGian>> blocksByTaskId) {
+        Set<LocalDate> completedDates = new HashSet<>(allTasks.size() * 2);
+        for (CongViec t : allTasks) {
+            if (!"COMPLETED".equalsIgnoreCase(t.getStatus())) {
+                continue;
+            }
+            if (t.getCompletedAt() != null) {
+                completedDates.add(t.getCompletedAt().atZoneSameInstant(VIETNAM_ZONE).toLocalDate());
+                continue;
+            }
+            List<KhoiThoiGian> blocks = t.getId() != null ? blocksByTaskId.get(t.getId()) : null;
+            if (blocks != null && !blocks.isEmpty()) {
+                for (KhoiThoiGian b : blocks) {
+                    completedDates.add(b.getStartTime().atZoneSameInstant(VIETNAM_ZONE).toLocalDate());
+                }
+                continue;
+            }
+            if (t.getDueDate() != null) {
+                completedDates.add(t.getDueDate().atZoneSameInstant(VIETNAM_ZONE).toLocalDate());
+            }
+            if (t.getFixedStartTime() != null) {
+                completedDates.add(t.getFixedStartTime().atZoneSameInstant(VIETNAM_ZONE).toLocalDate());
+            }
+            if (t.getUpdatedAt() != null) {
+                completedDates.add(t.getUpdatedAt().atZoneSameInstant(VIETNAM_ZONE).toLocalDate());
+            }
+        }
+        if (userId != null) {
+            for (NhatKyThoiQuen h : habitLogRepository.findByUserIdOrderByCheckInDateDesc(userId)) {
+                if ("COMPLETED".equalsIgnoreCase(h.getStatus()) && h.getCheckInDate() != null) {
+                    completedDates.add(h.getCheckInDate());
+                }
+            }
+        }
+        return completedDates;
+    }
+
     private int calculateStreak(
+            Long userId,
             List<CongViec> allTasks,
             Map<Long, List<KhoiThoiGian>> blocksByTaskId,
             LocalDate anchorDate,
             LocalDate todayVn) {
+        Set<LocalDate> completedDates = collectCompletedDates(userId, allTasks, blocksByTaskId);
         int streak = 0;
         LocalDate cur = anchorDate;
-        boolean anchorHasTasks = allTasks.stream().anyMatch(t -> isCompletedOnDate(t, anchorDate, blocksByTaskId));
-        if (!anchorHasTasks && cur.isEqual(todayVn)) {
+        if (!completedDates.contains(anchorDate) && cur.isEqual(todayVn)) {
             cur = cur.minusDays(1);
         }
 
-        while (streak < 365) {
-            final LocalDate checkDate = cur;
-            boolean hasCompleted = allTasks.stream().anyMatch(t -> isCompletedOnDate(t, checkDate, blocksByTaskId));
-            if (hasCompleted) {
-                streak++;
-                cur = cur.minusDays(1);
-            } else {
-                break;
-            }
+        while (streak < 365 && completedDates.contains(cur)) {
+            streak++;
+            cur = cur.minusDays(1);
         }
         return streak;
     }
@@ -522,53 +580,74 @@ public class ProductivityService {
             LocalDate anchorDate,
             LocalDate todayVn,
             OffsetDateTime nowVn) {
-        List<DailySummaryDto> list = new ArrayList<>();
+        List<DailySummaryDto> list = new ArrayList<>(7);
         String[] dayNames = {"CN", "T2", "T3", "T4", "T5", "T6", "T7"};
+        LocalDate windowStart = anchorDate.minusDays(6);
+
         Set<Long> knownTaskIds = allTasks.stream()
                 .map(CongViec::getId)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
+
+        // Lập chỉ mục khối thời gian 7 ngày vào HashMap<LocalDate, List<KhoiThoiGian>> trong 1 lượt O(B)
+        Map<LocalDate, List<KhoiThoiGian>> blocksByDate = new HashMap<>(16);
+        for (KhoiThoiGian tb : allActiveBlocks) {
+            LocalDate blockDate = tb.getStartTime().atZoneSameInstant(VIETNAM_ZONE).toLocalDate();
+            if (!blockDate.isBefore(windowStart) && !blockDate.isAfter(anchorDate)) {
+                blocksByDate.computeIfAbsent(blockDate, ignored -> new ArrayList<>()).add(tb);
+            }
+        }
 
         for (int i = 6; i >= 0; i--) {
             LocalDate d = anchorDate.minusDays(i);
             int dayOfWeekIdx = d.getDayOfWeek().getValue() % 7;
             String dayName = dayNames[dayOfWeekIdx];
 
-            List<CongViec> dayCompletedTasks = allTasks.stream()
-                    .filter(t -> isCompletedOnDate(t, d, blocksByTaskId))
-                    .toList();
-            Set<Long> dayCompletedIds = dayCompletedTasks.stream()
-                    .map(CongViec::getId)
-                    .filter(Objects::nonNull)
-                    .collect(Collectors.toSet());
+            List<CongViec> dayCompletedTasks = new ArrayList<>();
+            Set<Long> dayCompletedIds = new HashSet<>();
+            int dayTaskTotal = 0;
+            int dayOverdue = 0;
+            for (CongViec t : allTasks) {
+                boolean completedOnDay = isCompletedOnDate(t, d, blocksByTaskId);
+                if (completedOnDay) {
+                    dayCompletedTasks.add(t);
+                    if (t.getId() != null) {
+                        dayCompletedIds.add(t.getId());
+                    }
+                    dayTaskTotal++;
+                } else if (isScheduledOrDueOnDate(t, d, blocksByTaskId)) {
+                    dayTaskTotal++;
+                }
+                if (isOverdueOnDate(t, d, todayVn, nowVn, blocksByTaskId)) {
+                    dayOverdue++;
+                }
+            }
 
-            List<KhoiThoiGian> dayBlocks = allActiveBlocks.stream()
-                    .filter(tb -> tb.getStartTime().atZoneSameInstant(VIETNAM_ZONE).toLocalDate().isEqual(d))
-                    .toList();
-            List<KhoiThoiGian> dayStandalone = dayBlocks.stream()
-                    .filter(tb -> tb.getTaskId() == null || !knownTaskIds.contains(tb.getTaskId()))
-                    .toList();
+            List<KhoiThoiGian> dayBlocks = blocksByDate.getOrDefault(d, List.of());
+            int standaloneTotal = 0;
+            int standaloneCompleted = 0;
+            int dayBlockFocus = 0;
+            for (KhoiThoiGian tb : dayBlocks) {
+                boolean isStandalone = tb.getTaskId() == null || !knownTaskIds.contains(tb.getTaskId());
+                boolean isBlockCompleted = "COMPLETED".equalsIgnoreCase(tb.getStatus());
+                if (isStandalone) {
+                    standaloneTotal++;
+                    if (isBlockCompleted) {
+                        standaloneCompleted++;
+                    }
+                }
+                if (isBlockCompleted || (tb.getTaskId() != null && dayCompletedIds.contains(tb.getTaskId()))) {
+                    dayBlockFocus += (int) Math.max(0, Duration.between(tb.getStartTime(), tb.getEndTime()).toMinutes());
+                }
+            }
 
-            int dayCompleted = dayCompletedTasks.size()
-                    + (int) dayStandalone.stream().filter(tb -> "COMPLETED".equalsIgnoreCase(tb.getStatus())).count();
-            int dayTotal = (int) allTasks.stream()
-                    .filter(t -> isCompletedOnDate(t, d, blocksByTaskId) || isScheduledOrDueOnDate(t, d, blocksByTaskId))
-                    .count() + dayStandalone.size();
-            if (dayTotal < dayCompleted) dayTotal = dayCompleted;
+            int dayCompleted = dayCompletedTasks.size() + standaloneCompleted;
+            int dayTotal = Math.max(dayTaskTotal + standaloneTotal, dayCompleted);
 
-            int dayOverdue = (int) allTasks.stream()
-                    .filter(t -> isOverdueOnDate(t, d, todayVn, nowVn, blocksByTaskId))
-                    .count();
-
-            int dayTaskFocus = dayCompletedTasks.stream()
-                    .mapToInt(t -> resolveTaskDurationMinutes(t, blocksByTaskId, d))
-                    .sum();
-
-            int dayBlockFocus = (int) dayBlocks.stream()
-                    .filter(tb -> "COMPLETED".equalsIgnoreCase(tb.getStatus())
-                            || (tb.getTaskId() != null && dayCompletedIds.contains(tb.getTaskId())))
-                    .mapToLong(tb -> Math.max(0, Duration.between(tb.getStartTime(), tb.getEndTime()).toMinutes()))
-                    .sum();
+            int dayTaskFocus = 0;
+            for (CongViec t : dayCompletedTasks) {
+                dayTaskFocus += resolveTaskDurationMinutes(t, blocksByTaskId, d);
+            }
 
             int actualFocus = Math.max(dayTaskFocus, dayBlockFocus);
             double dayOnTime = (dayCompleted + dayOverdue > 0)

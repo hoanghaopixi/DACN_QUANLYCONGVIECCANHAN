@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { useLanguage } from '../i18n/LanguageContext';
 import { createPortal } from 'react-dom';
 import { X, Tag, Trash2, AlertTriangle } from 'lucide-react';
 import { Category } from '../types';
@@ -14,14 +15,14 @@ interface CategoryModalProps {
 }
 
 const PRESET_COLORS = [
-  { color: '#426C67', label: 'Xanh Sage' },
-  { color: '#527CA0', label: 'Xanh Slate' },
-  { color: '#74678D', label: 'Tím Mận trầm' },
-  { color: '#4F806B', label: 'Rừng thông' },
-  { color: '#A47743', label: 'Nâu Hổ phách' },
-  { color: '#3B82F6', label: 'Xanh dương' },
-  { color: '#10B981', label: 'Xanh ngọc' },
-  { color: '#EF4444', label: 'Đỏ khẩn cấp' },
+  { color: '#426C67', label: 'Xanh Sage', labelEn: "Sage green" },
+  { color: '#527CA0', label: 'Xanh Slate', labelEn: "Slate blue" },
+  { color: '#74678D', label: 'Tím Mận trầm', labelEn: "Muted plum" },
+  { color: '#4F806B', label: 'Rừng thông', labelEn: "Pine green" },
+  { color: '#A47743', label: 'Nâu Hổ phách', labelEn: "Amber brown" },
+  { color: '#3B82F6', label: 'Xanh dương', labelEn: "Blue" },
+  { color: '#10B981', label: 'Xanh ngọc', labelEn: "Emerald" },
+  { color: '#EF4444', label: 'Đỏ khẩn cấp', labelEn: "Alert red" },
 ];
 
 export default function CategoryModal({
@@ -31,14 +32,16 @@ export default function CategoryModal({
   onDelete,
   category,
 }: CategoryModalProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 200);
   const [name, setName] = useState('');
   const [colorCode, setColorCode] = useState('#426C67');
   const [loading, setLoading] = useState(false);
 
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<{ cause: unknown } | null>(null);
+  const [saveError, setSaveError] = useState<{ type: 'name-length' } | { type: 'request'; cause: unknown } | null>(null);
   const [isInputFocused, setIsInputFocused] = useState(false);
   const backdropMouseDownRef = useRef(false);
 
@@ -83,7 +86,7 @@ export default function CategoryModal({
     const trimmed = name.trim();
     if (loading || !trimmed) return;
     if (trimmed.length > 100) {
-      setSaveError('Tên nhóm công việc không được vượt quá 100 ký tự.');
+      setSaveError({ type: 'name-length' });
       return;
     }
     try {
@@ -96,7 +99,7 @@ export default function CategoryModal({
       });
       onClose();
     } catch (err: any) {
-      setSaveError(formatApiErrorMessage(err, 'Không thể lưu nhóm công việc. Vui lòng thử lại!'));
+      setSaveError({ type: 'request', cause: err });
     } finally {
       setLoading(false);
     }
@@ -110,8 +113,7 @@ export default function CategoryModal({
       await onDelete(category.id);
       onClose();
     } catch (err: any) {
-      const msg = formatApiErrorMessage(err, 'Không thể xóa nhóm này vì đang có công việc đang sử dụng!');
-      setDeleteError(msg);
+      setDeleteError({ cause: err });
     } finally {
       setLoading(false);
     }
@@ -146,7 +148,7 @@ export default function CategoryModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={category ? 'Chỉnh sửa nhóm' : 'Thêm nhóm mới'}
+        aria-label={category ? tr('Chỉnh sửa nhóm', "Edit category") : tr('Thêm nhóm mới', "Add category")}
         style={{
           width: '100%',
           maxWidth: 520,
@@ -194,14 +196,14 @@ export default function CategoryModal({
               <Tag size={16} />
             </div>
             <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: 'var(--text)' }}>
-              {category ? 'Chỉnh sửa nhóm' : 'Thêm nhóm mới'}
+              {category ? tr('Chỉnh sửa nhóm', "Edit category") : tr('Thêm nhóm mới', "Add category")}
             </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
             disabled={loading}
-            aria-label="Đóng"
+            aria-label={tr("Đóng", "Close")}
             style={{
               background: 'none',
               border: 'none',
@@ -238,10 +240,10 @@ export default function CategoryModal({
               </div>
               <div>
                 <h4 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: 'var(--text)' }}>
-                  Xác nhận xóa nhóm "{category?.name}"?
+                  {tr(`Xác nhận xóa nhóm "${category?.name}"?`, `Delete the category "${category?.name}"?`)}
                 </h4>
                 <p style={{ margin: '4px 0 0', fontSize: '0.82rem', color: 'var(--text-3)' }}>
-                  Hành động này sẽ xóa vĩnh viễn nhóm danh mục này.
+                  {tr("Hành động này sẽ xóa vĩnh viễn nhóm danh mục này.", "This will permanently delete the category.")}
                 </p>
               </div>
             </div>
@@ -258,7 +260,7 @@ export default function CategoryModal({
                 marginBottom: 16,
               }}
             >
-              Lưu ý: Hệ thống không cho phép xóa nhóm nếu đang có công việc sử dụng nhóm này.
+              {tr("Lưu ý: Hệ thống không cho phép xóa nhóm nếu đang có công việc sử dụng nhóm này.", "You cannot delete a category that is assigned to any tasks.")}
             </div>
 
             {deleteError && (
@@ -275,7 +277,7 @@ export default function CategoryModal({
                   fontWeight: 600,
                 }}
               >
-                {deleteError}
+                {formatApiErrorMessage(deleteError.cause, tr('Không thể xóa nhóm này vì đang có công việc đang sử dụng!', 'Could not delete this category because it is in use.'))}
               </div>
             )}
 
@@ -298,7 +300,7 @@ export default function CategoryModal({
                   cursor: 'pointer',
                 }}
               >
-                Quay lại
+                {tr("Quay lại", "Go back")}
               </button>
               <button
                 type="button"
@@ -320,7 +322,7 @@ export default function CategoryModal({
                 }}
               >
                 <Trash2 size={14} />
-                <span>{loading ? 'Đang xóa...' : 'Xóa nhóm'}</span>
+                <span>{loading ? tr('Đang xóa...', "Deleting…") : tr('Xóa nhóm', "Delete category")}</span>
               </button>
             </div>
           </div>
@@ -336,12 +338,12 @@ export default function CategoryModal({
                 marginBottom: 6,
               }}
             >
-              Tên nhóm công việc <span style={{ color: '#EF4444' }}>*</span>
+              {tr("Tên nhóm công việc", "Category name")} <span style={{ color: '#EF4444' }}>*</span>
             </label>
             <input
               type="text"
               maxLength={100}
-              placeholder="VD: Dự án cá nhân, Gia đình, Thể thao..."
+              placeholder={tr("VD: Dự án cá nhân, Gia đình, Thể thao...", "e.g. Personal projects, Family, Sports")}
               value={name}
               onChange={(e) => {
                 setName(e.target.value);
@@ -381,7 +383,9 @@ export default function CategoryModal({
                 fontWeight: 600,
               }}
             >
-              {saveError}
+              {saveError.type === 'name-length'
+                ? tr('Tên nhóm công việc không được vượt quá 100 ký tự.', 'The category name must be 100 characters or fewer.')
+                : formatApiErrorMessage(saveError.cause, tr('Không thể lưu nhóm công việc. Vui lòng thử lại!', 'Could not save the category. Please try again.'))}
             </div>
           )}
 
@@ -396,7 +400,7 @@ export default function CategoryModal({
                 marginBottom: 8,
               }}
             >
-              Màu sắc nhận diện
+              {tr("Màu sắc nhận diện", "Category color")}
             </label>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(108px, 1fr))', gap: 8 }}>
               {PRESET_COLORS.map((item) => {
@@ -435,7 +439,7 @@ export default function CategoryModal({
                       }}
                     />
                     <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'left' }}>
-                      {item.label}
+                      {isEnglish ? item.labelEn : item.label}
                     </span>
                   </button>
                 );
@@ -476,7 +480,7 @@ export default function CategoryModal({
                 }}
               >
                 <Trash2 size={15} />
-                <span>Xóa nhóm</span>
+                <span>{tr("Xóa nhóm", "Delete category")}</span>
               </button>
             )}
 
@@ -496,7 +500,7 @@ export default function CategoryModal({
                   cursor: loading ? 'not-allowed' : 'pointer',
                 }}
               >
-                Hủy
+                {tr("Hủy", "Cancel")}
               </button>
               <button
                 type="submit"
@@ -513,7 +517,7 @@ export default function CategoryModal({
                   opacity: loading || !name.trim() ? 0.6 : 1,
                 }}
               >
-                {loading ? 'Đang lưu...' : category ? 'Cập nhật' : 'Tạo nhóm'}
+                {loading ? tr('Đang lưu...', "Saving…") : category ? tr('Cập nhật', "Update") : tr('Tạo nhóm', "Create category")}
               </button>
             </div>
           </div>

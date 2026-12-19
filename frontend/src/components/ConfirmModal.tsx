@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useLanguage } from '../i18n/LanguageContext';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
 import { useModalAnimation } from '../hooks/useModalAnimation';
@@ -23,13 +24,15 @@ export default function ConfirmModal({
   message,
   warningNote,
   errorMessage,
-  confirmText = 'Xóa dữ liệu',
-  cancelText = 'Hủy bỏ',
+  confirmText,
+  cancelText,
   isDanger = true,
   isLoading = false,
   onConfirm,
   onCancel,
 }: ConfirmModalProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 180);
   const backdropMouseDownRef = useRef(false);
 
@@ -137,6 +140,7 @@ export default function ConfirmModal({
 
           <button
             type="button"
+            aria-label={tr('Đóng', 'Close')}
             onClick={onCancel}
             style={{
               width: 30,
@@ -227,7 +231,7 @@ export default function ConfirmModal({
               cursor: 'pointer',
             }}
           >
-            {cancelText}
+            {cancelText ?? tr('Hủy bỏ', 'Cancel')}
           </button>
 
           <button
@@ -251,7 +255,7 @@ export default function ConfirmModal({
             }}
           >
             {isDanger && <Trash2 size={14} />}
-            <span>{isLoading ? 'Đang xử lý...' : confirmText}</span>
+            <span>{isLoading ? tr('Đang xử lý...', 'Processing…') : (confirmText ?? tr('Xóa dữ liệu', 'Delete data'))}</span>
           </button>
         </div>
       </div>

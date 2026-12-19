@@ -1,4 +1,5 @@
 import { CSSProperties, useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
+import { useLanguage } from '../i18n/LanguageContext';
 import { createPortal } from 'react-dom';
 import { TimeBlock, Category } from '../types';
 import { Plus, Trash2, Copy, Check } from 'lucide-react';
@@ -6,6 +7,7 @@ import EyeLockIcon from './EyeLockIcon';
 import PrivacyCalloutPopover from './PrivacyCalloutPopover';
 import DuplicateSchedulePopover from './DuplicateSchedulePopover';
 import { formatDateDDMMYYYY } from '../utils/dateTimeFormat';
+import { buildCategoryLookupMaps, resolveCategoryFromMaps } from '../utils/lookupMaps';
 
 interface MonthCalendarProps {
   currentDate: Date;
@@ -58,6 +60,8 @@ export default function MonthCalendar({
   onUnlockSingle,
   onLockSingle,
 }: MonthCalendarProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const [hoveredDay, setHoveredDay] = useState<HoveredMonthDay | null>(null);
   const [popoverPosition, setPopoverPosition] = useState<CSSProperties | null>(null);
   const [isPopoverClosing, setIsPopoverClosing] = useState(false);
@@ -265,12 +269,22 @@ export default function MonthCalendar({
   const now = new Date();
   const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
-  const weekHeaders = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ Nhật'];
+  const weekHeaders = isEnglish
+    ? ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+    : ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ Nhật'];
+
+  const formatCalendarDate = (date: Date) => isEnglish
+    ? new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }).format(date)
+    : formatDateDDMMYYYY(date);
+  // Lập chỉ mục HashMap danh mục (O(1) lookup cho từng ô ngày trên lịch tháng)
+  const categoryMaps = useMemo(() => buildCategoryLookupMaps(categories), [categories]);
 
   // Memoized filtered blocks grouped by YYYY-MM-DD so hovering across days is O(1)
   const tasksByDate = useMemo(() => {
     const nowTs = Date.now();
-    const selectedCat = selectedCategory ? categories.find((c) => c.name === selectedCategory) : null;
+    const selectedCat = selectedCategory
+      ? categoryMaps.byNameLower.get(selectedCategory.trim().toLowerCase()) || null
+      : null;
     const map = new Map<string, typeof timeBlocks>();
     for (const b of timeBlocks) {
       if (statusFilter !== 'ALL') {
@@ -299,18 +313,15 @@ export default function MonthCalendar({
       list.sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
     }
     return map;
-  }, [timeBlocks, statusFilter, selectedCategory, categories]);
+  }, [timeBlocks, statusFilter, selectedCategory, categoryMaps]);
 
   const hoveredDayTasks = hoveredDay ? (tasksByDate.get(hoveredDay.dateStr) || []) : [];
 
   const getCategoryColor = (task: { categoryId?: number; categoryType?: string; colorOverride?: string }) => {
-    const matchedCat =
-      (task.categoryId != null
-        ? categories.find((c) => c.id === task.categoryId)
-        : undefined) ||
-      (task.categoryType
-        ? categories.find((c) => c.type === task.categoryType)
-        : undefined);
+    const matchedCat = resolveCategoryFromMaps(categoryMaps, {
+      categoryId: task.categoryId,
+      categoryType: task.categoryType as Category['type'] | undefined,
+    });
     if (matchedCat?.colorCode && /^#[0-9A-F]{6}$/i.test(matchedCat.colorCode.trim())) {
       return matchedCat.colorCode.trim();
     }
@@ -498,7 +509,7 @@ export default function MonthCalendar({
                   <button
                     type="button"
                     onClick={() => onAddAtDate(cellDateStr)}
-                  title={`Thêm công việc ngày ${formatDateDDMMYYYY(cellDate)}`}
+                  title={tr(`Thêm công việc ngày ${formatDateDDMMYYYY(cellDate)}`, `Add a task on ${formatCalendarDate(cellDate)}`)}
                     style={{
                       background: 'none',
                       border: 'none',
@@ -554,7 +565,7 @@ export default function MonthCalendar({
                             e.stopPropagation();
                             openLockedTaskUnlock(task.id, e.currentTarget);
                           }}
-                          title="Vui lòng nhập mật khẩu để mở khóa lịch trình này!"
+                          title={tr('Vui lòng nhập mật khẩu để mở khóa lịch trình này!', 'Enter your password to unlock this schedule.')}
                           style={{
                             display: 'flex',
                             alignItems: 'center',
@@ -576,7 +587,7 @@ export default function MonthCalendar({
                         >
                           <EyeLockIcon locked={true} size={12} color="#EF4444" />
                           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 }}>
-                            Đã khóa
+                            {tr('Đã khóa', 'Locked')}
                           </span>
                         </div>
                       );
@@ -634,7 +645,7 @@ export default function MonthCalendar({
                       setHoveredDay({ date: cellDate, dateStr: cellDateStr, anchor: anchorEl });
                       setIsMonthPopoverPinned(true);
                     }}
-                    title={`Còn ${dayTasks.length - 3} công việc nữa trong ngày ${formatDateDDMMYYYY(cellDate)} (Bấm để xem tất cả)`}
+                    title={tr(`Còn ${dayTasks.length - 3} công việc nữa trong ngày ${formatDateDDMMYYYY(cellDate)} (Bấm để xem tất cả)`, `${dayTasks.length - 3} more ${dayTasks.length === 4 ? "task" : "tasks"} on ${formatCalendarDate(cellDate)} (click to view all)`)}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -686,15 +697,15 @@ export default function MonthCalendar({
             if (!isMonthPopoverPinned && activeLockedTaskId === null) scheduleHoverClose();
           }}
           role="dialog"
-          aria-label={`Công việc ngày ${formatDateDDMMYYYY(hoveredDay.date)}`}
+          aria-label={tr(`Công việc ngày ${formatDateDDMMYYYY(hoveredDay.date)}`, `Tasks on ${formatCalendarDate(hoveredDay.date)}`)}
         >
           <div key={hoveredDay.dateStr} className="month-day-popover-content">
             <div className="month-day-popover-header">
               <div>
-                <strong>{new Intl.DateTimeFormat('vi-VN', { weekday: 'long' }).format(hoveredDay.date)}</strong>
-                <span>{formatDateDDMMYYYY(hoveredDay.date)}</span>
+                <strong>{new Intl.DateTimeFormat(isEnglish ? 'en-GB' : 'vi-VN', { weekday: 'long' }).format(hoveredDay.date)}</strong>
+                <span>{formatCalendarDate(hoveredDay.date)}</span>
               </div>
-              <span className="month-day-popover-count">{hoveredDayTasks.length} việc</span>
+              <span className="month-day-popover-count">{tr(`${hoveredDayTasks.length} việc`, `${hoveredDayTasks.length} ${hoveredDayTasks.length === 1 ? 'task' : 'tasks'}`)}</span>
             </div>
             <div className="month-day-popover-list">
               {hoveredDayTasks.map((task) => {
@@ -722,7 +733,7 @@ export default function MonthCalendar({
                     const rect = event.currentTarget.getBoundingClientRect();
                     setHoveredActionTask((current) => current?.id === task.id ? current : { id: task.id, rect });
                   }}
-                  title={isTaskLocked ? 'Nhấn để nhập mật khẩu và xem lịch trình' : task.title}
+                  title={isTaskLocked ? tr('Nhấn để nhập mật khẩu và xem lịch trình', 'Click to enter your password and view the schedule') : task.title}
                   onClick={(event) => {
                     if (isTaskLocked) {
                       openLockedTaskUnlock(task.id, event.currentTarget);
@@ -743,7 +754,7 @@ export default function MonthCalendar({
                   <span className="month-day-popover-task-copy">
                     <span className="month-day-popover-time">{time}</span>
                     <span className="month-day-popover-title">
-                      {isTaskLocked ? 'Nhập mật khẩu' : task.title}
+                      {isTaskLocked ? tr('Nhập mật khẩu', 'Enter password') : task.title}
                     </span>
                   </span>
                   {isTaskLocked && <EyeLockIcon locked size={14} color="var(--text-muted)" />}
@@ -774,7 +785,7 @@ export default function MonthCalendar({
         const end = new Date(task.endTime);
         const categoryColor = getCategoryColor(task);
         const timeRange = `${start.getHours().toString().padStart(2, '0')}:${start.getMinutes().toString().padStart(2, '0')} – ${end.getHours().toString().padStart(2, '0')}:${end.getMinutes().toString().padStart(2, '0')}`;
-        const subtext = task.status === 'COMPLETED' ? 'Đã hoàn thành' : task.status === 'IN_PROGRESS' ? 'Đang làm' : 'Cần làm';
+        const subtext = task.status === 'COMPLETED' ? tr('Đã hoàn thành', 'Completed') : task.status === 'IN_PROGRESS' ? tr('Đang làm', 'In progress') : tr('Cần làm', 'To do');
         const accentColor = isTaskLocked ? '#64748B' : categoryColor;
         return <div ref={taskHoverCardRef} data-custom-color="true" className={`event-block is-hovered month-task-hover-card ${pointsLeft ? 'points-left' : 'points-right'}`} style={{ position: 'fixed', top, left, right: 'auto', width, minWidth: 236, maxWidth: width, height: 'auto', zIndex: 100001, backgroundColor: `color-mix(in srgb, ${accentColor} 20%, var(--surface))`, border: `1px solid color-mix(in srgb, ${accentColor} 54%, var(--border))`, borderLeft: `4px solid ${accentColor}`, boxSizing: 'border-box', '--month-arrow-y': `${arrowY}px`, '--card-accent': accentColor } as CSSProperties} onMouseEnter={() => {
           clearActionCloseTimer();
@@ -801,26 +812,26 @@ export default function MonthCalendar({
               background: 'transparent',
             }}
           />
-          <div className="event-title" style={{ fontWeight: 700 }}>{isTaskLocked ? 'Lịch trình đã khóa' : task.title}</div>
+          <div className="event-title" style={{ fontWeight: 700 }}>{isTaskLocked ? tr('Lịch trình đã khóa', 'Locked schedule') : task.title}</div>
           <div className="event-time">{timeRange}</div>
           {!isTaskLocked && task.note?.trim() && <div className="event-note">💬 {task.note.trim()}</div>}
           {!isTaskLocked && <div className={`event-status ${task.status === 'COMPLETED' ? 'status-completed' : task.status === 'IN_PROGRESS' ? 'status-in_progress' : 'status-todo'}`}>{subtext}</div>}
           <div className="event-hover-bottom-bar" onClick={(event) => event.stopPropagation()}>
           {isTaskLocked ? (
-            <button type="button" className="event-btn-action event-btn-unlock" title="Nhập mật khẩu để mở khóa lịch trình" onClick={(event) => openLockedTaskUnlock(task.id, event.currentTarget)}>
-              <EyeLockIcon locked size={12} /><span>Mở khóa</span>
+            <button type="button" className="event-btn-action event-btn-unlock" title={tr('Nhập mật khẩu để mở khóa lịch trình', 'Enter your password to unlock this schedule')} onClick={(event) => openLockedTaskUnlock(task.id, event.currentTarget)}>
+              <EyeLockIcon locked size={12} /><span>{tr('Mở khóa', 'Unlock')}</span>
             </button>
           ) : <>
-            {!task.isShared && <button type="button" className="event-btn-action event-btn-delete" title="Xóa công việc khỏi lịch" onClick={() => onDeleteTask?.(task.id)}><Trash2 size={11} /></button>}
-            {!task.isShared && <button type="button" className="event-btn-action event-btn-duplicate" title="Nhân bản lịch trình" onClick={(event) => {
+            {!task.isShared && <button type="button" className="event-btn-action event-btn-delete" title={tr('Xóa công việc khỏi lịch', 'Remove task from calendar')} onClick={() => onDeleteTask?.(task.id)}><Trash2 size={11} /></button>}
+            {!task.isShared && <button type="button" className="event-btn-action event-btn-duplicate" title={tr('Nhân bản lịch trình', 'Duplicate schedule')} onClick={(event) => {
               event.stopPropagation();
               const cardRect = taskHoverCardRef.current?.getBoundingClientRect() || event.currentTarget.getBoundingClientRect();
               setIsClosingDuplicatePopover(false);
               setIsMonthPopoverPinned(true);
               setDuplicatePopoverTask({ task, rect: cardRect });
             }}><Copy size={11} /></button>}
-            {(!task.isShared || task.sharePermission === 'EDITOR') && <button type="button" className={`event-btn-action event-btn-complete ${task.status === 'COMPLETED' ? 'is-done' : ''}`} title="Đánh dấu hoàn tất công việc" onClick={() => onToggleTaskStatus?.(task.id, task.status === 'COMPLETED' ? 'TODO' : 'COMPLETED')}><Check size={11} /><span>{task.status === 'COMPLETED' ? 'Đã xong' : 'Hoàn tất'}</span></button>}
-            {!task.isShared && task.isLocked && <button type="button" className="event-btn-action event-btn-unlock" title="Khóa lại để ẩn lịch trình này" onClick={() => { if (onLockSingle) onLockSingle(task.id); else onToggleTaskLock?.(task.id, false); }}><EyeLockIcon locked={false} size={11} /><span>Khóa lại</span></button>}
+            {(!task.isShared || task.sharePermission === 'EDITOR') && <button type="button" className={`event-btn-action event-btn-complete ${task.status === 'COMPLETED' ? 'is-done' : ''}`} title={tr('Đánh dấu hoàn tất công việc', 'Mark task as complete')} onClick={() => onToggleTaskStatus?.(task.id, task.status === 'COMPLETED' ? 'TODO' : 'COMPLETED')}><Check size={11} /><span>{task.status === 'COMPLETED' ? tr('Đã xong', 'Done') : tr('Hoàn tất', 'Complete')}</span></button>}
+            {!task.isShared && task.isLocked && <button type="button" className="event-btn-action event-btn-unlock" title={tr('Khóa lại để ẩn lịch trình này', 'Relock to hide this schedule')} onClick={() => { if (onLockSingle) onLockSingle(task.id); else onToggleTaskLock?.(task.id, false); }}><EyeLockIcon locked={false} size={11} /><span>{tr('Khóa lại', 'Relock')}</span></button>}
           </>}
           </div>
         </div>;
@@ -845,7 +856,7 @@ export default function MonthCalendar({
       )}
       <PrivacyCalloutPopover
         isOpen={activeLockedTaskId !== null}
-        title="Vui lòng nhập mật khẩu để mở khóa lịch trình này!"
+        title={tr('Vui lòng nhập mật khẩu để mở khóa lịch trình này!', 'Enter your password to unlock this schedule.')}
         targetRect={activeLockedTaskRect}
         onClose={() => {
           setActiveLockedTaskId(null);

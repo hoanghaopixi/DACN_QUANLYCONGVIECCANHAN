@@ -67,4 +67,14 @@ public class LocationController {
         userResolver.resolveUserId(request);
         return ResponseEntity.ok(locationSuggestionService.geocodeArea(q));
     }
+
+    /**
+     * Định vị thực tế qua mạng (Network Geolocation) cho máy bàn không có chip GPS
+     * khi người dùng đã cấp quyền vị trí trên trình duyệt.
+     */
+    @GetMapping("/network-locate")
+    public ResponseEntity<ReverseGeocodeResponse> networkLocate(HttpServletRequest request) {
+        userResolver.resolveUserId(request);
+        return ResponseEntity.ok(locationSuggestionService.networkLocate());
+    }
 }

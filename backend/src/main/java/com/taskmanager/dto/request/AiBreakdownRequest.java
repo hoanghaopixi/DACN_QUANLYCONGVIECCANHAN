@@ -14,4 +14,5 @@ public class AiBreakdownRequest {
     private String title;
     private String description;
     private Integer durationMinutes;
+    private String language;
 }

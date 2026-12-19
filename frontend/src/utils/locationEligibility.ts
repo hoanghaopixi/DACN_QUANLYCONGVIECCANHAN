@@ -1,3 +1,5 @@
+import { isEnglishActive } from '../i18n/locale';
+
 /**
  * Bộ nhận diện nhanh các lịch trình liên quan đến ăn uống, giải trí, thể thao,
  * mua sắm, dịch vụ... mà chưa có địa điểm cụ thể trong tiêu đề/ghi chú.
@@ -223,7 +225,8 @@ export function evaluateLocationEligibility(
   title?: string,
   note?: string,
   locationName?: string,
-  enableNearbySuggestion?: boolean
+  enableNearbySuggestion?: boolean,
+  isEnglish: boolean = isEnglishActive()
 ): LocationEligibilityResult {
   const cleanTitle = (title || '').trim();
   const cleanNote = (note || '').trim();
@@ -249,11 +252,43 @@ export function evaluateLocationEligibility(
     }
   }
 
+const ACTIVITY_LABELS_EN: Record<string, string> = {
+  'Đánh bida': 'Billiards',
+  'Trà sữa': 'Bubble tea',
+  'Cà phê': 'Coffee',
+  'Ăn phở': 'Phở',
+  'Bún / Hủ tiếu': 'Noodles',
+  'Lẩu / Nướng': 'Hot pot & Grill',
+  'Hải sản / Ốc': 'Seafood',
+  'Món Nhật / Hàn': 'Japanese / Korean food',
+  'Đồ ăn nhanh': 'Fast food',
+  'Ăn chay': 'Vegetarian food',
+  'Ăn uống': 'Dining',
+  'Nhậu / Pub': 'Pub / Drinks',
+  'Xem phim': 'Cinema',
+  'Karaoke': 'Karaoke',
+  'Gym / Yoga': 'Gym / Yoga',
+  'Thể thao': 'Sports',
+  'Bơi lội': 'Swimming',
+  'Nhà thuốc': 'Pharmacy',
+  'Nha khoa': 'Dentist',
+  'Y tế / Khám bệnh': 'Medical / Clinic',
+  'Cắt tóc / Spa': 'Hair salon / Spa',
+  'Siêu thị / Mua sắm': 'Supermarket / Shopping',
+  'Đổ xăng': 'Gas station',
+  'Sửa / Rửa xe': 'Auto repair / Wash',
+  'Công viên': 'Park',
+  'Ngân hàng / ATM': 'Bank / ATM',
+  'Bưu cục / Gửi hàng': 'Post office',
+  'Nhà sách / In ấn': 'Bookshop / Printing',
+  'Giặt ủi': 'Laundry',
+};
+
   if (matched) {
     return {
       eligible: !hasSpecificLocation,
       hasSpecificLocation,
-      activityLabel: matched.label,
+      activityLabel: isEnglish ? ACTIVITY_LABELS_EN[matched.label] ?? matched.label : matched.label,
       activityIcon: matched.icon,
       searchKeyword: matched.keyword,
     };
@@ -263,7 +298,7 @@ export function evaluateLocationEligibility(
     return {
       eligible: true,
       hasSpecificLocation: false,
-      activityLabel: 'Địa điểm gần đây',
+      activityLabel: isEnglish ? 'Nearby places' : 'Địa điểm gần đây',
       activityIcon: 'mappin',
       searchKeyword: cleanTitle,
     };

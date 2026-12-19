@@ -1,10 +1,10 @@
 .notes-workspace {
   display: grid;
-  grid-template-columns: 272px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: clamp(216px, 21vw, 272px) minmax(0, 1fr);
+  gap: 14px;
   height: 100%;
   min-height: 0;
-  padding: 16px 20px 18px;
+  padding: 14px 16px 16px;
   box-sizing: border-box;
 }
 
@@ -268,64 +268,78 @@
 
 /* ── Main Editor Pane ── */
 .notes-toolbar {
-  padding: 9px 12px;
+  display: flow-root;
+  padding: 7px 10px 4px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
   background: color-mix(in srgb, var(--surface) 60%, transparent);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
 }
 
-.notes-toolbar-group {
-  display: flex;
-  flex-wrap: wrap;
+.notes-toolbar-group.is-actions {
+  float: right;
+  display: inline-flex;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  margin: 0 0 5px 8px;
+  white-space: nowrap;
+}
+
+.notes-tool-cluster {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  vertical-align: middle;
+  margin: 0 8px 5px 0;
+  max-width: 100%;
 }
 
 .notes-toolbar-divider {
   width: 1px;
-  height: 20px;
+  height: 18px;
   background: color-mix(in srgb, var(--border) 85%, transparent);
-  margin: 0 3px;
+  margin: 0 2px;
 }
 
-.notes-toolbar-select {
-  height: 30px;
-  padding: 0 8px;
-  border-radius: 8px;
+.notes-toolbar-select,
+.hover-select-trigger.notes-toolbar-select {
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 7px;
   border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
   background: color-mix(in srgb, var(--bg-secondary) 68%, var(--surface));
-  color: var(--text-primary);
-  font-size: 0.78rem;
+  color: var(--text);
+  font-size: 0.76rem;
   font-weight: 500;
   outline: none;
   cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-.notes-toolbar-select:focus {
+.notes-toolbar-select:focus,
+.hover-select-trigger.notes-toolbar-select:hover,
+.hover-select-trigger.notes-toolbar-select[aria-expanded='true'] {
   border-color: var(--primary);
+  background: var(--surface);
 }
 
 .notes-toolbar-select.is-font {
-  max-width: 152px;
+  max-width: 132px;
 }
 
 .notes-toolbar-select.is-size {
-  width: 68px;
+  max-width: 68px;
 }
 
 .notes-tool-btn {
-  height: 30px;
-  min-width: 30px;
-  padding: 0 7px;
-  border-radius: 8px;
+  height: 28px;
+  min-width: 26px;
+  padding: 0 5px;
+  border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -359,13 +373,13 @@
 .notes-color-palette {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 0 4px;
+  gap: 3px;
+  padding: 0 2px;
 }
 
 .notes-swatch-btn {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   border: 1.5px solid rgba(148, 163, 184, 0.5);
   cursor: pointer;
@@ -378,13 +392,13 @@
 }
 
 .notes-save-pill {
-  font-size: 0.72rem;
+  font-size: 0.7rem;
   font-weight: 600;
-  padding: 4px 9px;
+  padding: 3px 7px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   background: color-mix(in srgb, var(--bg-secondary) 75%, transparent);
   color: var(--text-muted);
 }
@@ -708,5 +722,15 @@
 
   .notes-mobile-back-btn {
     display: inline-flex;
+  }
+}
+
+@media (max-width: 640px) {
+  .notes-toolbar-group.is-actions {
+    float: none;
+    display: flex;
+    width: 100%;
+    justify-content: flex-end;
+    margin: 0 0 6px 0;
   }
 }

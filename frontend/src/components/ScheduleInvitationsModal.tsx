@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useLanguage } from '../i18n/LanguageContext';
 import { createPortal } from 'react-dom';
 import {
   Calendar,
@@ -28,26 +29,34 @@ interface ScheduleInvitationsModalProps {
   onOpenTaskOnCalendar?: (taskId: number, startTime?: string | null) => void;
 }
 
-const formatTimeRange = (start?: string | null, end?: string | null, deadline?: string | null) => {
+const formatTimeRange = (isEnglish: boolean, start?: string | null, end?: string | null, deadline?: string | null) => {
+  const dateLocale = isEnglish ? 'en-GB' : 'vi-VN';
+  const timeOptions: Intl.DateTimeFormatOptions = {
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Ho_Chi_Minh',
+  };
   if (start) {
     const s = new Date(start);
-    const dateLabel = s.toLocaleDateString('vi-VN', {
+    const dateLabel = s.toLocaleDateString(dateLocale, {
+      timeZone: 'Asia/Ho_Chi_Minh',
       day: '2-digit',
-      month: '2-digit',
+      month: isEnglish ? 'short' : '2-digit',
       year: 'numeric',
     });
-    const startTime = s.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+    const startTime = s.toLocaleTimeString(dateLocale, timeOptions);
     if (end) {
       const e = new Date(end);
-      const endTime = e.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+      const endTime = e.toLocaleTimeString(dateLocale, timeOptions);
       return `${dateLabel} • ${startTime} - ${endTime}`;
     }
     return `${dateLabel} • ${startTime}`;
   }
   if (deadline) {
-    return `Hạn chót: ${new Date(deadline).toLocaleDateString('vi-VN')}`;
+    const label = new Date(deadline).toLocaleDateString(dateLocale, isEnglish
+      ? { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Ho_Chi_Minh' }
+      : { timeZone: 'Asia/Ho_Chi_Minh' });
+    return isEnglish ? `Deadline: ${label}` : `Hạn chót: ${label}`;
   }
-  return 'Chưa gắn khung giờ';
+  return isEnglish ? 'Not scheduled' : 'Chưa gắn khung giờ';
 };
 
 export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> = ({
@@ -56,13 +65,15 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
   onResponded,
   onOpenTaskOnCalendar,
 }) => {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 200);
   const [filter, setFilter] = useState<'PENDING' | 'ACCEPTED' | 'ALL'>('PENDING');
   const [items, setItems] = useState<ScheduleInvitationItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<{ labels: readonly [string, string]; cause?: unknown } | null>(null);
+  const [notice, setNotice] = useState<readonly [string, string] | null>(null);
 
   const [joinCode, setJoinCode] = useState('');
   const [isJoiningCode, setIsJoiningCode] = useState(false);
@@ -79,7 +90,7 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
       setItems(data);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
-      setError(formatApiErrorMessage(err, 'Không thể tải danh sách lời mời lịch trình.'));
+      setError({ cause: err, labels: ['Không thể tải danh sách lời mời lịch trình.', 'Could not load schedule invitations.'] });
     } finally {
       if (seq === loadSeqRef.current) {
         setIsLoading(false);
@@ -107,11 +118,13 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
       await (accept
         ? scheduleShareService.acceptInvitation(shareId)
         : scheduleShareService.declineInvitation(shareId));
-      setNotice(accept ? 'Đã chấp nhận và đồng bộ vào lịch của bạn.' : 'Đã từ chối lời mời.');
+      setNotice(accept
+        ? ['Đã chấp nhận và đồng bộ vào lịch của bạn.', 'Invitation accepted and synced to your calendar.']
+        : ['Đã từ chối lời mời.', 'Invitation declined.']);
       await loadInvitations(filter);
       onResponded?.();
     } catch (err) {
-      setError(formatApiErrorMessage(err, 'Không thể xử lý phản hồi.'));
+      setError({ cause: err, labels: ['Không thể xử lý phản hồi.', 'Could not respond to the invitation.'] });
     } finally {
       setBusyId(null);
     }
@@ -122,11 +135,11 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
     setError(null);
     try {
       await scheduleShareService.leaveSharedTask(item.taskId);
-      setNotice(`Đã rời khỏi lịch trình "${item.taskTitle}".`);
+      setNotice([`Đã rời khỏi lịch trình "${item.taskTitle}".`, `You left "${item.taskTitle}".`]);
       await loadInvitations(filter);
       onResponded?.();
     } catch (err) {
-      setError(formatApiErrorMessage(err, 'Không thể rời khỏi lịch trình.'));
+      setError({ cause: err, labels: ['Không thể rời khỏi lịch trình.', 'Could not leave the schedule.'] });
     } finally {
       setBusyId(null);
     }
@@ -136,9 +149,17 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
     e.preventDefault();
     const raw = joinCode.trim();
     const codeMatch = raw.match(/shareSchedule=([^&\s]+)/i);
-    const extracted = codeMatch ? decodeURIComponent(codeMatch[1]) : raw;
+    let extracted = raw;
+    if (codeMatch) {
+      try {
+        extracted = decodeURIComponent(codeMatch[1]);
+      } catch {
+        setError({ labels: ['Đường dẫn mời không hợp lệ.', 'The invitation link is invalid.'] });
+        return;
+      }
+    }
     if (!extracted) {
-      setError('Vui lòng nhập mã chia sẻ (ví dụ SCH-ABCD1234) hoặc dán đường dẫn mời.');
+      setError({ labels: ['Vui lòng nhập mã chia sẻ (ví dụ SCH-ABCD1234) hoặc dán đường dẫn mời.', 'Enter a share code (e.g. SCH-ABCD1234) or paste an invitation link.'] });
       return;
     }
     setIsJoiningCode(true);
@@ -147,12 +168,12 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
     try {
       const joined = await scheduleShareService.joinByShareLink(extracted);
       setJoinCode('');
-      setNotice(`Đã tham gia lịch trình "${joined.taskTitle}".`);
+      setNotice([`Đã tham gia lịch trình "${joined.taskTitle}".`, `You joined "${joined.taskTitle}".`]);
       setFilter('ACCEPTED');
       await loadInvitations('ACCEPTED');
       onResponded?.();
     } catch (err) {
-      setError(formatApiErrorMessage(err, 'Không thể tham gia bằng mã chia sẻ này.'));
+      setError({ cause: err, labels: ['Không thể tham gia bằng mã chia sẻ này.', 'Could not join using this share code.'] });
     } finally {
       setIsJoiningCode(false);
     }
@@ -173,11 +194,11 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
               <Inbox size={16} />
             </span>
             <div>
-              <h3>Lời mời & Lịch được chia sẻ</h3>
-              <p>Quản lý lời mời tham gia lịch trình từ bạn bè, đồng nghiệp</p>
+              <h3>{tr('Lời mời & Lịch được chia sẻ', 'Invitations & shared schedules')}</h3>
+              <p>{tr('Quản lý lời mời tham gia lịch trình từ bạn bè, đồng nghiệp', 'Manage schedule invitations from friends and colleagues')}</p>
             </div>
           </div>
-          <button type="button" className="sched-inv-close" onClick={onClose} aria-label="Đóng">
+          <button type="button" className="sched-inv-close" onClick={onClose} aria-label={tr('Đóng', 'Close')}>
             <X size={17} />
           </button>
         </div>
@@ -187,13 +208,14 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
             <Link2 size={14} className="sched-inv-join-ico" />
             <input
               type="text"
-              placeholder="Nhập mã SCH-... hoặc dán link chia sẻ để tham gia nhanh..."
+              aria-label={tr('Mã chia sẻ hoặc link mời', 'Share code or invitation link')}
+              placeholder={tr('Nhập mã SCH-... hoặc dán link chia sẻ để tham gia nhanh...', 'Enter a SCH-… code or paste an invitation link…')}
               value={joinCode}
               onChange={(e) => setJoinCode(e.target.value)}
               disabled={isJoiningCode}
             />
             <button type="submit" disabled={isJoiningCode || !joinCode.trim()}>
-              {isJoiningCode ? <Loader2 size={13} className="sched-inv-spin" /> : 'Tham gia'}
+              {isJoiningCode ? <Loader2 size={13} className="sched-inv-spin" /> : tr('Tham gia', 'Join')}
             </button>
           </form>
 
@@ -203,38 +225,38 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
               className={filter === 'PENDING' ? 'active' : ''}
               onClick={() => setFilter('PENDING')}
             >
-              Chờ phản hồi
+              {tr('Chờ phản hồi', 'Pending')}
             </button>
             <button
               type="button"
               className={filter === 'ACCEPTED' ? 'active' : ''}
               onClick={() => setFilter('ACCEPTED')}
             >
-              Đã tham gia
+              {tr('Đã tham gia', 'Joined')}
             </button>
             <button
               type="button"
               className={filter === 'ALL' ? 'active' : ''}
               onClick={() => setFilter('ALL')}
             >
-              Tất cả
+              {tr('Tất cả', 'All')}
             </button>
           </div>
 
-          {error && <div className="sched-inv-alert is-error">{error}</div>}
-          {notice && <div className="sched-inv-alert is-success">{notice}</div>}
+          {error && <div className="sched-inv-alert is-error">{formatApiErrorMessage(error.cause, tr(...error.labels))}</div>}
+          {notice && <div className="sched-inv-alert is-success">{tr(...notice)}</div>}
 
           {isLoading ? (
             <div className="sched-inv-empty">
-              <Loader2 size={18} className="sched-inv-spin" /> Đang tải lời mời...
+              <Loader2 size={18} className="sched-inv-spin" /> {tr('Đang tải lời mời...', 'Loading invitations…')}
             </div>
           ) : items.length === 0 ? (
             <div className="sched-inv-empty">
               <Calendar size={22} />
               <span>
                 {filter === 'PENDING'
-                  ? 'Bạn không có lời mời lịch trình nào đang chờ phản hồi.'
-                  : 'Chưa có lịch trình được chia sẻ nào trong mục này.'}
+                  ? tr('Bạn không có lời mời lịch trình nào đang chờ phản hồi.', 'You have no pending schedule invitations.')
+                  : tr('Chưa có lịch trình được chia sẻ nào trong mục này.', 'There are no shared schedules in this tab.')}
               </span>
             </div>
           ) : (
@@ -245,25 +267,25 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
                     <div className="sched-inv-title-row">
                       <strong>{item.taskTitle}</strong>
                       <span className={`sched-inv-perm is-${item.permission.toLowerCase()}`}>
-                        {item.permission === 'EDITOR' ? 'Có thể sửa' : 'Chỉ xem'}
+                        {item.permission === 'EDITOR' ? tr('Có thể sửa', 'Can edit') : tr('Chỉ xem', 'View only')}
                       </span>
                     </div>
                     <span className={`sched-inv-status is-${item.status.toLowerCase()}`}>
                       {item.status === 'ACCEPTED'
-                        ? 'Đã tham gia'
+                        ? tr('Đã tham gia', 'Joined')
                         : item.status === 'DECLINED'
-                          ? 'Đã từ chối'
-                          : 'Chờ phản hồi'}
+                          ? tr('Đã từ chối', 'Declined')
+                          : tr('Chờ phản hồi', 'Pending')}
                     </span>
                   </div>
 
                   <div className="sched-inv-meta">
                     <span>
-                      Từ: <b>{item.inviterName}</b>
+                      {tr('Từ:', 'From:')} <b>{item.inviterName}</b>
                       {item.inviterEmail ? ` (${item.inviterEmail})` : ''}
                     </span>
                     <span className="sched-inv-meta-inline">
-                      <Clock size={12} /> {formatTimeRange(item.startTime, item.endTime, item.deadline)}
+                      <Clock size={12} /> {formatTimeRange(isEnglish, item.startTime, item.endTime, item.deadline)}
                     </span>
                     {item.locationName && (
                       <span className="sched-inv-meta-inline">
@@ -283,7 +305,7 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
                           disabled={busyId === item.shareId}
                           onClick={() => handleRespond(item.shareId, true)}
                         >
-                          <Check size={14} /> Chấp nhận
+                          <Check size={14} /> {tr('Chấp nhận', 'Accept')}
                         </button>
                         <button
                           type="button"
@@ -291,7 +313,7 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
                           disabled={busyId === item.shareId}
                           onClick={() => handleRespond(item.shareId, false)}
                         >
-                          <XCircle size={14} /> Từ chối
+                          <XCircle size={14} /> {tr('Từ chối', 'Decline')}
                         </button>
                       </>
                     )}
@@ -306,7 +328,7 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
                               onClose();
                             }}
                           >
-                            <Calendar size={14} /> Xem trên lịch
+                            <Calendar size={14} /> {tr('Xem trên lịch', 'View on calendar')}
                           </button>
                         )}
                         <button
@@ -315,7 +337,7 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
                           disabled={busyId === item.shareId}
                           onClick={() => handleLeave(item)}
                         >
-                          <LogOut size={14} /> Rời lịch
+                          <LogOut size={14} /> {tr('Rời lịch', 'Leave schedule')}
                         </button>
                       </>
                     )}
@@ -326,7 +348,7 @@ export const ScheduleInvitationsModal: React.FC<ScheduleInvitationsModalProps> =
                         disabled={busyId === item.shareId}
                         onClick={() => handleRespond(item.shareId, true)}
                       >
-                        <Check size={14} /> Tham gia lại
+                        <Check size={14} /> {tr('Tham gia lại', 'Rejoin')}
                       </button>
                     )}
                   </div>

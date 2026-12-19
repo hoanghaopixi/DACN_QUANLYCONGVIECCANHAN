@@ -1,3 +1,5 @@
+import { useCallback, useRef } from 'react';
+import { useLanguage } from '../i18n/LanguageContext';
 import {
   TeamBoardStatus,
   TeamIssueItem,
@@ -5,26 +7,44 @@ import {
   TeamPriority,
 } from '../services/teamWorkspaceService';
 
-export const BOARD_COLUMNS: { id: TeamBoardStatus; label: string; dotClass: string }[] = [
-  { id: 'TODO', label: 'Cần làm', dotClass: 'todo' },
-  { id: 'IN_PROGRESS', label: 'Đang làm', dotClass: 'in-progress' },
-  { id: 'IN_REVIEW', label: 'Chờ duyệt', dotClass: 'in-review' },
-  { id: 'DONE', label: 'Hoàn thành', dotClass: 'done' },
-];
+type TeamTranslate = (vi: string, en: string) => string;
 
-export const ISSUE_TYPE_LABEL: Record<TeamIssueType, string> = {
-  TASK: 'Task',
-  STORY: 'Story',
-  BUG: 'Bug',
-  MEETING: 'Họp nhóm',
-};
+export function useTeamTranslation() {
+  const { isEnglish } = useLanguage();
+  // Pending requests can finish after a language switch without restarting the request.
+  const activeLanguage = useRef(isEnglish);
+  activeLanguage.current = isEnglish;
+  const tr = useCallback<TeamTranslate>((vi, en) => activeLanguage.current ? en : vi, []);
+  return { isEnglish, tr };
+}
 
-export const PRIORITY_LABEL: Record<TeamPriority, string> = {
-  LOW: 'Thấp',
-  MEDIUM: 'Trung bình',
-  HIGH: 'Cao',
-  URGENT: 'Khẩn cấp',
-};
+export function getTeamLabels(tr: TeamTranslate) {
+  const columns: { id: TeamBoardStatus; label: string; dotClass: string }[] = [
+    { id: 'TODO', label: tr('Cần làm', 'To do'), dotClass: 'todo' },
+    { id: 'IN_PROGRESS', label: tr('Đang làm', 'In progress'), dotClass: 'in-progress' },
+    { id: 'IN_REVIEW', label: tr('Chờ duyệt', 'In review'), dotClass: 'in-review' },
+    { id: 'DONE', label: tr('Hoàn thành', 'Done'), dotClass: 'done' },
+  ];
+  const types: Record<TeamIssueType, string> = {
+    TASK: 'Task',
+    STORY: 'Story',
+    BUG: 'Bug',
+    MEETING: tr('Họp nhóm', 'Team meeting'),
+  };
+  const priorities: Record<TeamPriority, string> = {
+    LOW: tr('Thấp', 'Low'),
+    MEDIUM: tr('Trung bình', 'Medium'),
+    HIGH: tr('Cao', 'High'),
+    URGENT: tr('Khẩn cấp', 'Urgent'),
+  };
+  const roles = {
+    OWNER: tr('Trưởng nhóm', 'Owner'),
+    ADMIN: tr('Phó nhóm', 'Admin'),
+    MEMBER: tr('Thành viên', 'Member'),
+  };
+  const dayNames = tr('T2 T3 T4 T5 T6 T7 CN', 'Mon Tue Wed Thu Fri Sat Sun').split(' ');
+  return { columns, types, priorities, roles, dayNames };
+}
 
 export const PRIORITY_RANK: Record<TeamPriority, number> = {
   URGENT: 4,
@@ -33,7 +53,8 @@ export const PRIORITY_RANK: Record<TeamPriority, number> = {
   LOW: 1,
 };
 
-export const DAY_NAMES = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+const englishShortDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+const englishFullDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 
 export function getInitials(name?: string | null, email?: string | null): string {
   const src = (name && name.trim()) || (email ? email.split('@')[0] : '?');
@@ -67,7 +88,8 @@ export function toLocalOffsetIso(dateYmd: string, timeHHMM: string): string {
   return `${dateYmd}T${timeHHMM}:00${sign}${offH}:${offM}`;
 }
 
-export function formatLocalShortDate(d: Date): string {
+export function formatLocalShortDate(d: Date, isEnglish = false): string {
+  if (isEnglish) return englishShortDate.format(d);
   return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
@@ -78,18 +100,28 @@ export function formatTimeHHMM(iso?: string | null): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-export function formatShortDate(iso?: string | null): string {
+export function formatShortDate(iso?: string | null, isEnglish = false): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (isNaN(d.getTime())) return '';
-  return formatLocalShortDate(d);
+  return formatLocalShortDate(d, isEnglish);
 }
 
-export function formatDateTimeLabel(iso?: string | null): string {
+export function formatTeamWeekRange(start: Date, end: Date, isEnglish: boolean): string {
+  if (isEnglish) {
+    const startLabel = start.getFullYear() === end.getFullYear()
+      ? englishShortDate.format(start)
+      : englishFullDate.format(start);
+    return `${startLabel} – ${englishFullDate.format(end)}`;
+  }
+  return `${formatLocalShortDate(start)} – ${formatLocalShortDate(end)}/${end.getFullYear()}`;
+}
+
+export function formatDateTimeLabel(iso?: string | null, isEnglish = false): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (isNaN(d.getTime())) return '';
-  return `${formatLocalShortDate(d)} · ${formatTimeHHMM(iso)}`;
+  return `${formatLocalShortDate(d, isEnglish)} · ${formatTimeHHMM(iso)}`;
 }
 
 export function getDueStatus(

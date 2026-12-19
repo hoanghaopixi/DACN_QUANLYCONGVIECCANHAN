@@ -1,6 +1,33 @@
+import { authFeedback, formatAuthErrorMessage, LocalizedAuthError } from '../utils/authValidation';
 import { authService, AuthResponse } from './authService';
 
 export const GOOGLE_CLIENT_ID = '465213819257-jqupte1qp12afa0bpngr44dsv49utdll.apps.googleusercontent.com';
+
+const popupClosed = () => new LocalizedAuthError(authFeedback(
+  'Cửa sổ đăng nhập Google đã được đóng.',
+  'The Google sign-in window was closed.',
+), 'popup_closed');
+
+const popupBlocked = (providerMessage?: string) => new LocalizedAuthError(authFeedback(
+  'Trình duyệt đã chặn cửa sổ Popup. Vui lòng cho phép popup trên trang web này để đăng nhập Google.',
+  'Your browser blocked the popup. Allow popups on this site to sign in with Google.',
+  providerMessage,
+));
+
+export function isGooglePopupClosed(err: unknown): boolean {
+  if (err instanceof LocalizedAuthError) return err.code === 'popup_closed';
+  // Preserve handling of cancellation messages from older Google clients.
+  const message = err instanceof Error ? err.message : formatAuthErrorMessage(err);
+  return /đã được đóng|closed/i.test(message);
+}
+
+const googleProviderError = (message: string) => {
+  const error = new Error(message);
+  return isGooglePopupClosed(error) ? popupClosed() : new LocalizedAuthError(authFeedback(
+    message,
+    'Google sign-in failed. Please try again.',
+  ));
+};
 
 /**
  * Mở cửa sổ trình duyệt (browser popup) của Google để người dùng chọn tài khoản và đăng nhập.
@@ -32,7 +59,7 @@ export function openGoogleLoginPopup(rememberLogin = true, loginHint?: string): 
               if (!isSettled) {
                 isSettled = true;
                 cleanup();
-                reject(new Error('Cửa sổ đăng nhập Google đã được đóng.'));
+                reject(popupClosed());
               }
             }, 600);
           }
@@ -50,7 +77,7 @@ export function openGoogleLoginPopup(rememberLogin = true, loginHint?: string): 
             cleanup();
             if (tokenResponse?.error) {
               isSettled = true;
-              reject(new Error(tokenResponse.error_description || tokenResponse.error));
+              reject(googleProviderError(tokenResponse.error_description || tokenResponse.error));
               return;
             }
             if (tokenResponse?.access_token) {
@@ -64,14 +91,20 @@ export function openGoogleLoginPopup(rememberLogin = true, loginHint?: string): 
               }
             } else {
               isSettled = true;
-              reject(new Error('Không nhận được token xác thực từ Google.'));
+              reject(new LocalizedAuthError(authFeedback('Không nhận được token xác thực từ Google.', 'No authentication token was received from Google.')));
             }
           },
           error_callback: (error: any) => {
             if (isSettled) return;
             isSettled = true;
             cleanup();
-            reject(new Error(error?.message || 'Cửa sổ đăng nhập Google đã được đóng.'));
+            if (error?.type === 'popup_closed') {
+              reject(popupClosed());
+            } else if (error?.type === 'popup_failed_to_open') {
+              reject(popupBlocked(error?.message));
+            } else {
+              reject(error?.message ? googleProviderError(error.message) : popupClosed());
+            }
           },
         });
 
@@ -105,7 +138,7 @@ export function openGoogleLoginPopup(rememberLogin = true, loginHint?: string): 
     );
 
     if (!popup) {
-      reject(new Error('Trình duyệt đã chặn cửa sổ Popup. Vui lòng cho phép popup trên trang web này để đăng nhập Google.'));
+      reject(popupBlocked());
       return;
     }
 
@@ -114,7 +147,7 @@ export function openGoogleLoginPopup(rememberLogin = true, loginHint?: string): 
       try {
         if (popup.closed) {
           clearInterval(interval);
-          reject(new Error('Cửa sổ đăng nhập Google đã được đóng.'));
+          reject(popupClosed());
           return;
         }
 
@@ -130,7 +163,7 @@ export function openGoogleLoginPopup(rememberLogin = true, loginHint?: string): 
               const authResult = await authService.loginWithGoogle({ accessToken }, rememberLogin);
               resolve(authResult);
             } else {
-              reject(new Error('Không tìm thấy token trong phản hồi từ Google.'));
+              reject(new LocalizedAuthError(authFeedback('Không tìm thấy token trong phản hồi từ Google.', 'No token was found in the Google response.')));
             }
           }
         }

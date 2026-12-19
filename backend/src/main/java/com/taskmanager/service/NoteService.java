@@ -6,6 +6,7 @@ import com.taskmanager.entity.KhongGianLamViec;
 import com.taskmanager.exception.ResourceNotFoundException;
 import com.taskmanager.repository.NoteRepository;
 import com.taskmanager.repository.WorkspaceRepository;
+import com.taskmanager.security.SqlInjectionSecurityGuard;
 import com.taskmanager.util.NoteHtmlSanitizer;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -35,7 +36,9 @@ public class NoteService {
             notes = noteRepository.findByUserIdAndIsDeletedFalseOrderByIsPinnedDescUpdatedAtDesc(userId);
         }
 
-        String normalizedSearch = search == null ? "" : search.trim().toLowerCase(Locale.ROOT);
+        String normalizedSearch = SqlInjectionSecurityGuard
+                .sanitizeSearchKeyword(search, 160)
+                .toLowerCase(Locale.ROOT);
         if (normalizedSearch.isEmpty()) {
             return notes.stream().map(this::toResponse).toList();
         }

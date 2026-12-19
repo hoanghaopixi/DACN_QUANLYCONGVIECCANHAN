@@ -1,3 +1,7 @@
+import { isEnglishActive } from '../i18n/locale';
+import { useLanguage } from '../i18n/LanguageContext';
+import { localizeBuiltInCategory } from '../i18n/locale';
+import { localizeProductivityFeedback, localizeProductivityStrengths, localizeProductivityTips } from '../i18n/productivityText';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import {
   TrendingUp, CheckCircle2, Clock, AlertTriangle, BarChart3,
@@ -9,6 +13,17 @@ import { productivityService } from '../services/productivityService';
 import DateInput from './DateInput';
 import EyeLockIcon from './EyeLockIcon';
 import './ProductivityDashboard.css';
+
+type ReportLoadError = 'timeout' | 'unavailable';
+
+function reportLoadErrorMessage(error: ReportLoadError, isEnglish: boolean): string {
+  if (error === 'timeout') {
+    return isEnglish ? 'The report took too long to load. Please refresh and try again.'
+      : 'Hệ thống phản hồi chậm. Vui lòng thử làm mới lại.';
+  }
+  return isEnglish ? 'Could not load the productivity report right now.'
+    : 'Không thể tải báo cáo năng suất lúc này.';
+}
 
 interface ProductivityDashboardProps {
   onShowToast: (msg: string) => void;
@@ -32,10 +47,15 @@ function shiftDateStr(dateStr: string, deltaDays: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function formatVietnameseDate(dateStr: string): string {
+function formatReportDate(dateStr: string, isEnglish: boolean, shortWeekday = false): string {
   try {
     const [year, month, day] = dateStr.split('-').map(Number);
     const d = new Date(year, month - 1, day);
+    if (isEnglish) {
+      return d.toLocaleDateString('en-GB', shortWeekday
+        ? { weekday: 'short' }
+        : { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    }
     const days = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
     return `${days[d.getDay()]}, ${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
   } catch {
@@ -49,10 +69,12 @@ export default function ProductivityDashboard({
   isPrivacyUnlocked = false,
   unlockedScheduleIds,
 }: ProductivityDashboardProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const [selectedDate, setSelectedDate] = useState<string>(getTodayStr);
   const [report, setReport] = useState<ProductivityReport | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<ReportLoadError | null>(null);
   const [activeTaskTab, setActiveTaskTab] = useState<'completed' | 'pending'>('completed');
 
   const requestSeqRef = useRef(0);
@@ -76,12 +98,9 @@ export default function ProductivityDashboard({
       }
       if (seq !== requestSeqRef.current) return;
       console.error('Lỗi khi tải báo cáo năng suất:', err);
-      const msg =
-        err?.code === 'ECONNABORTED'
-          ? 'Hệ thống phản hồi chậm. Vui lòng thử làm mới lại.'
-          : 'Không thể tải báo cáo năng suất lúc này.';
-      setLoadError(msg);
-      onShowToast(msg);
+      const error = err?.code === 'ECONNABORTED' ? 'timeout' : 'unavailable';
+      setLoadError(error);
+      onShowToast(reportLoadErrorMessage(error, isEnglishActive()));
     } finally {
       if (seq === requestSeqRef.current) {
         setIsLoading(false);
@@ -124,16 +143,16 @@ export default function ProductivityDashboard({
       ? 'var(--primary)'
       : '#D97706';
   const scoreLabel = !report
-    ? 'Chưa có dữ liệu'
+    ? tr("Chưa có dữ liệu", "No data yet")
     : !hasAnyMetric
-    ? 'Ngày trống lịch'
+    ? tr("Ngày trống lịch", "Nothing scheduled")
     : score >= 85
-    ? 'Rất tốt'
+    ? tr("Rất tốt", "Excellent")
     : score >= 70
-    ? 'Tốt'
+    ? tr("Tốt", "Good")
     : score >= 50
-    ? 'Ổn định'
-    : 'Cần cải thiện';
+    ? tr("Ổn định", "Steady")
+    : tr("Cần cải thiện", "Needs improvement");
 
   const totalTasks = report?.totalTasks ?? 0;
   const completedTasks = report?.totalCompletedTasks ?? 0;
@@ -159,6 +178,11 @@ export default function ProductivityDashboard({
   };
 
   const formatFocusDuration = (mins: number) => {
+    if (isEnglish) {
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      return h ? `${h} hr${h === 1 ? '' : 's'}${m ? ` ${m} min` : ''}` : `${m} min`;
+    }
     if (mins >= 60) {
       const h = Math.floor(mins / 60);
       const m = mins % 60;
@@ -166,6 +190,8 @@ export default function ProductivityDashboard({
     }
     return `${mins}p`;
   };
+
+  const focusSessionCount = report?.totalFocusSessions || 0;
 
   const radius = 56;
   const circumference = 2 * Math.PI * radius;
@@ -183,11 +209,11 @@ export default function ProductivityDashboard({
       <header className="pd-header">
         <div className="pd-heading-group">
           <div className="pd-title-row">
-            <h1 className="pd-title">Báo cáo năng suất</h1>
-            {isToday && <span className="pd-today-pill">Hôm nay</span>}
+            <h1 className="pd-title">{tr("Báo cáo năng suất", "Productivity report")}</h1>
+            {isToday && <span className="pd-today-pill">{tr("Hôm nay", "Today")}</span>}
           </div>
           <p className="pd-subtitle">
-            {formatVietnameseDate(selectedDate)} · Tổng hợp tiến độ và thời gian tập trung từ lịch trình cá nhân
+            {formatReportDate(selectedDate, isEnglish)} · {tr("Tổng hợp tiến độ và thời gian tập trung từ lịch trình cá nhân", "Progress and focus time from your personal schedule")}
           </p>
         </div>
 
@@ -197,8 +223,8 @@ export default function ProductivityDashboard({
               type="button"
               className="pd-stepper-btn"
               onClick={handlePrevDay}
-              title="Ngày trước"
-              aria-label="Ngày trước"
+              title={tr("Ngày trước", "Previous day")}
+              aria-label={tr("Ngày trước", "Previous day")}
             >
               <ChevronLeft size={16} />
             </button>
@@ -209,7 +235,7 @@ export default function ProductivityDashboard({
               maxDate={todayStr}
               id="productivity-date"
               className="productivity-date-input"
-              ariaLabel="Chọn ngày báo cáo"
+              ariaLabel={tr("Chọn ngày báo cáo", "Choose the report date")}
             />
 
             <button
@@ -217,8 +243,8 @@ export default function ProductivityDashboard({
               className="pd-stepper-btn"
               onClick={handleNextDay}
               disabled={isToday}
-              title="Ngày tiếp theo"
-              aria-label="Ngày tiếp theo"
+              title={tr("Ngày tiếp theo", "Next day")}
+              aria-label={tr("Ngày tiếp theo", "Next day")}
             >
               <ChevronRight size={16} />
             </button>
@@ -230,13 +256,13 @@ export default function ProductivityDashboard({
               className="pd-header-btn is-accent"
               onClick={() => changeSelectedDate(todayStr)}
             >
-              Hôm nay
+              {tr("Hôm nay", "Today")}
             </button>
           )}
 
           <button type="button" className="pd-header-btn" onClick={onNavigateToCalendar}>
             <Calendar size={14} />
-            <span>Lịch trình</span>
+            <span>{tr("Lịch trình", "Schedule")}</span>
           </button>
 
           <button
@@ -244,8 +270,8 @@ export default function ProductivityDashboard({
             className="pd-header-btn is-icon"
             onClick={() => loadReport(selectedDate, true)}
             disabled={isLoading}
-            title="Làm mới & phân tích lại bằng AI"
-            aria-label="Làm mới số liệu"
+            title={tr("Làm mới & phân tích lại bằng AI", "Refresh and analyze again with AI")}
+            aria-label={tr("Làm mới số liệu", "Refresh report")}
           >
             <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
           </button>
@@ -257,10 +283,10 @@ export default function ProductivityDashboard({
         <div className="pd-error-banner" role="alert">
           <div className="pd-error-left">
             <AlertTriangle size={16} />
-            <span>{loadError}</span>
+            <span>{reportLoadErrorMessage(loadError, isEnglish)}</span>
           </div>
           <button type="button" className="pd-retry-btn" onClick={() => loadReport(selectedDate)}>
-            Thử lại
+            {tr("Thử lại", "Try again")}
           </button>
         </div>
       )}
@@ -290,12 +316,12 @@ export default function ProductivityDashboard({
               <div>
                 <div className="pd-summary-top">
                   <div>
-                    <span className="pd-card-eyebrow">Tổng quan trong ngày</span>
+                    <span className="pd-card-eyebrow">{tr("Tổng quan trong ngày", "Daily overview")}</span>
                     <div className="pd-summary-headline">
                       <span className="pd-summary-fraction">
                         {completedTasks} / {totalTasks}
                       </span>
-                      <span className="pd-summary-fraction-sub">công việc hoàn thành</span>
+                      <span className="pd-summary-fraction-sub">{tr("công việc hoàn thành", "tasks completed")}</span>
                     </div>
                   </div>
                   <span className="pd-summary-pct">{completionPct}%</span>
@@ -322,25 +348,25 @@ export default function ProductivityDashboard({
                     <Sparkles size={12} />
                     <span>
                       {report.aiFeedbackGenerated
-                        ? 'Nhận xét từ SmartTask AI Coach'
-                        : 'Tổng hợp tự động từ lịch trình'}
+                        ? tr("Nhận xét từ SmartTask AI Coach", "Feedback from SmartTask AI Coach")
+                        : tr("Tổng hợp tự động từ lịch trình", "Automatically summarized from your schedule")}
                     </span>
                   </div>
                   {report.aiFeedback && (
-                    <p className="pd-insights-feedback">{report.aiFeedback}</p>
+                    <p className="pd-insights-feedback">{localizeProductivityFeedback(report.aiFeedback, isEnglish)}</p>
                   )}
                   {(report.aiStrengths || report.aiImprovementTips) && (
                     <div className="pd-insights-split">
                       {report.aiStrengths && (
                         <div>
-                          <div className="pd-insight-item-label">Điểm mạnh</div>
-                          <p className="pd-insight-item-text">{report.aiStrengths}</p>
+                          <div className="pd-insight-item-label">{tr("Điểm mạnh", "Strengths")}</div>
+                          <p className="pd-insight-item-text">{localizeProductivityStrengths(report.aiStrengths, isEnglish)}</p>
                         </div>
                       )}
                       {report.aiImprovementTips && (
                         <div>
-                          <div className="pd-insight-item-label">Gợi ý tối ưu</div>
-                          <p className="pd-insight-item-text">{report.aiImprovementTips}</p>
+                          <div className="pd-insight-item-label">{tr("Gợi ý tối ưu", "Suggestions for improvement")}</div>
+                          <p className="pd-insight-item-text">{localizeProductivityTips(report.aiImprovementTips, isEnglish)}</p>
                         </div>
                       )}
                     </div>
@@ -350,7 +376,7 @@ export default function ProductivityDashboard({
             </div>
 
             <div className="pd-card pd-score-card">
-              <span className="pd-card-eyebrow">Điểm năng suất</span>
+              <span className="pd-card-eyebrow">{tr("Điểm năng suất", "Productivity score")}</span>
 
               <div className="pd-gauge-wrap">
                 <svg width={142} height={142} className="pd-gauge-svg">
@@ -370,7 +396,7 @@ export default function ProductivityDashboard({
                   <span className="pd-gauge-number" style={{ color: scoreColor }}>
                     {score}
                   </span>
-                  <span className="pd-gauge-unit">/ 100 điểm</span>
+                  <span className="pd-gauge-unit">{tr("/ 100 điểm", "/ 100 points")}</span>
                 </div>
               </div>
 
@@ -388,11 +414,11 @@ export default function ProductivityDashboard({
                 {streakDays > 0 && (
                   <span className="pd-streak-inline">
                     <Flame size={13} fill="currentColor" />
-                    {streakDays} ngày liên tiếp
+                    {tr(`${streakDays} ngày liên tiếp`, `${streakDays} ${streakDays === 1 ? 'day' : 'days'} in a row`)}
                   </span>
                 )}
                 <span>
-                  {completedTasks + overdueTasks > 0 ? `Đúng hạn ${onTimeRate}%` : 'Chưa phát sinh hạn chót'}
+                  {completedTasks + overdueTasks > 0 ? tr(`Đúng hạn ${onTimeRate}%`, `${onTimeRate}% on time`) : tr("Chưa phát sinh hạn chót", "No deadlines yet")}
                 </span>
               </div>
             </div>
@@ -402,7 +428,7 @@ export default function ProductivityDashboard({
           <section className="pd-kpi-grid">
             <div className="pd-card pd-kpi-card">
               <div className="pd-kpi-head">
-                <span className="pd-kpi-title">Đã hoàn thành</span>
+                <span className="pd-kpi-title">{tr("Đã hoàn thành", "Completed")}</span>
                 <span
                   className="pd-kpi-icon"
                   style={{ background: 'color-mix(in srgb, #10B981 13%, transparent)', color: '#059669' }}
@@ -411,18 +437,18 @@ export default function ProductivityDashboard({
                 </span>
               </div>
               <div className="pd-kpi-value">
-                {completedTasks} <small>/ {totalTasks} việc</small>
+                {completedTasks} <small>{tr(`/ ${totalTasks} việc`, `/ ${totalTasks} ${totalTasks === 1 ? 'task' : 'tasks'}`)}</small>
               </div>
               <div className="pd-kpi-sub">
                 {totalTasks === 0
-                  ? 'Chưa có đầu việc trong ngày'
-                  : `Đạt ${completionPct}% kế hoạch ngày`}
+                  ? tr("Chưa có đầu việc trong ngày", "No tasks for this day")
+                  : tr(`Đạt ${completionPct}% kế hoạch ngày`, `${completionPct}% of your daily plan completed`)}
               </div>
             </div>
 
             <div className="pd-card pd-kpi-card">
               <div className="pd-kpi-head">
-                <span className="pd-kpi-title">Thời gian tập trung</span>
+                <span className="pd-kpi-title">{tr("Thời gian tập trung", "Focus time")}</span>
                 <span
                   className="pd-kpi-icon"
                   style={{ background: 'var(--primary-bg)', color: 'var(--primary)' }}
@@ -432,13 +458,13 @@ export default function ProductivityDashboard({
               </div>
               <div className="pd-kpi-value">{formatFocusDuration(focusMinutes)}</div>
               <div className="pd-kpi-sub">
-                {report?.totalFocusSessions || 0} phiên làm việc được ghi nhận
+                {tr(`${focusSessionCount} phiên làm việc được ghi nhận`, `${focusSessionCount} focus ${focusSessionCount === 1 ? 'session' : 'sessions'} recorded`)}
               </div>
             </div>
 
             <div className="pd-card pd-kpi-card">
               <div className="pd-kpi-head">
-                <span className="pd-kpi-title">Kỷ luật đúng hạn</span>
+                <span className="pd-kpi-title">{tr("Kỷ luật đúng hạn", "On-time performance")}</span>
                 <span
                   className="pd-kpi-icon"
                   style={{ background: 'color-mix(in srgb, #527CA0 15%, transparent)', color: '#527CA0' }}
@@ -451,16 +477,16 @@ export default function ProductivityDashboard({
               </div>
               <div className="pd-kpi-sub">
                 {completedTasks + overdueTasks === 0
-                  ? 'Chưa có đầu việc đến hạn'
+                  ? tr("Chưa có đầu việc đến hạn", "No tasks due yet")
                   : onTimeRate >= 90
-                  ? 'Kiểm soát hạn chót ổn định'
-                  : 'Cần cân đối lại thời lượng'}
+                  ? tr("Kiểm soát hạn chót ổn định", "Keeping up with deadlines")
+                  : tr("Cần cân đối lại thời lượng", "Consider adjusting your schedule")}
               </div>
             </div>
 
             <div className="pd-card pd-kpi-card">
               <div className="pd-kpi-head">
-                <span className="pd-kpi-title">Việc quá hạn</span>
+                <span className="pd-kpi-title">{tr("Việc quá hạn", "Overdue tasks")}</span>
                 <span
                   className="pd-kpi-icon"
                   style={{
@@ -478,10 +504,10 @@ export default function ProductivityDashboard({
                 className="pd-kpi-value"
                 style={{ color: overdueTasks > 0 ? '#DC2626' : 'var(--text)' }}
               >
-                {overdueTasks} <small>việc</small>
+                {overdueTasks} <small>{tr("việc", overdueTasks === 1 ? "task" : "tasks")}</small>
               </div>
               <div className="pd-kpi-sub">
-                {overdueTasks > 0 ? 'Nên dời lịch hoặc xử lý sớm' : 'Không có công việc quá hạn'}
+                {overdueTasks > 0 ? tr("Nên dời lịch hoặc xử lý sớm", "Reschedule or handle these soon") : tr("Không có công việc quá hạn", "No overdue tasks")}
               </div>
             </div>
           </section>
@@ -492,9 +518,9 @@ export default function ProductivityDashboard({
               <div className="pd-section-head">
                 <h2 className="pd-section-title">
                   <BarChart3 size={16} color="var(--primary)" />
-                  <span>Xu hướng 7 ngày gần nhất</span>
+                  <span>{tr("Xu hướng 7 ngày gần nhất", "Last 7 days")}</span>
                 </h2>
-                <span className="pd-section-hint">Chọn một cột để xem ngày đó</span>
+                <span className="pd-section-hint">{tr("Chọn một cột để xem ngày đó", "Select a bar to view that day")}</span>
               </div>
 
               <div className="pd-bars-area">
@@ -510,7 +536,7 @@ export default function ProductivityDashboard({
                       type="button"
                       className={`pd-bar-col${isSelected ? ' is-selected' : ''}${isTodayCol ? ' is-today' : ''}`}
                       onClick={() => changeSelectedDate(d.date)}
-                      title={`Ngày ${d.date}: ${d.completedTasks} việc xong · ${d.focusMinutes}p tập trung · ${d.score}/100 điểm`}
+                      title={tr(`Ngày ${d.date}: ${d.completedTasks} việc xong · ${d.focusMinutes}p tập trung · ${d.score}/100 điểm`, `${formatReportDate(d.date, true)}: ${d.completedTasks} completed · ${d.focusMinutes} min focused · ${d.score}/100 points`)}
                     >
                       <span className="pd-bar-score">{d.score}</span>
                       <div
@@ -520,8 +546,8 @@ export default function ProductivityDashboard({
                           ...(isRestDay ? { opacity: 0.5 } : {}),
                         }}
                       />
-                      <span className="pd-bar-day">{d.dayOfWeek}</span>
-                      <span className="pd-bar-mins">{d.focusMinutes}p</span>
+                      <span className="pd-bar-day">{isEnglish ? formatReportDate(d.date, true, true) : d.dayOfWeek}</span>
+                      <span className="pd-bar-mins">{tr(`${d.focusMinutes}p`, `${d.focusMinutes} min`)}</span>
                     </button>
                   );
                 })}
@@ -532,12 +558,12 @@ export default function ProductivityDashboard({
               <div className="pd-section-head">
                 <h2 className="pd-section-title">
                   <Layers size={16} color="var(--primary)" />
-                  <span>Phân bổ theo nhóm</span>
+                  <span>{tr("Phân bổ theo nhóm", "Tasks by category")}</span>
                 </h2>
                 <span className="pd-section-hint">
                   {totalTasks === 0 && totalCatCount > 0
-                    ? `7 ngày qua · ${totalCatCount} đầu việc`
-                    : `${totalCatCount} đầu việc`}
+                    ? tr(`7 ngày qua · ${totalCatCount} đầu việc`, `Last 7 days · ${totalCatCount} ${totalCatCount === 1 ? 'task' : 'tasks'}`)
+                    : tr(`${totalCatCount} đầu việc`, `${totalCatCount} ${totalCatCount === 1 ? 'task' : 'tasks'}`)}
                 </span>
               </div>
 
@@ -550,10 +576,10 @@ export default function ProductivityDashboard({
                       <div className="pd-cat-row-top">
                         <span className="pd-cat-name">
                           <span className="pd-cat-dot" style={{ background: color }} />
-                          {catName}
+                          {localizeBuiltInCategory(catName, isEnglish)}
                         </span>
                         <span className="pd-cat-stat">
-                          {count} việc · {pct}%
+                          {tr(`${count} việc · ${pct}%`, `${count} ${count === 1 ? 'task' : 'tasks'} · ${pct}%`)}
                         </span>
                       </div>
                       <div className="pd-cat-track">
@@ -572,7 +598,7 @@ export default function ProductivityDashboard({
               <div className="pd-tasks-header-left">
                 <h2 className="pd-section-title">
                   <ListTodo size={16} color="var(--primary)" />
-                  <span>Chi tiết công việc trong ngày</span>
+                  <span>{tr("Chi tiết công việc trong ngày", "Daily task breakdown")}</span>
                 </h2>
 
                 <div className="pd-tabs" role="tablist">
@@ -584,7 +610,7 @@ export default function ProductivityDashboard({
                     onClick={() => setActiveTaskTab('completed')}
                   >
                     <CheckSquare size={13} />
-                    <span>Đã hoàn thành ({completedItems.length})</span>
+                    <span>{tr(`Đã hoàn thành (${completedItems.length})`, `Completed (${completedItems.length})`)}</span>
                   </button>
                   <button
                     type="button"
@@ -594,13 +620,13 @@ export default function ProductivityDashboard({
                     onClick={() => setActiveTaskTab('pending')}
                   >
                     <Clock size={13} />
-                    <span>Kế hoạch còn lại ({pendingItems.length})</span>
+                    <span>{tr(`Kế hoạch còn lại (${pendingItems.length})`, `Remaining (${pendingItems.length})`)}</span>
                   </button>
                 </div>
               </div>
 
               <button type="button" className="pd-link-btn" onClick={onNavigateToCalendar}>
-                <span>Xem trên lịch trình</span>
+                <span>{tr("Xem trên lịch trình", "View on schedule")}</span>
                 <ArrowUpRight size={14} />
               </button>
             </div>
@@ -614,7 +640,7 @@ export default function ProductivityDashboard({
                       Boolean(item.isLocked) &&
                       !isPrivacyUnlocked &&
                       !unlockedScheduleIds?.has(item.id);
-                    const displayTitle = isItemLocked ? 'Lịch trình đã khóa' : item.title;
+                    const displayTitle = isItemLocked ? tr("Lịch trình đã khóa", "Locked schedule") : item.title;
                     return (
                       <div key={item.id} className="pd-task-row">
                         <div className="pd-task-main">
@@ -622,7 +648,7 @@ export default function ProductivityDashboard({
                           <div style={{ minWidth: 0 }}>
                             <div
                               className={`pd-task-title${isItemLocked ? ' is-locked' : ''}`}
-                              title={isItemLocked ? 'Lịch trình riêng tư đã bị khóa' : item.title}
+                              title={isItemLocked ? tr("Lịch trình riêng tư đã bị khóa", "This private schedule is locked") : item.title}
                             >
                               {isItemLocked && <EyeLockIcon locked size={14} color="#EF4444" />}
                               <span>{displayTitle}</span>
@@ -635,15 +661,15 @@ export default function ProductivityDashboard({
                                   color: catColor,
                                 }}
                               >
-                                {item.categoryName || 'Chung'}
+                                {localizeBuiltInCategory(item.categoryName, isEnglish) || tr("Chung", "General")}
                               </span>
                               <span>{item.dueTimeStr}</span>
                               <span>·</span>
-                              <span>{item.durationMinutes} phút</span>
+                              <span>{tr(`${item.durationMinutes} phút`, `${item.durationMinutes} min`)}</span>
                             </div>
                           </div>
                         </div>
-                        <span className="pd-status-tag is-done">Đã xong</span>
+                        <span className="pd-status-tag is-done">{tr("Đã xong", "Done")}</span>
                       </div>
                     );
                   })}
@@ -652,10 +678,10 @@ export default function ProductivityDashboard({
                 <div className="pd-empty">
                   <CheckCircle2 size={28} color="var(--text-muted)" />
                   <div className="pd-empty-title">
-                    Chưa có công việc nào hoàn thành ngày {formatVietnameseDate(selectedDate)}
+                    {tr(`Chưa có công việc nào hoàn thành ngày ${formatReportDate(selectedDate, false)}`, `No tasks completed on ${formatReportDate(selectedDate, true)}`)}
                   </div>
                   <div className="pd-empty-sub">
-                    Đánh dấu hoàn thành công việc trên lịch trình để hệ thống tự động tổng hợp.
+                    {tr("Đánh dấu hoàn thành công việc trên lịch trình để hệ thống tự động tổng hợp.", "Mark tasks as complete in your schedule to include them in this report.")}
                   </div>
                 </div>
               )
@@ -668,7 +694,7 @@ export default function ProductivityDashboard({
                     Boolean(item.isLocked) &&
                     !isPrivacyUnlocked &&
                     !unlockedScheduleIds?.has(item.id);
-                  const displayTitle = isItemLocked ? 'Lịch trình đã khóa' : item.title;
+                  const displayTitle = isItemLocked ? tr("Lịch trình đã khóa", "Locked schedule") : item.title;
                   return (
                     <div key={item.id} className="pd-task-row">
                       <div className="pd-task-main">
@@ -676,7 +702,7 @@ export default function ProductivityDashboard({
                         <div style={{ minWidth: 0 }}>
                           <div
                             className={`pd-task-title${isItemLocked ? ' is-locked' : ''}`}
-                            title={isItemLocked ? 'Lịch trình riêng tư đã bị khóa' : item.title}
+                            title={isItemLocked ? tr("Lịch trình riêng tư đã bị khóa", "This private schedule is locked") : item.title}
                           >
                             {isItemLocked && <EyeLockIcon locked size={14} color="#EF4444" />}
                             <span>{displayTitle}</span>
@@ -689,20 +715,20 @@ export default function ProductivityDashboard({
                                 color: catColor,
                               }}
                             >
-                              {item.categoryName || 'Chung'}
+                              {localizeBuiltInCategory(item.categoryName, isEnglish) || tr("Chung", "General")}
                             </span>
                             <span>{item.dueTimeStr}</span>
                             <span>·</span>
-                            <span>Dự kiến {item.durationMinutes} phút</span>
+                            <span>{tr(`Dự kiến ${item.durationMinutes} phút`, `Estimated: ${item.durationMinutes} min`)}</span>
                           </div>
                         </div>
                       </div>
                       <span className={`pd-status-tag ${isHigh ? 'is-high' : 'is-normal'}`}>
                         {item.priority === 'URGENT'
-                          ? 'Khẩn cấp'
+                          ? tr("Khẩn cấp", "Urgent")
                           : item.priority === 'HIGH'
-                          ? 'Ưu tiên cao'
-                          : 'Bình thường'}
+                          ? tr("Ưu tiên cao", "High priority")
+                          : tr("Bình thường", "Normal")}
                       </span>
                     </div>
                   );
@@ -712,10 +738,10 @@ export default function ProductivityDashboard({
               <div className="pd-empty">
                 <Calendar size={28} color="var(--text-muted)" />
                 <div className="pd-empty-title">
-                  Không còn công việc dang dở trong ngày này
+                  {tr("Không còn công việc dang dở trong ngày này", "No remaining tasks for this day")}
                 </div>
                 <div className="pd-empty-sub">
-                  Toàn bộ kế hoạch đã được hoàn tất hoặc ngày này chưa có lịch trình mới.
+                  {tr("Toàn bộ kế hoạch đã được hoàn tất hoặc ngày này chưa có lịch trình mới.", "Everything is complete, or nothing new was scheduled.")}
                 </div>
               </div>
             )}

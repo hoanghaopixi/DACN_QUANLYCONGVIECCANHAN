@@ -1,3 +1,4 @@
+import { useLanguage } from '../i18n/LanguageContext';
 import React from 'react';
 import { createPortal } from 'react-dom';
 import EyeLockIcon from './EyeLockIcon';
@@ -20,6 +21,12 @@ export default function PrivacyCalloutTooltip({
   style = {},
   title = 'Vui lòng nhập mật khẩu để mở khóa lịch trình này!',
 }: PrivacyCalloutTooltipProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
+  // Translate the stock prompts passed by calendar/task callers; leave custom titles alone.
+  const displayTitle = title === 'Vui lòng nhập mật khẩu để mở khóa lịch trình này!'
+    ? tr(title, 'Enter your password to unlock this schedule.')
+    : title;
   const width = 295;
   const height = 72;
 
@@ -106,7 +113,7 @@ export default function PrivacyCalloutTooltip({
         ...posStyle,
         ...style,
       }}
-      title={title}
+      title={displayTitle}
     >
       <div
         style={{
@@ -156,7 +163,7 @@ export default function PrivacyCalloutTooltip({
           }}
         >
           <EyeLockIcon locked={true} size={15} color="#EF4444" />
-          <span>{title}</span>
+          <span>{displayTitle}</span>
         </div>
 
         <span
@@ -167,7 +174,7 @@ export default function PrivacyCalloutTooltip({
             opacity: 0.9,
           }}
         >
-          (Nhấp để nhập mật khẩu)
+          {tr('(Nhấp để nhập mật khẩu)', '(Click to enter your password)')}
         </span>
       </div>
       </div>

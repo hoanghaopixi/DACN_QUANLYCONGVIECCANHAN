@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { useLanguage } from '../i18n/LanguageContext';
 import { createPortal } from 'react-dom';
 import { Clock } from 'lucide-react';
 import { useModalAnimation } from '../hooks/useModalAnimation';
@@ -34,6 +35,8 @@ export default function Time24Input({
   minTime,
   maxTime,
 }: Time24InputProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const [isOpen, setIsOpen] = useState(false);
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 170);
   const [textValue, setTextValue] = useState(value || '09:00');
@@ -264,6 +267,7 @@ export default function Time24Input({
             updatePopoverPosition();
             setIsOpen(true);
           }}
+          title={tr('Nhập giờ theo định dạng 24 giờ (HH:mm)', 'Enter time in 24-hour format (HH:mm)')}
           placeholder="HH:mm"
           maxLength={5}
           autoComplete="off"
@@ -315,7 +319,9 @@ export default function Time24Input({
           onMouseLeave={(e) => {
             e.currentTarget.style.color = 'var(--text-muted)';
           }}
-          title="Chọn giờ"
+          title={tr('Chọn giờ', 'Choose time')}
+          aria-label={tr('Chọn giờ', 'Choose time')}
+          aria-expanded={isOpen}
         >
           <Clock size={15} />
         </button>
@@ -368,8 +374,8 @@ export default function Time24Input({
               color: 'var(--text-muted)',
             }}
           >
-            <span>GIỜ</span>
-            <span>PHÚT</span>
+            <span>{tr('GIỜ', 'HOURS')}</span>
+            <span>{tr('PHÚT', 'MINUTES')}</span>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, height: 165 }}>
@@ -419,7 +425,7 @@ export default function Time24Input({
                       }
                     }}
                   >
-                    {h} giờ
+                    {tr(`${h} giờ`, `${h} h`)}
                   </button>
                 );
               })}
@@ -471,7 +477,7 @@ export default function Time24Input({
                       }
                     }}
                   >
-                    {m} phút
+                    {tr(`${m} phút`, `${m} min`)}
                   </button>
                 );
               })}
@@ -489,7 +495,7 @@ export default function Time24Input({
             }}
           >
             <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-              Đang chọn: <strong style={{ color: 'var(--primary, #6C5CE7)' }}>{currentHour}:{currentMinute}</strong>
+              {tr('Đang chọn:', 'Selected:')} <strong style={{ color: 'var(--primary, #6C5CE7)' }}>{currentHour}:{currentMinute}</strong>
             </span>
             <button
               type="button"
@@ -505,7 +511,7 @@ export default function Time24Input({
                 cursor: 'pointer',
               }}
             >
-              Xong
+              {tr('Xong', 'Done')}
             </button>
           </div>
         </div>,

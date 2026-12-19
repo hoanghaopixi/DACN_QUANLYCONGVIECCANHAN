@@ -27,12 +27,16 @@ import {
 import { NoteItem, noteService } from '../services/noteService';
 import { aiService, AiNoteSummaryResponse } from '../services/aiService';
 import { authService } from '../services/authService';
+import { getSessionVersion } from '../services/api';
 import { formatApiErrorMessage } from '../utils/apiErrorHandler';
 import { formatDateDDMMYYYY } from '../utils/dateTimeFormat';
+import { useLanguage } from '../i18n/LanguageContext';
+import { isEnglishActive } from '../i18n/locale';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 import ConfirmModal from './ConfirmModal';
 import EyeLockIcon from './EyeLockIcon';
 import GoogleAccountLinkModal from './GoogleAccountLinkModal';
+import HoverSelect from './HoverSelect';
 import PrivacyPasswordModal from './PrivacyPasswordModal';
 import './NotesView.css';
 
@@ -42,6 +46,12 @@ interface NotesViewProps {
   isPrivacyUnlocked?: boolean;
   onShowToast?: (msg: string) => void;
 }
+
+const activeText = (vi: string, en: string) => isEnglishActive() ? en : vi;
+const englishNoteCount = new Intl.NumberFormat('en-GB');
+const englishNoteDate = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric', month: 'short', year: 'numeric',
+});
 
 const FONT_FAMILIES = [
   { label: 'Inter (Mặc định)', value: 'Inter' },
@@ -55,21 +65,21 @@ const FONT_FAMILIES = [
 const FONT_SIZES = [12, 13, 14, 15, 16, 18, 20, 24, 28];
 
 const TEXT_COLORS = [
-  { label: 'Mặc định', value: '#1e293b' },
-  { label: 'Xanh ngọc', value: '#0f766e' },
-  { label: 'Xanh dương', value: '#2563eb' },
-  { label: 'Vàng cam', value: '#d97706' },
-  { label: 'Đỏ', value: '#dc2626' },
-  { label: 'Tím', value: '#7c3aed' },
+  { label: 'Mặc định', englishLabel: 'Default', value: '#1e293b' },
+  { label: 'Xanh ngọc', englishLabel: 'Teal', value: '#0f766e' },
+  { label: 'Xanh dương', englishLabel: 'Blue', value: '#2563eb' },
+  { label: 'Vàng cam', englishLabel: 'Orange', value: '#d97706' },
+  { label: 'Đỏ', englishLabel: 'Red', value: '#dc2626' },
+  { label: 'Tím', englishLabel: 'Purple', value: '#7c3aed' },
 ];
 
 const NOTE_TAG_COLORS = [
-  { label: 'Không nhãn', value: null },
-  { label: 'Ngọc', value: '#0f766e' },
-  { label: 'Lam', value: '#2563eb' },
-  { label: 'Hổ phách', value: '#d97706' },
-  { label: 'Hồng', value: '#db2777' },
-  { label: 'Tím', value: '#7c3aed' },
+  { label: 'Không nhãn', englishLabel: 'No label', value: null },
+  { label: 'Ngọc', englishLabel: 'Teal', value: '#0f766e' },
+  { label: 'Lam', englishLabel: 'Blue', value: '#2563eb' },
+  { label: 'Hổ phách', englishLabel: 'Amber', value: '#d97706' },
+  { label: 'Hồng', englishLabel: 'Pink', value: '#db2777' },
+  { label: 'Tím', englishLabel: 'Purple', value: '#7c3aed' },
 ];
 
 const ALLOWED_TAGS = new Set([
@@ -138,17 +148,30 @@ function htmlToPlainText(html: string): string {
   return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
 }
 
-export default function NotesView({
+export default function NotesView(props: NotesViewProps) {
+  // A workspace change unmounts the old editor (including its pending draft cleanup).
+  return <WorkspaceNotes key={props.workspaceId ?? 'all'} {...props} />;
+}
+
+function WorkspaceNotes({
   workspaceId,
   workspaceName: _workspaceName,
   isPrivacyUnlocked = false,
   onShowToast,
 }: NotesViewProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
+  const formatNoteDate = (value: string) => {
+    if (!isEnglish) return formatDateDDMMYYYY(value);
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? englishNoteDate.format(date) : '';
+  };
+  const [editorSession] = useState(getSessionVersion);
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<{ cause: unknown } | null>(null);
 
   const [draftTitle, setDraftTitle] = useState('');
   const [draftHtml, setDraftHtml] = useState('');
@@ -186,6 +209,9 @@ export default function NotesView({
   const wasLockedCurtainRef = useRef<boolean>(false);
   const saveTimerRef = useRef<number | null>(null);
   const dirtyRef = useRef(false);
+  const savingRef = useRef<Promise<void> | null>(null);
+  const loadSeqRef = useRef(0);
+  const selectionSeqRef = useRef(0);
   const draftRef = useRef<{
     id: number | null;
     title: string;
@@ -211,26 +237,27 @@ export default function NotesView({
     selectedNote?.isLocked && !isPrivacyUnlocked && !unlockedNoteIds.has(selectedNote.id)
   );
 
-  const fetchNotes = useCallback(async (keepId?: number | null) => {
-    setIsLoading(true);
-    setLoadError(null);
+  const fetchNotes = useCallback(async (silent = false) => {
+    if (silent && (dirtyRef.current || savingRef.current)) return;
+    const seq = ++loadSeqRef.current;
+    if (!silent) setIsLoading(true);
     try {
       const data = await noteService.listNotes({ workspaceId: workspaceId ?? undefined });
+      if (seq !== loadSeqRef.current || dirtyRef.current || savingRef.current) return;
+      setLoadError(null);
       setNotes(data);
-      setSelectedId((prev) => {
-        const candidate = keepId ?? prev;
-        if (candidate && data.some((n) => n.id === candidate)) return candidate;
-        return data[0]?.id ?? null;
-      });
+      setSelectedId((prev) => prev && data.some((n) => n.id === prev) ? prev : data[0]?.id ?? null);
     } catch (err) {
-      setLoadError(formatApiErrorMessage(err, 'Không thể tải danh sách ghi chú.'));
+      if (!silent && seq === loadSeqRef.current) {
+        setLoadError({ cause: err });
+      }
     } finally {
-      setIsLoading(false);
+      if (seq === loadSeqRef.current) setIsLoading(false);
     }
   }, [workspaceId]);
 
   useEffect(() => {
-    void fetchNotes(null);
+    void fetchNotes();
   }, [fetchNotes]);
 
   // Event-driven Realtime Sync cho Ghi chú (không ghi đè khi user đang gõ dở)
@@ -241,17 +268,7 @@ export default function NotesView({
         if (timer) window.clearTimeout(timer);
         timer = window.setTimeout(() => {
           timer = null;
-          if (dirtyRef.current) return;
-          noteService
-            .listNotes({ workspaceId: workspaceId ?? undefined })
-            .then((data) => {
-              setNotes(data);
-              setSelectedId((prev) => {
-                if (prev && data.some((n) => n.id === prev)) return prev;
-                return data[0]?.id ?? null;
-              });
-            })
-            .catch(() => {});
+          void fetchNotes(true);
         }, 300);
       }
     });
@@ -259,54 +276,63 @@ export default function NotesView({
       unsubscribe();
       if (timer) window.clearTimeout(timer);
     };
-  }, [workspaceId]);
+  }, [fetchNotes]);
 
-  const flushSave = useCallback(async (overrideId?: number | null) => {
+  // A snapshot requested before a local write must not revert the edit or privacy lock.
+  const commitNotes = useCallback((update: (prev: NoteItem[]) => NoteItem[]) => {
+    loadSeqRef.current++;
+    setIsLoading(false);
+    setNotes(update);
+  }, []);
+
+  // Serialize writes for this editor. Never send a newer draft to an old timer's ID.
+  const flushSave = useCallback(async (targetId = draftRef.current.id) => {
+    while (savingRef.current) await savingRef.current;
+    // Chỉ lưu bản nháp khi đổi không gian trong cùng một phiên.
+    if (editorSession !== getSessionVersion()) return false;
+    const snap = draftRef.current;
+    if (snap.id !== targetId) return false;
+    if (!targetId || !dirtyRef.current) return true;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
-    const snap = draftRef.current;
-    const targetId = overrideId ?? snap.id;
-    if (!targetId || !dirtyRef.current) return;
-
     dirtyRef.current = false;
     setSaveState('saving');
-    try {
-      const updated = await noteService.updateNote(targetId, {
-        title: snap.title,
-        contentHtml: snap.html,
-        fontFamily: snap.fontFamily,
-        fontSize: snap.fontSize,
-        colorTag: snap.colorTag,
-        clearColorTag: snap.colorTag === null,
-      });
-      setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-      setSaveState('saved');
-    } catch (err) {
+    const save = noteService.updateNote(targetId, {
+      title: snap.title,
+      contentHtml: snap.html,
+      fontFamily: snap.fontFamily,
+      fontSize: snap.fontSize,
+      colorTag: snap.colorTag,
+      clearColorTag: snap.colorTag === null,
+    }).then((updated) => {
+      commitNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      if (draftRef.current === snap) setSaveState('saved');
+    }).catch((err) => {
+      if (draftRef.current !== snap) return;
       dirtyRef.current = true;
       setSaveState('error');
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể lưu ghi chú.'));
-    }
-  }, [onShowToast]);
+      onShowToast?.(formatApiErrorMessage(err, activeText('Không thể lưu ghi chú.', 'Could not save the note.')));
+    });
+    savingRef.current = save;
+    await save;
+    savingRef.current = null;
+    return draftRef.current === snap && !dirtyRef.current;
+  }, [commitNotes, onShowToast, editorSession]);
 
   useEffect(() => {
     return () => {
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-      }
-      if (dirtyRef.current && draftRef.current.id) {
-        void noteService.updateNote(draftRef.current.id, {
-          title: draftRef.current.title,
-          contentHtml: draftRef.current.html,
-          fontFamily: draftRef.current.fontFamily,
-          fontSize: draftRef.current.fontSize,
-          colorTag: draftRef.current.colorTag,
-          clearColorTag: draftRef.current.colorTag === null,
-        }).catch(() => { });
-      }
+      selectionSeqRef.current++;
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+      if (dirtyRef.current) void flushSave();
     };
   }, []);
+
+  useEffect(() => {
+    setShowSummaryDrawer(false);
+    setNoteSummaryResult(null);
+  }, [selectedId, isSelectedLocked]);
 
   // Sync editor DOM only when switching note or unlocking privacy curtain
   useEffect(() => {
@@ -315,7 +341,7 @@ export default function NotesView({
       wasLockedCurtainRef.current = false;
       setDraftTitle('');
       setDraftHtml('');
-      draftRef.current.id = null;
+      draftRef.current = { ...draftRef.current, id: null };
       dirtyRef.current = false;
       setSaveState('idle');
       return;
@@ -388,27 +414,28 @@ export default function NotesView({
   }, []);
 
   const handleSelectNote = async (noteId: number) => {
+    const selection = ++selectionSeqRef.current;
     if (noteId === selectedId) {
       setMobileShowEditor(true);
       return;
     }
-    setShowSummaryDrawer(false);
-    setNoteSummaryResult(null);
-    await flushSave();
+    if (!await flushSave() || selection !== selectionSeqRef.current) return;
     setSelectedId(noteId);
     setMobileShowEditor(true);
   };
 
   const handleSummarizeCurrentNote = async () => {
     if (!selectedNote || isSelectedLocked || isSummarizingNote) return;
-    await flushSave(selectedNote.id);
+    const selection = selectionSeqRef.current;
+    if (!await flushSave(selectedNote.id) || selection !== selectionSeqRef.current) return;
     setIsSummarizingNote(true);
     try {
       const res = await aiService.summarizeNotes({ noteId: selectedNote.id });
+      if (selection !== selectionSeqRef.current || draftRef.current.id !== selectedNote.id || wasLockedCurtainRef.current) return;
       setNoteSummaryResult(res);
       setShowSummaryDrawer(true);
     } catch (err) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể dùng AI tóm tắt ghi chú này.'));
+      onShowToast?.(formatApiErrorMessage(err, activeText('Không thể dùng AI tóm tắt ghi chú này.', 'Could not summarize this note with AI.')));
     } finally {
       setIsSummarizingNote(false);
     }
@@ -421,30 +448,34 @@ export default function NotesView({
     const kpHtml = noteSummaryResult.keyPoints.length
       ? `<ul>${noteSummaryResult.keyPoints.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>`
       : '';
-    const block = `<p><br></p><blockquote><p><b>Tóm tắt AI:</b> ${esc(noteSummaryResult.summary)}</p>${kpHtml}</blockquote><p><br></p>`;
+    const block = `<p><br></p><blockquote><p><b>${tr('Tóm tắt AI:', 'AI summary:')}</b> ${esc(noteSummaryResult.summary)}</p>${kpHtml}</blockquote><p><br></p>`;
     const combined = sanitizeClientHtml(`${editorRef.current.innerHTML}${block}`);
     editorRef.current.innerHTML = combined;
     setDraftHtml(combined);
     scheduleAutoSave({ html: combined });
-    onShowToast?.('Đã chèn bản tóm tắt AI vào cuối ghi chú.');
+    onShowToast?.(activeText('Đã chèn bản tóm tắt AI vào cuối ghi chú.', 'AI summary added to the end of the note.'));
   };
 
   const handleCreateNote = async () => {
-    await flushSave();
+    const selection = ++selectionSeqRef.current;
+    if (!await flushSave() || selection !== selectionSeqRef.current) return;
+    const previousDraft = draftRef.current;
     try {
       const created = await noteService.createNote({
         workspaceId: workspaceId ?? undefined,
-        title: 'Ghi chú mới',
+        title: activeText('Ghi chú mới', 'New note'),
         contentHtml: '',
         fontFamily: draftFontFamily || 'Inter',
         fontSize: draftFontSize || 15,
       });
-      setNotes((prev) => [created, ...prev]);
+      commitNotes((prev) => [created, ...prev.filter((n) => n.id !== created.id)]);
+      if (isLoading && selection === selectionSeqRef.current) void fetchNotes(true);
+      if (selection !== selectionSeqRef.current || previousDraft !== draftRef.current) return;
       setSelectedId(created.id);
       setMobileShowEditor(true);
       window.setTimeout(() => editorRef.current?.focus(), 60);
     } catch (err) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể tạo ghi chú mới.'));
+      onShowToast?.(formatApiErrorMessage(err, activeText('Không thể tạo ghi chú mới.', 'Could not create a note.')));
     }
   };
 
@@ -500,12 +531,12 @@ export default function NotesView({
   const handleTogglePin = async (note: NoteItem) => {
     try {
       const updated = await noteService.togglePinNote(note.id, !note.isPinned);
-      setNotes((prev) => {
-        const mapped = prev.map((n) => (n.id === updated.id ? updated : n));
+      commitNotes((prev) => {
+        const mapped = prev.map((n) => (n.id === updated.id ? { ...n, isPinned: updated.isPinned, updatedAt: updated.updatedAt } : n));
         return [...mapped].sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
       });
     } catch (err) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể ghim ghi chú.'));
+      onShowToast?.(formatApiErrorMessage(err, activeText('Không thể ghim ghi chú.', 'Could not change the note pin.')));
     }
   };
 
@@ -518,23 +549,24 @@ export default function NotesView({
       setUnlockTargetId(note.id);
       return;
     }
-    await flushSave(note.id);
+    const selection = selectionSeqRef.current;
+    if (!await flushSave(note.id) || selection !== selectionSeqRef.current) return;
     const nextLock = !note.isLocked;
     try {
       const updated = await noteService.toggleLockNote(note.id, nextLock);
-      setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      commitNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
       if (nextLock) {
         setUnlockedNoteIds((prev) => {
           const next = new Set(prev);
           next.delete(note.id);
           return next;
         });
-        onShowToast?.('Đã khóa riêng tư ghi chú.');
+        onShowToast?.(activeText('Đã khóa riêng tư ghi chú.', 'Note locked for privacy.'));
       } else {
-        onShowToast?.('Đã tắt khóa riêng tư ghi chú.');
+        onShowToast?.(activeText('Đã tắt khóa riêng tư ghi chú.', 'Privacy lock turned off for this note.'));
       }
     } catch (err) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể thay đổi trạng thái khóa.'));
+      onShowToast?.(formatApiErrorMessage(err, activeText('Không thể thay đổi trạng thái khóa.', 'Could not change the privacy lock.')));
     }
   };
 
@@ -544,16 +576,16 @@ export default function NotesView({
     try {
       await noteService.deleteNote(deleteTarget.id);
       const remaining = notes.filter((n) => n.id !== deleteTarget.id);
-      setNotes(remaining);
+      commitNotes((prev) => prev.filter((n) => n.id !== deleteTarget.id));
       if (selectedId === deleteTarget.id) {
         dirtyRef.current = false;
         setSelectedId(remaining[0]?.id ?? null);
         setMobileShowEditor(false);
       }
       setDeleteTarget(null);
-      onShowToast?.('Đã xóa ghi chú.');
+      onShowToast?.(activeText('Đã xóa ghi chú.', 'Note deleted.'));
     } catch (err) {
-      onShowToast?.(formatApiErrorMessage(err, 'Không thể xóa ghi chú.'));
+      onShowToast?.(formatApiErrorMessage(err, activeText('Không thể xóa ghi chú.', 'Could not delete the note.')));
     } finally {
       setIsDeleting(false);
     }
@@ -586,7 +618,8 @@ export default function NotesView({
             <input
               type="text"
               className="notes-search-input"
-              placeholder="Tìm ghi chú..."
+              placeholder={tr('Tìm ghi chú...', 'Search notes…')}
+              aria-label={tr('Tìm ghi chú', 'Search notes')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
@@ -595,7 +628,7 @@ export default function NotesView({
                 type="button"
                 className="notes-search-clear"
                 onClick={() => setSearchQuery('')}
-                aria-label="Xóa từ khóa tìm kiếm"
+                aria-label={tr('Xóa từ khóa tìm kiếm', 'Clear search')}
               >
                 <X size={13} />
               </button>
@@ -610,21 +643,21 @@ export default function NotesView({
             onClick={handleCreateNote}
           >
             <Plus size={15} />
-            <span>Thêm ghi chú mới</span>
+            <span>{tr('Thêm ghi chú mới', 'Add a note')}</span>
           </button>
 
           {isLoading ? (
-            <div className="notes-empty-rail">Đang tải ghi chú...</div>
+            <div className="notes-empty-rail">{tr('Đang tải ghi chú...', 'Loading notes…')}</div>
           ) : loadError ? (
             <div className="notes-empty-rail">
-              <span>{loadError}</span>
+              <span role="alert">{formatApiErrorMessage(loadError.cause, tr('Không thể tải danh sách ghi chú.', 'Could not load notes.'))}</span>
               <button type="button" className="notes-tool-btn is-active" onClick={() => fetchNotes()}>
-                Thử lại
+                {tr('Thử lại', 'Try again')}
               </button>
             </div>
           ) : filteredNotes.length === 0 ? (
             <div className="notes-empty-rail">
-              <span>{searchQuery ? 'Không tìm thấy ghi chú phù hợp.' : 'Chưa có ghi chú nào.'}</span>
+              <span>{searchQuery ? tr('Không tìm thấy ghi chú phù hợp.', 'No matching notes.') : tr('Chưa có ghi chú nào.', 'No notes yet.')}</span>
             </div>
           ) : (
             filteredNotes.map((note) => {
@@ -651,7 +684,7 @@ export default function NotesView({
                       )}
                       {note.isLocked && <EyeLockIcon locked={hiddenByLock} size={13} color={hiddenByLock ? '#ef4444' : '#0f766e'} />}
                       <span className="notes-list-item-title">
-                        {hiddenByLock ? 'Ghi chú riêng tư' : (note.title || 'Chưa có tiêu đề')}
+                        {hiddenByLock ? tr('Ghi chú riêng tư', 'Private note') : (note.title || tr('Chưa có tiêu đề', 'Untitled'))}
                       </span>
                     </div>
 
@@ -660,8 +693,8 @@ export default function NotesView({
                         type="button"
                         className={`notes-item-icon-btn ${note.isPinned ? 'is-pinned' : ''}`}
                         onClick={() => void handleTogglePin(note)}
-                        title={note.isPinned ? 'Bỏ ghim' : 'Ghim ghi chú'}
-                        aria-label="Ghim ghi chú"
+                        title={note.isPinned ? tr('Bỏ ghim', 'Unpin note') : tr('Ghim ghi chú', 'Pin note')}
+                        aria-label={note.isPinned ? tr('Bỏ ghim', 'Unpin note') : tr('Ghim ghi chú', 'Pin note')}
                       >
                         <Pin size={13} />
                       </button>
@@ -669,8 +702,8 @@ export default function NotesView({
                         type="button"
                         className="notes-item-icon-btn is-danger"
                         onClick={() => setDeleteTarget(note)}
-                        title="Xóa ghi chú"
-                        aria-label="Xóa ghi chú"
+                        title={tr('Xóa ghi chú', 'Delete note')}
+                        aria-label={tr('Xóa ghi chú', 'Delete note')}
                       >
                         <Trash2 size={13} />
                       </button>
@@ -679,13 +712,13 @@ export default function NotesView({
 
                   <div className={`notes-list-item-snippet ${hiddenByLock ? 'is-locked-text' : ''}`}>
                     {hiddenByLock
-                      ? 'Nội dung đang được bảo vệ bằng mật khẩu riêng tư.'
-                      : (note.plainText || 'Ghi chú trống...')}
+                      ? tr('Nội dung đang được bảo vệ bằng mật khẩu riêng tư.', 'This content is protected by a privacy password.')
+                      : (note.plainText || tr('Ghi chú trống...', 'Empty note…'))}
                   </div>
 
                   <div className="notes-list-item-meta">
-                    <span>{formatDateDDMMYYYY(note.updatedAt)}</span>
-                    {note.isPinned && <span>Đã ghim</span>}
+                    <span>{formatNoteDate(note.updatedAt)}</span>
+                    {note.isPinned && <span>{tr('Đã ghim', 'Pinned')}</span>}
                   </div>
                 </div>
               );
@@ -700,214 +733,32 @@ export default function NotesView({
           <div className="notes-empty-editor">
             <StickyNote size={42} strokeWidth={1.6} />
             <div>
-              <strong>Ghi chú cá nhân thông minh</strong>
+              <strong>{tr('Ghi chú cá nhân thông minh', 'Smart personal notes')}</strong>
               <p style={{ marginTop: 6, fontSize: '0.86rem' }}>
-                Lưu nhanh ý tưởng của bạn ở đây!
+                {tr('Lưu nhanh ý tưởng của bạn ở đây!', 'Capture your ideas here.')}
               </p>
             </div>
             <button type="button" className="notes-create-primary-btn" onClick={handleCreateNote}>
               <Plus size={16} />
-              <span>Tạo ghi chú đầu tiên</span>
+              <span>{tr('Tạo ghi chú đầu tiên', 'Create your first note')}</span>
             </button>
           </div>
         ) : (
           <>
             {/* Formatting Toolbar */}
             <div className="notes-toolbar">
-              <div className="notes-toolbar-group">
-                <button
-                  type="button"
-                  className="notes-tool-btn notes-mobile-back-btn"
-                  onClick={() => setMobileShowEditor(false)}
-                  title="Quay lại danh sách"
-                >
-                  <ChevronLeft size={16} />
-                </button>
-
-                <select
-                  className="notes-toolbar-select is-font"
-                  value={draftFontFamily}
-                  onChange={(e) => applyFontFamily(e.target.value)}
-                  disabled={isSelectedLocked}
-                  title="Chọn font chữ"
-                >
-                  {FONT_FAMILIES.map((f) => (
-                    <option key={f.value} value={f.value}>{f.label}</option>
-                  ))}
-                </select>
-
-                <select
-                  className="notes-toolbar-select is-size"
-                  value={draftFontSize}
-                  onChange={(e) => applyFontSizeToSelection(Number(e.target.value))}
-                  disabled={isSelectedLocked}
-                  title="Cỡ chữ"
-                >
-                  {FONT_SIZES.map((sz) => (
-                    <option key={sz} value={sz}>{sz}px</option>
-                  ))}
-                </select>
-
-                <span className="notes-toolbar-divider" />
-
-                <button
-                  type="button"
-                  className={`notes-tool-btn ${activeFormats.bold ? 'is-active' : ''}`}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormatCommand('bold')}
-                  disabled={isSelectedLocked}
-                  title="In đậm (Ctrl+B)"
-                >
-                  <Bold size={15} />
-                </button>
-                <button
-                  type="button"
-                  className={`notes-tool-btn ${activeFormats.italic ? 'is-active' : ''}`}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormatCommand('italic')}
-                  disabled={isSelectedLocked}
-                  title="In nghiêng (Ctrl+I)"
-                >
-                  <Italic size={15} />
-                </button>
-                <button
-                  type="button"
-                  className={`notes-tool-btn ${activeFormats.underline ? 'is-active' : ''}`}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormatCommand('underline')}
-                  disabled={isSelectedLocked}
-                  title="Gạch chân (Ctrl+U)"
-                >
-                  <Underline size={15} />
-                </button>
-                <button
-                  type="button"
-                  className={`notes-tool-btn ${activeFormats.strikeThrough ? 'is-active' : ''}`}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormatCommand('strikeThrough')}
-                  disabled={isSelectedLocked}
-                  title="Gạch ngang"
-                >
-                  <Strikethrough size={15} />
-                </button>
-
-                <span className="notes-toolbar-divider" />
-
-                <button
-                  type="button"
-                  className={`notes-tool-btn ${activeFormats.unorderedList ? 'is-active' : ''}`}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormatCommand('insertUnorderedList')}
-                  disabled={isSelectedLocked}
-                  title="Danh sách chấm tròn"
-                >
-                  <List size={15} />
-                </button>
-                <button
-                  type="button"
-                  className={`notes-tool-btn ${activeFormats.orderedList ? 'is-active' : ''}`}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormatCommand('insertOrderedList')}
-                  disabled={isSelectedLocked}
-                  title="Danh sách đánh số (1, 2, 3)"
-                >
-                  <ListOrdered size={15} />
-                </button>
-
-                <span className="notes-toolbar-divider" />
-
-                <button
-                  type="button"
-                  className="notes-tool-btn"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormatCommand('justifyLeft')}
-                  disabled={isSelectedLocked}
-                  title="Căn trái"
-                >
-                  <AlignLeft size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="notes-tool-btn"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormatCommand('justifyCenter')}
-                  disabled={isSelectedLocked}
-                  title="Căn giữa"
-                >
-                  <AlignCenter size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="notes-tool-btn"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormatCommand('justifyRight')}
-                  disabled={isSelectedLocked}
-                  title="Căn phải"
-                >
-                  <AlignRight size={14} />
-                </button>
-
-                <span className="notes-toolbar-divider" />
-
-                <div className="notes-color-palette" title="Màu chữ vùng chọn">
-                  {TEXT_COLORS.map((c) => (
-                    <button
-                      key={c.value}
-                      type="button"
-                      className="notes-swatch-btn"
-                      style={{ backgroundColor: c.value }}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => applyFormatCommand('foreColor', c.value)}
-                      disabled={isSelectedLocked}
-                      title={c.label}
-                    />
-                  ))}
-                </div>
-
-                <button
-                  type="button"
-                  className="notes-tool-btn"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormatCommand('removeFormat')}
-                  disabled={isSelectedLocked}
-                  title="Xóa định dạng vùng chọn"
-                >
-                  <RemoveFormatting size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="notes-tool-btn"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormatCommand('undo')}
-                  disabled={isSelectedLocked}
-                  title="Hoàn tác"
-                >
-                  <Undo2 size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="notes-tool-btn"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormatCommand('redo')}
-                  disabled={isSelectedLocked}
-                  title="Làm lại"
-                >
-                  <Redo2 size={14} />
-                </button>
-              </div>
-
-              <div className="notes-toolbar-group">
+              <div className="notes-toolbar-group is-actions">
                 {saveState === 'error' ? (
                   <button
                     type="button"
                     className="notes-save-pill is-error"
                     onClick={() => void flushSave(selectedNote.id)}
                   >
-                    Lỗi lưu · Thử lại
+                    {tr('Lỗi lưu · Thử lại', 'Save failed · Try again')}
                   </button>
                 ) : (
                   <span className={`notes-save-pill ${saveState === 'saving' || saveState === 'dirty' ? 'is-saving' : ''}`}>
-                    {saveState === 'saving' ? 'Đang lưu...' : saveState === 'dirty' ? 'Chờ lưu...' : 'Đã lưu'}
+                    {saveState === 'saving' ? tr('Đang lưu...', 'Saving…') : saveState === 'dirty' ? tr('Chờ lưu...', 'Waiting to save…') : tr('Đã lưu', 'Saved')}
                   </span>
                 )}
 
@@ -916,17 +767,17 @@ export default function NotesView({
                   className="notes-tool-btn notes-ai-summary-btn"
                   onClick={() => void handleSummarizeCurrentNote()}
                   disabled={isSelectedLocked || isSummarizingNote}
-                  title="Dùng SmartTask AI tóm tắt ghi chú này"
+                  title={tr('Dùng SmartTask AI tóm tắt ghi chú này', 'Summarize this note with SmartTask AI')}
                 >
                   {isSummarizingNote ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                  <span>AI Tóm tắt</span>
+                  <span>{isSummarizingNote && isEnglish ? 'Summarizing…' : tr('AI Tóm tắt', 'AI summary')}</span>
                 </button>
 
                 <button
                   type="button"
                   className={`notes-tool-btn ${selectedNote.isPinned ? 'is-active' : ''}`}
                   onClick={() => void handleTogglePin(selectedNote)}
-                  title={selectedNote.isPinned ? 'Bỏ ghim' : 'Ghim lên đầu'}
+                  title={selectedNote.isPinned ? tr('Bỏ ghim', 'Unpin note') : tr('Ghim lên đầu', 'Pin to top')}
                 >
                   <Pin size={15} />
                 </button>
@@ -937,10 +788,10 @@ export default function NotesView({
                   onClick={() => void executeToggleLock(selectedNote)}
                   title={
                     isSelectedLocked
-                      ? 'Nhập mật khẩu để mở khóa'
+                      ? tr('Nhập mật khẩu để mở khóa', 'Enter password to unlock')
                       : selectedNote.isLocked
-                        ? 'Tắt khóa riêng tư'
-                        : 'Khóa riêng tư ghi chú'
+                        ? tr('Tắt khóa riêng tư', 'Turn off privacy lock')
+                        : tr('Khóa riêng tư ghi chú', 'Lock note for privacy')
                   }
                 >
                   <EyeLockIcon locked={isSelectedLocked} size={15} />
@@ -950,19 +801,207 @@ export default function NotesView({
                   type="button"
                   className="notes-tool-btn is-danger"
                   onClick={() => setDeleteTarget(selectedNote)}
-                  title="Xóa ghi chú"
+                  title={tr('Xóa ghi chú', 'Delete note')}
                 >
                   <Trash2 size={15} />
                 </button>
               </div>
+
+              <div className="notes-tool-cluster">
+                <button
+                  type="button"
+                  className="notes-tool-btn notes-mobile-back-btn"
+                  onClick={() => setMobileShowEditor(false)}
+                  title={tr('Quay lại danh sách', 'Back to notes')}
+                >
+                  <ChevronLeft size={16} />
+                </button>
+
+                <HoverSelect
+                  className="notes-toolbar-select is-font"
+                  style={{ width: 132 }}
+                  value={draftFontFamily}
+                  onChange={(e) => applyFontFamily(e.target.value)}
+                  disabled={isSelectedLocked}
+                  title={tr('Chọn font chữ', 'Choose a font')}
+                  aria-label={tr('Chọn font chữ', 'Choose a font')}
+                >
+                  {FONT_FAMILIES.map((f) => (
+                    <option key={f.value} value={f.value}>{f.value === 'Inter' ? tr(f.label, 'Inter (Default)') : f.label}</option>
+                  ))}
+                </HoverSelect>
+
+                <HoverSelect
+                  className="notes-toolbar-select is-size"
+                  style={{ width: 68 }}
+                  value={draftFontSize}
+                  onChange={(e) => applyFontSizeToSelection(Number(e.target.value))}
+                  disabled={isSelectedLocked}
+                  title={tr('Cỡ chữ', 'Font size')}
+                  aria-label={tr('Cỡ chữ', 'Font size')}
+                >
+                  {FONT_SIZES.map((sz) => (
+                    <option key={sz} value={sz}>{sz}px</option>
+                  ))}
+                </HoverSelect>
+              </div>
+
+              <div className="notes-tool-cluster">
+                <button
+                  type="button"
+                  className={`notes-tool-btn ${activeFormats.bold ? 'is-active' : ''}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormatCommand('bold')}
+                  disabled={isSelectedLocked}
+                  title={tr('In đậm (Ctrl+B)', 'Bold (Ctrl+B)')}
+                >
+                  <Bold size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`notes-tool-btn ${activeFormats.italic ? 'is-active' : ''}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormatCommand('italic')}
+                  disabled={isSelectedLocked}
+                  title={tr('In nghiêng (Ctrl+I)', 'Italic (Ctrl+I)')}
+                >
+                  <Italic size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`notes-tool-btn ${activeFormats.underline ? 'is-active' : ''}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormatCommand('underline')}
+                  disabled={isSelectedLocked}
+                  title={tr('Gạch chân (Ctrl+U)', 'Underline (Ctrl+U)')}
+                >
+                  <Underline size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`notes-tool-btn ${activeFormats.strikeThrough ? 'is-active' : ''}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormatCommand('strikeThrough')}
+                  disabled={isSelectedLocked}
+                  title={tr('Gạch ngang', 'Strikethrough')}
+                >
+                  <Strikethrough size={14} />
+                </button>
+
+                <span className="notes-toolbar-divider" />
+
+                <button
+                  type="button"
+                  className={`notes-tool-btn ${activeFormats.unorderedList ? 'is-active' : ''}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormatCommand('insertUnorderedList')}
+                  disabled={isSelectedLocked}
+                  title={tr('Danh sách chấm tròn', 'Bulleted list')}
+                >
+                  <List size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`notes-tool-btn ${activeFormats.orderedList ? 'is-active' : ''}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormatCommand('insertOrderedList')}
+                  disabled={isSelectedLocked}
+                  title={tr('Danh sách đánh số (1, 2, 3)', 'Numbered list (1, 2, 3)')}
+                >
+                  <ListOrdered size={14} />
+                </button>
+
+                <span className="notes-toolbar-divider" />
+
+                <button
+                  type="button"
+                  className="notes-tool-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormatCommand('justifyLeft')}
+                  disabled={isSelectedLocked}
+                  title={tr('Căn trái', 'Align left')}
+                >
+                  <AlignLeft size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="notes-tool-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormatCommand('justifyCenter')}
+                  disabled={isSelectedLocked}
+                  title={tr('Căn giữa', 'Align center')}
+                >
+                  <AlignCenter size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="notes-tool-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormatCommand('justifyRight')}
+                  disabled={isSelectedLocked}
+                  title={tr('Căn phải', 'Align right')}
+                >
+                  <AlignRight size={14} />
+                </button>
+              </div>
+
+              <div className="notes-tool-cluster">
+                <div className="notes-color-palette" title={tr('Màu chữ vùng chọn', 'Selected text color')}>
+                  {TEXT_COLORS.map((c) => (
+                    <button
+                      key={c.value}
+                      type="button"
+                      className="notes-swatch-btn"
+                      style={{ backgroundColor: c.value }}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applyFormatCommand('foreColor', c.value)}
+                      disabled={isSelectedLocked}
+                      title={tr(c.label, c.englishLabel)}
+                    />
+                  ))}
+                </div>
+
+                <span className="notes-toolbar-divider" />
+
+                <button
+                  type="button"
+                  className="notes-tool-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormatCommand('removeFormat')}
+                  disabled={isSelectedLocked}
+                  title={tr('Xóa định dạng vùng chọn', 'Clear selected text formatting')}
+                >
+                  <RemoveFormatting size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="notes-tool-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormatCommand('undo')}
+                  disabled={isSelectedLocked}
+                  title={tr('Hoàn tác', 'Undo')}
+                >
+                  <Undo2 size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="notes-tool-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormatCommand('redo')}
+                  disabled={isSelectedLocked}
+                  title={tr('Làm lại', 'Redo')}
+                >
+                  <Redo2 size={14} />
+                </button>
+              </div>
             </div>
 
-            {shouldRenderSummary && noteSummaryResult && (
+            {!isSelectedLocked && shouldRenderSummary && noteSummaryResult && (
               <div className={`notes-summary-drawer ${isClosingSummary ? 'is-closing' : ''}`}>
                 <div className="notes-summary-drawer-head">
                   <div className="notes-summary-drawer-title">
                     <Sparkles size={15} />
-                    <span>Tổng hợp AI</span>
+                    <span>{tr('Tổng hợp AI', 'AI summary')}</span>
                     {noteSummaryResult.modelUsed && noteSummaryResult.modelUsed !== 'none' && (
                       <span className="notes-summary-model-pill">{noteSummaryResult.modelUsed}</span>
                     )}
@@ -973,27 +1012,31 @@ export default function NotesView({
                       className="notes-summary-action-btn is-primary"
                       onClick={handleInsertSummaryIntoNote}
                     >
-                      Chèn vào ghi chú
+                      {tr('Chèn vào ghi chú', 'Insert into note')}
                     </button>
                     <button
                       type="button"
                       className="notes-summary-action-btn"
-                      onClick={() => {
+                      onClick={async () => {
                         const text = [
                           noteSummaryResult.summary,
                           ...noteSummaryResult.keyPoints.map((k) => `- ${k}`),
                         ].join('\n');
-                        void navigator.clipboard?.writeText(text);
-                        onShowToast?.('Đã sao chép bản tóm tắt AI.');
+                        try {
+                          await navigator.clipboard.writeText(text);
+                          onShowToast?.(activeText('Đã sao chép bản tóm tắt AI.', 'AI summary copied.'));
+                        } catch {
+                          onShowToast?.(activeText('Không thể sao chép bản tóm tắt AI.', 'Could not copy the AI summary.'));
+                        }
                       }}
                     >
-                      <Copy size={13} /> Sao chép
+                      <Copy size={13} /> {tr('Sao chép', 'Copy')}
                     </button>
                     <button
                       type="button"
                       className="notes-item-icon-btn"
                       onClick={() => setShowSummaryDrawer(false)}
-                      aria-label="Đóng bản tóm tắt AI"
+                      aria-label={tr('Đóng bản tóm tắt AI', 'Close AI summary')}
                     >
                       <X size={14} />
                     </button>
@@ -1016,10 +1059,10 @@ export default function NotesView({
                   <EyeLockIcon locked size={28} />
                 </div>
                 <strong style={{ fontSize: '1.05rem', color: 'var(--text-primary)' }}>
-                  Ghi chú đang được khóa riêng tư
+                  {tr('Ghi chú đang được khóa riêng tư', 'This note is locked for privacy')}
                 </strong>
                 <p style={{ maxWidth: 360, fontSize: '0.86rem' }}>
-                  Nhập mật khẩu tài khoản để xem và chỉnh sửa nội dung ghi chú này.
+                  {tr('Nhập mật khẩu tài khoản để xem và chỉnh sửa nội dung ghi chú này.', 'Enter your account password to view and edit this note.')}
                 </p>
                 <button
                   type="button"
@@ -1027,7 +1070,7 @@ export default function NotesView({
                   onClick={() => setUnlockTargetId(selectedNote.id)}
                 >
                   <EyeLockIcon locked size={15} color="#ffffff" />
-                  <span>Mở khóa ghi chú</span>
+                  <span>{tr('Mở khóa ghi chú', 'Unlock note')}</span>
                 </button>
               </div>
             ) : (
@@ -1036,7 +1079,8 @@ export default function NotesView({
                   <input
                     type="text"
                     className="notes-title-input"
-                    placeholder="Tiêu đề ghi chú..."
+                    placeholder={tr('Tiêu đề ghi chú...', 'Note title…')}
+                    aria-label={tr('Tiêu đề ghi chú', 'Note title')}
                     value={draftTitle}
                     maxLength={255}
                     onChange={(e) => {
@@ -1047,12 +1091,14 @@ export default function NotesView({
                   />
                   <div className="notes-editor-subbar">
                     <span>
-                      {plainStats.words} từ · {plainStats.chars} ký tự · Cập nhật {formatDateDDMMYYYY(selectedNote.updatedAt)}
+                      {isEnglish
+                        ? `${englishNoteCount.format(plainStats.words)} ${plainStats.words === 1 ? 'word' : 'words'} · ${englishNoteCount.format(plainStats.chars)} ${plainStats.chars === 1 ? 'character' : 'characters'} · Updated ${formatNoteDate(selectedNote.updatedAt)}`
+                        : `${plainStats.words} từ · ${plainStats.chars} ký tự · Cập nhật ${formatNoteDate(selectedNote.updatedAt)}`}
                     </span>
-                    <div className="notes-tag-dots" title="Màu nhãn ghi chú">
+                    <div className="notes-tag-dots" title={tr('Màu nhãn ghi chú', 'Note label color')}>
                       {NOTE_TAG_COLORS.map((tag) => (
                         <button
-                          key={tag.label}
+                          key={tag.value ?? 'none'}
                           type="button"
                           className={`notes-tag-dot-btn ${draftColorTag === tag.value ? 'is-selected' : ''}`}
                           style={{
@@ -1063,7 +1109,7 @@ export default function NotesView({
                             setDraftColorTag(tag.value);
                             scheduleAutoSave({ colorTag: tag.value });
                           }}
-                          title={tag.label}
+                          title={tr(tag.label, tag.englishLabel)}
                         />
                       ))}
                     </div>
@@ -1075,8 +1121,11 @@ export default function NotesView({
                     ref={editorRef}
                     className="notes-editor-content"
                     contentEditable
+                    role="textbox"
+                    aria-multiline="true"
+                    aria-label={tr('Nội dung ghi chú', 'Note content')}
                     suppressContentEditableWarning
-                    data-placeholder="Viết ghi chú của bạn tại đây... (Hỗ trợ Ctrl+B, Ctrl+I, Ctrl+U, danh sách đánh số)"
+                    data-placeholder={tr('Viết ghi chú của bạn tại đây... (Hỗ trợ Ctrl+B, Ctrl+I, Ctrl+U, danh sách đánh số)', 'Write your note here… (Supports Ctrl+B, Ctrl+I, Ctrl+U, and numbered lists)')}
                     style={{
                       fontFamily: `'${draftFontFamily}', 'Inter', sans-serif`,
                       fontSize: `${draftFontSize}px`,
@@ -1134,10 +1183,10 @@ export default function NotesView({
           if (targetId !== null) {
             try {
               const updated = await noteService.toggleLockNote(targetId, true);
-              setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-              onShowToast?.('Đã liên kết mật khẩu SmartTask và khóa ghi chú!');
+              commitNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+              onShowToast?.(activeText('Đã liên kết mật khẩu SmartTask và khóa ghi chú!', 'SmartTask password linked and note locked!'));
             } catch (err) {
-              onShowToast?.(formatApiErrorMessage(err, 'Không thể khóa ghi chú.'));
+              onShowToast?.(formatApiErrorMessage(err, activeText('Không thể khóa ghi chú.', 'Could not lock the note.')));
             }
           }
         }}
@@ -1145,10 +1194,13 @@ export default function NotesView({
 
       <ConfirmModal
         isOpen={deleteTarget !== null}
-        title="Xóa ghi chú"
-        message={`Bạn có chắc muốn xóa ghi chú "${deleteTarget?.title || 'Chưa có tiêu đề'}"?`}
-        confirmText="Xóa ghi chú"
-        cancelText="Hủy bỏ"
+        title={tr('Xóa ghi chú', 'Delete note')}
+        message={tr(
+          `Bạn có chắc muốn xóa ghi chú "${deleteTarget?.title || 'Chưa có tiêu đề'}"?`,
+          `Are you sure you want to delete the note "${deleteTarget?.title || 'Untitled'}"?`
+        )}
+        confirmText={tr('Xóa ghi chú', 'Delete note')}
+        cancelText={tr('Hủy bỏ', 'Cancel')}
         isDanger
         isLoading={isDeleting}
         onConfirm={handleConfirmDelete}

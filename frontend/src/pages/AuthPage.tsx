@@ -1,3 +1,5 @@
+import { useLanguage } from '../i18n/LanguageContext';
+import { authErrorFeedback, authFeedback, authText, type AuthFeedback } from '../utils/authValidation';
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -6,10 +8,11 @@ import {
   RefreshCw, ArrowLeft, Check, UserPlus, X, Loader2, Clock, ChevronRight
 } from 'lucide-react';
 import { authService, AuthResponse, LoginHistoryAccount } from '../services/authService';
-import { validateLoginForm, validateRegisterForm, formatAuthErrorMessage } from '../utils/authValidation';
+import { getSessionVersion } from '../services/api';
+import { validateLoginForm, validateRegisterForm } from '../utils/authValidation';
 import ForgotPasswordModal from '../components/ForgotPasswordModal';
 import BrandLogo from '../components/BrandLogo';
-import { openGoogleLoginPopup } from '../services/googleAuth';
+import { isGooglePopupClosed, openGoogleLoginPopup } from '../services/googleAuth';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 import './AuthPage.css';
 
@@ -65,6 +68,8 @@ interface AuthPageProps {
 }
 
 export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthPageProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -72,9 +77,11 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
   const [confirmPassword, setConfirmPassword] = useState('');
   const [rememberLogin, setRememberLogin] = useState<boolean>(() => authService.getRememberPreference());
   const [showPassword, setShowPassword] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessageFeedback, setErrorMessage] = useState<AuthFeedback | null>(null);
+  const errorMessage = errorMessageFeedback?.();
   const [errorField, setErrorField] = useState<'email' | 'password' | 'fullName' | 'confirmPassword' | 'otp' | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [successMessageFeedback, setSuccessMessage] = useState<AuthFeedback | null>(null);
+  const successMessage = successMessageFeedback?.();
   const [isLoading, setIsLoading] = useState(false);
   const [isForgotPasswordOpen, setIsForgotPasswordOpen] = useState(false);
 
@@ -97,8 +104,10 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
   const [quickPassword, setQuickPassword] = useState('');
   const [quickShowPassword, setQuickShowPassword] = useState(false);
   const [quickRemember, setQuickRemember] = useState(true);
-  const [quickError, setQuickError] = useState<string | null>(null);
-  const [quickNotice, setQuickNotice] = useState<string | null>(null);
+  const [quickErrorFeedback, setQuickError] = useState<AuthFeedback | null>(null);
+  const quickError = quickErrorFeedback?.();
+  const [quickNoticeFeedback, setQuickNotice] = useState<AuthFeedback | null>(null);
+  const quickNotice = quickNoticeFeedback?.();
   const [quickLoading, setQuickLoading] = useState(false);
 
   const emailInputRef = useRef<HTMLInputElement>(null);
@@ -177,23 +186,17 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
       const response = await openGoogleLoginPopup(rememberFlag, loginHint);
       setHistoryAccounts(authService.getLoginHistory());
       setQuickAccount(null);
-      setSuccessMessage(`Đăng nhập Google thành công. Chào mừng ${response.fullName}!`);
+      setSuccessMessage(() => authFeedback(`Đăng nhập Google thành công. Chào mừng ${response.fullName}!`, `Google sign-in successful. Welcome, ${response.fullName}!`));
       setTimeout(() => {
         onLoginSuccess(response);
       }, 380);
     } catch (err: any) {
-      const msg = formatAuthErrorMessage(err);
-      if (
-        msg.includes('đã được đóng') ||
-        msg.includes('popup_closed') ||
-        msg.includes('closed') ||
-        msg.includes('user_closed_popup')
-      ) {
+      if (isGooglePopupClosed(err)) {
         // Người dùng chủ động đóng popup
       } else if (quickAccount) {
-        setQuickError(msg);
+        setQuickError(() => authErrorFeedback(err));
       } else {
-        setErrorMessage(msg);
+        setErrorMessage(() => authErrorFeedback(err));
       }
     } finally {
       setIsLoading(false);
@@ -210,18 +213,21 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
     // Chỉ tài khoản đã tick "Lưu thông tin đăng nhập" mới được đăng nhập thẳng
     if (account.remembered && account.savedToken) {
       setBusyAccountEmail(account.email);
+      const session = getSessionVersion();
       const restored = await authService.quickLoginFromHistory(account);
       setBusyAccountEmail(null);
-      setHistoryAccounts(authService.getLoginHistory());
+      const history = authService.getLoginHistory();
+      setHistoryAccounts(history);
 
       if (restored) {
-        setSuccessMessage(`Chào mừng trở lại, ${restored.fullName}!`);
+        setSuccessMessage(() => authFeedback(`Chào mừng trở lại, ${restored.fullName}!`, `Welcome back, ${restored.fullName}!`));
         setTimeout(() => {
           onLoginSuccess(restored);
         }, 320);
         return;
       }
 
+      if (session !== getSessionVersion() || !history.some((item) => item.email === account.email)) return;
       // Phiên đã lưu trước đó bị hết hạn
       if (isGoogleAccount) {
         await handleGoogleLogin(true, account.email);
@@ -233,7 +239,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
       setQuickShowPassword(false);
       setQuickRemember(true);
       setQuickError(null);
-      setQuickNotice('Phiên đăng nhập đã hết hạn. Vui lòng nhập lại mật khẩu.');
+      setQuickNotice(() => authFeedback('Phiên đăng nhập đã hết hạn. Vui lòng nhập lại mật khẩu.', 'Your session has expired. Please enter your password again.'));
       return;
     }
 
@@ -277,7 +283,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
 
     const validation = validateLoginForm(quickAccount.email, quickPassword);
     if (!validation.isValid) {
-      setQuickError(validation.message || 'Vui lòng nhập mật khẩu hợp lệ.');
+      setQuickError(() => () => validation.message || authText('Vui lòng nhập mật khẩu hợp lệ.', 'Please enter a valid password.'));
       return;
     }
 
@@ -289,12 +295,12 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
       );
       setHistoryAccounts(authService.getLoginHistory());
       setQuickAccount(null);
-      setSuccessMessage(`Đăng nhập thành công. Chào mừng ${response.fullName}!`);
+      setSuccessMessage(() => authFeedback(`Đăng nhập thành công. Chào mừng ${response.fullName}!`, `Signed in successfully. Welcome, ${response.fullName}!`));
       setTimeout(() => {
         onLoginSuccess(response);
       }, 360);
     } catch (err: any) {
-      setQuickError(formatAuthErrorMessage(err));
+      setQuickError(() => authErrorFeedback(err));
     } finally {
       setQuickLoading(false);
     }
@@ -332,9 +338,9 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
         email: email.trim(),
       });
       setResendCountdown(60);
-      setSuccessMessage(`Đã gửi lại mã OTP mới đến ${email.trim()}. Vui lòng kiểm tra hộp thư.`);
+      setSuccessMessage(() => authFeedback(`Đã gửi lại mã OTP mới đến ${email.trim()}. Vui lòng kiểm tra hộp thư.`, `A new verification code was sent to ${email.trim()}. Please check your inbox.`));
     } catch (err: any) {
-      setErrorMessage(formatAuthErrorMessage(err));
+      setErrorMessage(() => authErrorFeedback(err));
     } finally {
       setIsSendingRegisterOtp(false);
     }
@@ -349,7 +355,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
     if (mode === 'login') {
       const validation = validateLoginForm(email, password);
       if (!validation.isValid) {
-        setErrorMessage(validation.message || 'Thông tin đăng nhập không hợp lệ.');
+        setErrorMessage(() => () => validation.message || authText('Thông tin đăng nhập không hợp lệ.', 'Invalid sign-in information.'));
         setErrorField(validation.field || null);
         return;
       }
@@ -361,13 +367,12 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
           rememberLogin
         );
         setHistoryAccounts(authService.getLoginHistory());
-        setSuccessMessage(`Đăng nhập thành công. Chào mừng ${response.fullName}!`);
+        setSuccessMessage(() => authFeedback(`Đăng nhập thành công. Chào mừng ${response.fullName}!`, `Signed in successfully. Welcome, ${response.fullName}!`));
         setTimeout(() => {
           onLoginSuccess(response);
         }, 380);
       } catch (err: any) {
-        const msg = formatAuthErrorMessage(err);
-        setErrorMessage(msg);
+        setErrorMessage(() => authErrorFeedback(err));
         if (err.response?.status === 401) {
           setErrorField('password');
         } else if (err.response?.status === 404 || err.response?.status === 409) {
@@ -380,7 +385,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
       if (!isRegisterOtpStep) {
         const validation = validateRegisterForm(fullName, email, password, confirmPassword);
         if (!validation.isValid) {
-          setErrorMessage(validation.message || 'Thông tin đăng ký không hợp lệ.');
+          setErrorMessage(() => () => validation.message || authText('Thông tin đăng ký không hợp lệ.', 'Invalid registration information.'));
           setErrorField(validation.field || null);
           return;
         }
@@ -393,9 +398,9 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
           });
           setIsRegisterOtpStep(true);
           setResendCountdown(60);
-          setSuccessMessage(res.message || `Mã xác thực OTP đã được gửi đến ${email.trim()}.`);
+          setSuccessMessage(() => authFeedback(`Mã xác thực OTP đã được gửi đến ${email.trim()}.`, `A verification code was sent to ${email.trim()}.`, res.message));
         } catch (err: any) {
-          setErrorMessage(formatAuthErrorMessage(err));
+          setErrorMessage(() => authErrorFeedback(err));
           if (err.response?.status === 409) {
             setErrorField('email');
           }
@@ -405,7 +410,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
       } else {
         const trimmedOtp = registerOtp.trim();
         if (!trimmedOtp || trimmedOtp.length < 6) {
-          setErrorMessage('Vui lòng nhập đủ 6 chữ số mã OTP xác thực.');
+          setErrorMessage(() => authFeedback('Vui lòng nhập đủ 6 chữ số mã OTP xác thực.', 'Please enter all 6 digits of the verification code.'));
           setErrorField('otp');
           return;
         }
@@ -422,12 +427,12 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
             rememberLogin
           );
           setHistoryAccounts(authService.getLoginHistory());
-          setSuccessMessage('Đăng ký tài khoản và xác thực thành công. Đang mở không gian làm việc...');
+          setSuccessMessage(() => authFeedback('Đăng ký tài khoản và xác thực thành công. Đang mở không gian làm việc...', 'Your account has been created and verified. Opening your workspace...'));
           setTimeout(() => {
             onLoginSuccess(response);
           }, 480);
         } catch (err: any) {
-          setErrorMessage(formatAuthErrorMessage(err));
+          setErrorMessage(() => authErrorFeedback(err));
           setErrorField('otp');
         } finally {
           setIsLoading(false);
@@ -446,10 +451,10 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
           type="button"
           className="auth-theme-btn"
           onClick={onToggleTheme}
-          title="Chuyển chế độ Sáng / Tối"
+          title={tr('Chuyển chế độ Sáng / Tối', 'Toggle light or dark mode')}
         >
           {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-          <span>{theme === 'dark' ? 'Giao diện Sáng' : 'Giao diện Tối'}</span>
+          <span>{theme === 'dark' ? tr('Giao diện Sáng', 'Light mode') : tr('Giao diện Tối', 'Dark mode')}</span>
         </button>
       </header>
 
@@ -457,23 +462,23 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
       <main className="auth-main">
         <div className="auth-stage">
           {/* ── Left Column: Editorial Intro & Calm Schedule Preview ── */}
-          <section className="auth-left" aria-label="Giới thiệu SmartTask">
+          <section className="auth-left" aria-label={tr('Giới thiệu SmartTask', 'About SmartTask')}>
             <div className="auth-headline-block">
               <div className="auth-hero-logo-center">
                 <BrandLogo variant="stacked" height={128} />
               </div>
               <h1 className="auth-title">
-                Sắp xếp ngày mới nhẹ nhàng hơn.
+                {tr('Sắp xếp ngày mới nhẹ nhàng hơn.', 'Make planning your day easier.')}
               </h1>
               <p className="auth-subtitle">
-                Quản lý công việc thông minh, sắp xếp lịch trình linh hoạt và tối ưu hiệu suất công việc mỗi ngày cùng SmartTask!
+                {tr('Quản lý công việc thông minh, sắp xếp lịch trình linh hoạt và tối ưu hiệu suất công việc mỗi ngày cùng SmartTask!', 'Manage tasks, plan a flexible schedule, and make the most of each day with SmartTask!')}
               </p>
             </div>
 
             <div className="auth-showcase-visual" aria-hidden="true">
               <img
                 src="/brand/auth-schedule-showcase.png"
-                alt="Minh họa lịch trình thông minh SmartTask"
+                alt={tr('Minh họa lịch trình thông minh SmartTask', 'Illustration of the SmartTask schedule')}
                 className="auth-showcase-img"
                 draggable={false}
               />
@@ -481,7 +486,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
           </section>
 
           {/* ── Right Column: Crisp Auth Card ── */}
-          <section className="auth-card" aria-label="Biểu mẫu xác thực">
+          <section className="auth-card" aria-label={tr('Biểu mẫu xác thực', 'Sign-in and registration form')}>
             <div className="auth-tabs" role="tablist">
               <div
                 className={`auth-tabs-indicator${mode === 'register' ? ' is-register' : ''}`}
@@ -494,7 +499,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                 className={`auth-tab${mode === 'login' ? ' active' : ''}`}
                 onClick={() => switchMode('login')}
               >
-                Đăng nhập
+                {tr('Đăng nhập', 'Sign in')}
               </button>
               <button
                 type="button"
@@ -503,7 +508,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                 className={`auth-tab${mode === 'register' ? ' active' : ''}`}
                 onClick={() => switchMode('register')}
               >
-                Đăng ký tài khoản
+                {tr('Đăng ký tài khoản', 'Create an account')}
               </button>
             </div>
 
@@ -546,7 +551,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                             <div className="auth-history-header">
                               <span className="auth-history-label">
                                 <Clock size={14} />
-                                <span>Chọn tài khoản để tiếp tục</span>
+                                <span>{tr('Chọn tài khoản để tiếp tục', 'Choose an account to continue')}</span>
                               </span>
                             </div>
 
@@ -571,7 +576,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                                           handleSelectHistoryAccount(acc);
                                         }
                                       }}
-                                      title={`Đăng nhập tài khoản ${acc.fullName} (${acc.email})`}
+                                      title={tr(`Đăng nhập tài khoản ${acc.fullName} (${acc.email})`, `Sign in as ${acc.fullName} (${acc.email})`)}
                                     >
                                       <div
                                         className="auth-account-row-avatar"
@@ -583,7 +588,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                                           getInitials(acc.fullName, acc.email)
                                         )}
                                         {isGoogle && (
-                                          <span className="auth-account-provider-dot" title="Tài khoản Google">
+                                          <span className="auth-account-provider-dot" title={tr('Tài khoản Google', 'Google account')}>
                                             <GoogleIcon size={10} />
                                           </span>
                                         )}
@@ -599,8 +604,8 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                                           type="button"
                                           className="auth-account-remove"
                                           onClick={(e) => handleRemoveHistoryAccount(e, acc.email)}
-                                          title="Gỡ tài khoản khỏi danh sách gần đây"
-                                          aria-label={`Xóa ${acc.fullName} khỏi lịch sử đăng nhập`}
+                                          title={tr('Gỡ tài khoản khỏi danh sách gần đây', 'Remove account from recent sign-ins')}
+                                          aria-label={tr(`Xóa ${acc.fullName} khỏi lịch sử đăng nhập`, `Remove ${acc.fullName} from sign-in history`)}
                                         >
                                           <X size={13} />
                                         </button>
@@ -625,12 +630,12 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                                 <span className="auth-account-other-icon" aria-hidden="true">
                                   <UserPlus size={15} />
                                 </span>
-                                <span>Đăng nhập bằng tài khoản khác</span>
+                                <span>{tr('Đăng nhập bằng tài khoản khác', 'Sign in with another account')}</span>
                               </button>
                             </div>
 
                             <div className="auth-divider">
-                              <span>hoặc</span>
+                              <span>{tr('hoặc', 'or')}</span>
                             </div>
 
                             <button
@@ -640,7 +645,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                               disabled={isLoading}
                             >
                               <GoogleIcon />
-                              <span>Tiếp tục với Google</span>
+                              <span>{tr('Tiếp tục với Google', 'Continue with Google')}</span>
                             </button>
                           </div>
                         </fieldset>
@@ -668,13 +673,13 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                                 }}
                               >
                                 <ArrowLeft size={14} />
-                                <span>Tài khoản đăng nhập gần đây</span>
+                                <span>{tr('Tài khoản đăng nhập gần đây', 'Recent sign-ins')}</span>
                               </button>
                             )}
 
                             <div className="auth-field">
                               <label className="auth-label" htmlFor="auth-email-login">
-                                Email tài khoản
+                                {tr('Email tài khoản', 'Account email')}
                               </label>
                               <div className="auth-input-wrap">
                                 <span className="auth-input-icon">
@@ -701,14 +706,14 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                             <div className="auth-field">
                               <div className="auth-field-header">
                                 <label className="auth-label" htmlFor="auth-password-login">
-                                  Mật khẩu
+                                  {tr('Mật khẩu', 'Password')}
                                 </label>
                                 <button
                                   type="button"
                                   className="auth-link-btn"
                                   onClick={() => setIsForgotPasswordOpen(true)}
                                 >
-                                  Quên mật khẩu?
+                                  {tr('Quên mật khẩu?', 'Forgot password?')}
                                 </button>
                               </div>
                               <div className="auth-input-wrap">
@@ -720,7 +725,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                                   type={showPassword ? 'text' : 'password'}
                                   required
                                   autoComplete="current-password"
-                                  placeholder="Nhập mật khẩu"
+                                  placeholder={tr('Nhập mật khẩu', 'Enter your password')}
                                   value={password}
                                   onChange={(e) => {
                                     setPassword(e.target.value);
@@ -733,7 +738,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                                   type="button"
                                   className="auth-eye-btn"
                                   onClick={() => setShowPassword((prev) => !prev)}
-                                  aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                                  aria-label={showPassword ? tr('Ẩn mật khẩu', 'Hide password') : tr('Hiện mật khẩu', 'Show password')}
                                 >
                                   {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                                 </button>
@@ -751,7 +756,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                                 <span className="auth-checkbox-box" aria-hidden="true">
                                   {rememberLogin && <Check size={12} strokeWidth={3} />}
                                 </span>
-                                <span>Lưu thông tin đăng nhập</span>
+                                <span>{tr('Lưu thông tin đăng nhập', 'Remember me')}</span>
                               </label>
                             </div>
 
@@ -763,18 +768,18 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                               {isLoading ? (
                                 <>
                                   <Loader2 size={16} className="auth-spin" />
-                                  <span>Đang xử lý...</span>
+                                  <span>{tr('Đang xử lý...', 'Signing in...')}</span>
                                 </>
                               ) : (
                                 <>
-                                  <span>Đăng nhập</span>
+                                  <span>{tr('Đăng nhập', 'Sign in')}</span>
                                   <ArrowRight size={15} />
                                 </>
                               )}
                             </button>
 
                             <div className="auth-divider">
-                              <span>hoặc</span>
+                              <span>{tr('hoặc', 'or')}</span>
                             </div>
 
                             <button
@@ -784,7 +789,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                               disabled={isLoading}
                             >
                               <GoogleIcon />
-                              <span>Tiếp tục với Google</span>
+                              <span>{tr('Tiếp tục với Google', 'Continue with Google')}</span>
                             </button>
                           </form>
                         </fieldset>
@@ -814,7 +819,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                                 whiteSpace: 'nowrap',
                               }}
                             >
-                              Mã gửi tới: <strong style={{ color: 'var(--text)' }}>{email}</strong>
+                              {tr('Mã gửi tới:', 'Code sent to:')}{' '}<strong style={{ color: 'var(--text)' }}>{email}</strong>
                             </div>
                           </div>
                           <button
@@ -827,13 +832,13 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                             }}
                             style={{ flexShrink: 0 }}
                           >
-                            Đổi email
+                            {tr('Đổi email', 'Change email')}
                           </button>
                         </div>
 
                         <div className="auth-field" style={{ alignItems: 'center' }}>
                           <label className="auth-label" htmlFor="auth-register-otp">
-                            Nhập mã xác thực OTP (6 chữ số)
+                            {tr('Nhập mã xác thực OTP (6 chữ số)', 'Enter the 6-digit verification code')}
                           </label>
                           <input
                             id="auth-register-otp"
@@ -854,7 +859,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                             className={`auth-otp-input${errorField === 'otp' ? ' has-error' : ''}`}
                           />
                           <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                            Mã xác thực có hiệu lực trong vòng <strong>5 phút</strong>.
+                            {tr('Mã xác thực có hiệu lực trong vòng', 'This code expires in')}{' '}<strong>{tr('5 phút', '5 minutes')}</strong>.
                           </span>
                         </div>
 
@@ -867,10 +872,10 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                             fontSize: '0.8rem',
                           }}
                         >
-                          <span style={{ color: 'var(--text-muted)' }}>Chưa nhận được mã?</span>
+                          <span style={{ color: 'var(--text-muted)' }}>{tr('Chưa nhận được mã?', 'Didn’t receive a code?')}</span>
                           {resendCountdown > 0 ? (
                             <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>
-                              Gửi lại sau ({resendCountdown}s)
+                              {tr(`Gửi lại sau (${resendCountdown}s)`, `Resend in (${resendCountdown}s)`)}
                             </span>
                           ) : (
                             <button
@@ -881,7 +886,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                               style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                             >
                               <RefreshCw size={12} className={isSendingRegisterOtp ? 'auth-spin' : ''} />
-                              <span>{isSendingRegisterOtp ? 'Đang gửi...' : 'Gửi lại mã'}</span>
+                              <span>{isSendingRegisterOtp ? tr('Đang gửi...', 'Sending...') : tr('Gửi lại mã', 'Resend code')}</span>
                             </button>
                           )}
                         </div>
@@ -892,7 +897,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                             className="auth-submit-btn"
                             disabled={isLoading || registerOtp.length < 6}
                           >
-                            <span>{isLoading ? 'Đang xác thực...' : 'Xác nhận & Hoàn tất đăng ký'}</span>
+                            <span>{isLoading ? tr('Đang xác thực...', 'Verifying...') : tr('Xác nhận & Hoàn tất đăng ký', 'Verify and finish registration')}</span>
                             {!isLoading && <CheckCircle2 size={16} />}
                           </button>
 
@@ -906,7 +911,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                             }}
                           >
                             <ArrowLeft size={14} />
-                            <span>Quay lại chỉnh sửa thông tin</span>
+                            <span>{tr('Quay lại chỉnh sửa thông tin', 'Back to edit details')}</span>
                           </button>
                         </div>
                       </form>
@@ -914,7 +919,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                       <form onSubmit={handleSubmit} className="auth-form">
                         <div className="auth-field">
                           <label className="auth-label" htmlFor="auth-fullname">
-                            Họ và tên
+                            {tr('Họ và tên', 'Full name')}
                           </label>
                           <div className="auth-input-wrap">
                             <span className="auth-input-icon">
@@ -925,7 +930,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                               type="text"
                               required
                               autoComplete="name"
-                              placeholder="VD: Nguyễn Minh Anh"
+                              placeholder={tr('VD: Nguyễn Minh Anh', 'e.g., Nguyễn Minh Anh')}
                               value={fullName}
                               onChange={(e) => {
                                 setFullName(e.target.value);
@@ -939,7 +944,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
 
                         <div className="auth-field">
                           <label className="auth-label" htmlFor="auth-email-register">
-                            Địa chỉ Email
+                            {tr('Địa chỉ Email', 'Email address')}
                           </label>
                           <div className="auth-input-wrap">
                             <span className="auth-input-icon">
@@ -964,7 +969,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
 
                         <div className="auth-field">
                           <label className="auth-label" htmlFor="auth-password-register">
-                            Mật khẩu
+                            {tr('Mật khẩu', 'Password')}
                           </label>
                           <div className="auth-input-wrap">
                             <span className="auth-input-icon">
@@ -975,7 +980,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                               type={showPassword ? 'text' : 'password'}
                               required
                               autoComplete="new-password"
-                              placeholder="Tối thiểu 8 ký tự"
+                              placeholder={tr('Tối thiểu 8 ký tự', 'At least 8 characters')}
                               value={password}
                               onChange={(e) => {
                                 setPassword(e.target.value);
@@ -988,7 +993,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                               type="button"
                               className="auth-eye-btn"
                               onClick={() => setShowPassword((prev) => !prev)}
-                              aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                              aria-label={showPassword ? tr('Ẩn mật khẩu', 'Hide password') : tr('Hiện mật khẩu', 'Show password')}
                             >
                               {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                             </button>
@@ -997,7 +1002,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
 
                         <div className="auth-field">
                           <label className="auth-label" htmlFor="auth-confirm-password">
-                            Xác nhận mật khẩu
+                            {tr('Xác nhận mật khẩu', 'Confirm password')}
                           </label>
                           <div className="auth-input-wrap">
                             <span className="auth-input-icon">
@@ -1008,7 +1013,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                               type={showPassword ? 'text' : 'password'}
                               required
                               autoComplete="new-password"
-                              placeholder="Nhập lại mật khẩu"
+                              placeholder={tr('Nhập lại mật khẩu', 'Re-enter your password')}
                               value={confirmPassword}
                               onChange={(e) => {
                                 setConfirmPassword(e.target.value);
@@ -1028,18 +1033,18 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                           {isLoading || isSendingRegisterOtp ? (
                             <>
                               <Loader2 size={16} className="auth-spin" />
-                              <span>Đang gửi mã OTP...</span>
+                              <span>{tr('Đang gửi mã OTP...', 'Sending verification code...')}</span>
                             </>
                           ) : (
                             <>
-                              <span>Tiếp tục xác thực OTP</span>
+                              <span>{tr('Tiếp tục xác thực OTP', 'Continue to verification')}</span>
                               <ArrowRight size={15} />
                             </>
                           )}
                         </button>
 
                         <div className="auth-divider">
-                          <span>hoặc</span>
+                          <span>{tr('hoặc', 'or')}</span>
                         </div>
 
                         <button
@@ -1049,7 +1054,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                           disabled={isLoading}
                         >
                           <GoogleIcon />
-                          <span>Đăng ký nhanh với Google</span>
+                          <span>{tr('Đăng ký nhanh với Google', 'Sign up with Google')}</span>
                         </button>
                       </form>
                     )}
@@ -1061,26 +1066,26 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
             <div className="auth-switch-note">
               {mode === 'login' ? (
                 <>
-                  Chưa có tài khoản?{' '}
+                  {tr('Chưa có tài khoản?', 'Don’t have an account?')}{' '}
                   <button
                     type="button"
                     className="auth-link-btn"
                     onClick={() => switchMode('register')}
                     style={{ fontSize: '0.82rem' }}
                   >
-                    Tạo tài khoản mới
+                    {tr('Tạo tài khoản mới', 'Create an account')}
                   </button>
                 </>
               ) : (
                 <>
-                  Đã có tài khoản?{' '}
+                  {tr('Đã có tài khoản?', 'Already have an account?')}{' '}
                   <button
                     type="button"
                     className="auth-link-btn"
                     onClick={() => switchMode('login')}
                     style={{ fontSize: '0.82rem' }}
                   >
-                    Đăng nhập ngay
+                    {tr('Đăng nhập ngay', 'Sign in')}
                   </button>
                 </>
               )}
@@ -1113,7 +1118,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                 onClick={() => {
                   if (!quickLoading) setQuickAccount(null);
                 }}
-                aria-label="Đóng"
+                aria-label={tr('Đóng', 'Close')}
               >
                 <X size={16} />
               </button>
@@ -1156,7 +1161,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                 <div className="auth-field">
                   <div className="auth-field-header">
                     <label className="auth-label" htmlFor="quick-login-password">
-                      Mật khẩu
+                      {tr('Mật khẩu', 'Password')}
                     </label>
                     <button
                       type="button"
@@ -1166,7 +1171,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                         setIsForgotPasswordOpen(true);
                       }}
                     >
-                      Quên mật khẩu?
+                      {tr('Quên mật khẩu?', 'Forgot password?')}
                     </button>
                   </div>
                   <div className="auth-input-wrap">
@@ -1179,7 +1184,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                       autoFocus
                       required
                       autoComplete="current-password"
-                      placeholder="Nhập mật khẩu để tiếp tục"
+                      placeholder={tr('Nhập mật khẩu để tiếp tục', 'Enter your password to continue')}
                       value={quickPassword}
                       onChange={(e) => {
                         setQuickPassword(e.target.value);
@@ -1191,7 +1196,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                       type="button"
                       className="auth-eye-btn"
                       onClick={() => setQuickShowPassword((prev) => !prev)}
-                      aria-label={quickShowPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                      aria-label={quickShowPassword ? tr('Ẩn mật khẩu', 'Hide password') : tr('Hiện mật khẩu', 'Show password')}
                     >
                       {quickShowPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                     </button>
@@ -1208,18 +1213,18 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                   <span className="auth-checkbox-box" aria-hidden="true">
                     {quickRemember && <Check size={12} strokeWidth={3} />}
                   </span>
-                  <span>Lưu thông tin đăng nhập cho lần sau</span>
+                  <span>{tr('Lưu thông tin đăng nhập cho lần sau', 'Remember me next time')}</span>
                 </label>
 
                 <button type="submit" className="auth-submit-btn" disabled={quickLoading}>
                   {quickLoading ? (
                     <>
                       <Loader2 size={16} className="auth-spin" />
-                      <span>Đang đăng nhập...</span>
+                      <span>{tr('Đang đăng nhập...', 'Signing in...')}</span>
                     </>
                   ) : (
                     <>
-                      <span>Đăng nhập</span>
+                      <span>{tr('Đăng nhập', 'Sign in')}</span>
                       <ArrowRight size={15} />
                     </>
                   )}
@@ -1233,7 +1238,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
                     disabled={isLoading || quickLoading}
                   >
                     <GoogleIcon />
-                    <span>Tiếp tục với Google</span>
+                    <span>{tr('Tiếp tục với Google', 'Continue with Google')}</span>
                   </button>
                 )}
               </form>
@@ -1254,7 +1259,7 @@ export default function AuthPage({ onLoginSuccess, theme, onToggleTheme }: AuthP
 
       {/* ── Minimal Footer ── */}
       <footer className="auth-footer">
-        © 2026 SmartTask · Quản lý &amp; Tự động Lập lịch Công việc Cá nhân
+        © 2026 SmartTask · {tr('Quản lý & Tự động Lập lịch Công việc Cá nhân', 'Personal Task Management & Automated Scheduling')}
       </footer>
     </div>
   );

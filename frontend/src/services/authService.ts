@@ -1,15 +1,34 @@
-import api from './api';
+import { CanceledError } from 'axios';
+import api, {
+  CURRENT_USER_KEY,
+  assertCurrentSession,
+  generateOpaqueSessionId,
+  getActiveStoredSession,
+  getSessionVersion,
+  stripInternalSessionFields,
+  trackSessionToken,
+  writeActiveSessionRecord,
+} from './api';
 
 export interface AuthResponse {
   token: string;
   email: string;
   fullName: string;
   role: string;
+  roles?: string[];
+  isAdmin?: boolean;
   avatarUrl?: string;
   phone?: string;
   authProvider?: string;
   hasPassword?: boolean;
   emailVerified?: boolean;
+}
+
+export function isAdminUser(user?: Partial<AuthResponse> | null): boolean {
+  if (!user) return false;
+  if (typeof user.isAdmin === 'boolean') return user.isAdmin;
+  if (Array.isArray(user.roles)) return user.roles.includes('ROLE_ADMIN');
+  return user.role === 'Quản trị viên';
 }
 
 export interface LoginHistoryAccount {
@@ -94,7 +113,6 @@ export interface UserSessionItem {
   current: boolean;
 }
 
-const CURRENT_USER_KEY = 'smarttask_current_user';
 const LOGIN_HISTORY_KEY = 'smarttask_login_history';
 const REMEMBER_PREF_KEY = 'smarttask_remember_login';
 const MAX_HISTORY_ACCOUNTS = 6;
@@ -156,53 +174,98 @@ function syncHistoryProfile(user: Partial<AuthResponse>): void {
       fullName: user.fullName || item.fullName,
       avatarUrl: user.avatarUrl !== undefined ? user.avatarUrl : item.avatarUrl,
       authProvider: user.authProvider || item.authProvider,
-      savedToken: item.remembered && user.token ? user.token : item.savedToken,
+      savedToken: item.remembered && localStorage.getItem(CURRENT_USER_KEY)
+        ? (user.token || item.savedToken) : undefined,
     };
   });
   if (changed) writeRawHistory(next);
 }
 
-function persistActiveSession(user: AuthResponse, rememberLogin: boolean): void {
-  const serialized = JSON.stringify(user);
+let loginAttempt = 0;
+
+function beginLogin() {
+  return { version: getSessionVersion(), attempt: ++loginAttempt };
+}
+
+function persistActiveSession(user: AuthResponse, rememberLogin: boolean, login: ReturnType<typeof beginLogin>): void {
+  assertCurrentSession(login.version);
+  if (login.attempt !== loginAttempt) throw new CanceledError('Login superseded');
+  const cleanUser = stripInternalSessionFields(user);
+  const clientLoginId = generateOpaqueSessionId();
+  const profileWriteId = generateOpaqueSessionId();
   if (rememberLogin) {
-    localStorage.setItem(CURRENT_USER_KEY, serialized);
+    writeActiveSessionRecord('local', cleanUser, clientLoginId, profileWriteId);
     sessionStorage.removeItem(CURRENT_USER_KEY);
   } else {
-    sessionStorage.setItem(CURRENT_USER_KEY, serialized);
+    writeActiveSessionRecord('session', cleanUser, clientLoginId, profileWriteId);
     localStorage.removeItem(CURRENT_USER_KEY);
   }
+  trackSessionToken(cleanUser.token, false, cleanUser.email, clientLoginId);
   try {
     localStorage.setItem(REMEMBER_PREF_KEY, rememberLogin ? '1' : '0');
   } catch {
     // ignore
   }
-  upsertHistory(user, rememberLogin);
+  upsertHistory(cleanUser, rememberLogin);
 }
 
-function updateActiveSessionInPlace(merged: AuthResponse): void {
-  const hasLocal = localStorage.getItem(CURRENT_USER_KEY) !== null;
-  const hasSession = sessionStorage.getItem(CURRENT_USER_KEY) !== null;
-  // Nếu người dùng đã đăng xuất trong lúc request đang bay, tuyệt đối không ghi đè phục hồi phiên cũ
-  if (!hasLocal && !hasSession) {
-    return;
+let profileRequest = 0;
+let lastAppliedProfile = 0;
+let lastProfileWrite = 0;
+
+function beginProfileRequest() {
+  const version = getSessionVersion();
+  const stored = getActiveStoredSession();
+  return {
+    version,
+    order: ++profileRequest,
+    clientLoginId: stored.clientLoginId,
+    profileWriteId: stored.profileWriteId,
+  };
+}
+
+function applyProfile(request: ReturnType<typeof beginProfileRequest>, data: Partial<AuthResponse>, readOnly = false): AuthResponse {
+  assertCurrentSession(request.version);
+  const stored = getActiveStoredSession();
+  const current = stored.parsed ? stripInternalSessionFields(stored.parsed as AuthResponse) : null;
+  if (!current || !stored.token || (data.email && data.email.trim().toLowerCase() !== current.email.trim().toLowerCase())) {
+    throw new CanceledError('Profile does not match active session');
   }
-  const serialized = JSON.stringify(merged);
-  if (hasLocal) {
-    localStorage.setItem(CURRENT_USER_KEY, serialized);
-  } else {
-    sessionStorage.setItem(CURRENT_USER_KEY, serialized);
+  // Nếu một tab khác đã cập nhật hồ sơ (hoặc đổi lần đăng nhập) trong lúc đang tải GET /auth/me, bỏ qua phản hồi đọc cũ.
+  if (readOnly && (stored.clientLoginId !== request.clientLoginId || stored.profileWriteId !== request.profileWriteId)) {
+    return current;
   }
+  // An overlapping read may finish before a write commits. Never let that
+  // snapshot suppress the write or replace it when the read finishes later.
+  if (request.order < (readOnly ? lastAppliedProfile : lastProfileWrite)) return current;
+  const cleanData = stripInternalSessionFields(data);
+  const merged: AuthResponse = { ...current, ...cleanData, token: cleanData.token || current.token };
+  // An explicit role update must not inherit a previously cached admin flag.
+  if (cleanData.isAdmin !== undefined || cleanData.roles !== undefined || cleanData.role !== undefined) {
+    merged.isAdmin = isAdminUser(cleanData);
+    merged.roles = cleanData.roles;
+    merged.role = cleanData.role || (merged.isAdmin ? 'Quản trị viên' : 'Người dùng');
+  }
+  const clientLoginId = stored.clientLoginId;
+  const nextProfileWriteId = readOnly ? stored.profileWriteId : generateOpaqueSessionId();
+  const storageType = stored.storageType === 'session' ? 'session' : 'local';
+  writeActiveSessionRecord(storageType, merged, clientLoginId, nextProfileWriteId);
+  trackSessionToken(merged.token, true, merged.email, clientLoginId);
+  if (!readOnly) lastProfileWrite = request.order;
+  lastAppliedProfile = readOnly ? request.order : ++profileRequest;
   syncHistoryProfile(merged);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('smarttask:user-updated', { detail: merged }));
   }
+  return merged;
 }
 
 export const authService = {
   async login(payload: LoginPayload, rememberLogin = true): Promise<AuthResponse> {
+    const login = beginLogin();
     const response = await api.post<AuthResponse>('/auth/login', payload);
     const data = response.data;
-    persistActiveSession(data, rememberLogin);
+    persistActiveSession(data, rememberLogin, login);
     return data;
   },
 
@@ -212,19 +275,21 @@ export const authService = {
   },
 
   async register(payload: RegisterPayload, rememberLogin = true): Promise<AuthResponse> {
+    const login = beginLogin();
     const response = await api.post<AuthResponse>('/auth/register', payload);
     const data = response.data;
-    persistActiveSession(data, rememberLogin);
+    persistActiveSession(data, rememberLogin, login);
     return data;
   },
 
   async loginWithGoogle(payload: GoogleLoginPayload, rememberLogin = true): Promise<AuthResponse> {
+    const login = beginLogin();
     const response = await api.post<AuthResponse>('/auth/google', payload);
     const data: AuthResponse = {
       ...response.data,
       authProvider: response.data.authProvider || 'GOOGLE',
     };
-    persistActiveSession(data, rememberLogin);
+    persistActiveSession(data, rememberLogin, login);
     return data;
   },
 
@@ -232,6 +297,7 @@ export const authService = {
     if (!account.remembered || !account.savedToken) {
       return null;
     }
+    const login = beginLogin();
     try {
       const response = await api.get<AuthResponse>('/auth/me', {
         headers: {
@@ -247,15 +313,20 @@ export const authService = {
         avatarUrl: profile.avatarUrl ?? account.avatarUrl,
         authProvider: profile.authProvider || account.authProvider,
       };
-      persistActiveSession(restored, true);
+      const email = account.email.trim().toLowerCase();
+      if (restored.email.trim().toLowerCase() !== email) return null;
+      if (!readRawHistory().some((item) => item.email.trim().toLowerCase() === email &&
+          item.remembered && item.savedToken === account.savedToken)) return null;
+      persistActiveSession(restored, true, login);
       return restored;
     } catch (err: any) {
       // Only clear savedToken when backend explicitly rejects it with 401 (expired/revoked).
       // Keep savedToken intact on transient network/5xx errors (e.g. backend still starting).
+      if (login.version !== getSessionVersion() || login.attempt !== loginAttempt) return null;
       if (err?.response?.status === 401) {
         const emailNorm = account.email.trim().toLowerCase();
         const updated = readRawHistory().map((item) =>
-          item.email.trim().toLowerCase() === emailNorm
+          item.email.trim().toLowerCase() === emailNorm && item.savedToken === account.savedToken
             ? { ...item, remembered: false, savedToken: undefined }
             : item
         );
@@ -318,12 +389,9 @@ export const authService = {
   },
 
   async setPassword(payload: SetPasswordPayload): Promise<AuthResponse> {
+    const request = beginProfileRequest();
     const response = await api.post<AuthResponse>('/auth/set-password', payload);
-    const data = response.data;
-    const current = authService.getCurrentUser();
-    const merged = { ...current, ...data, token: data?.token || current?.token || '' } as AuthResponse;
-    updateActiveSessionInPlace(merged);
-    return merged;
+    return applyProfile(request, response.data);
   },
 
   async verifyPassword(password: string): Promise<{ success: boolean; message: string }> {
@@ -332,15 +400,13 @@ export const authService = {
   },
 
   async updateProfile(payload: UpdateProfilePayload): Promise<AuthResponse> {
+    const request = beginProfileRequest();
     const response = await api.put<AuthResponse>('/auth/profile', payload);
-    const updated = response.data;
-    const current = authService.getCurrentUser();
-    const merged = { ...current, ...updated, token: updated?.token || current?.token || '' } as AuthResponse;
-    updateActiveSessionInPlace(merged);
-    return merged;
+    return applyProfile(request, response.data);
   },
 
   async uploadAvatar(file: File): Promise<{ success: boolean; avatarUrl: string; message: string; fileName: string }> {
+    const request = beginProfileRequest();
     const formData = new FormData();
     formData.append('file', file);
     const response = await api.post<{ success: boolean; avatarUrl: string; message: string; fileName: string }>(
@@ -354,22 +420,15 @@ export const authService = {
     );
     const data = response.data;
     if (data.avatarUrl) {
-      const current = authService.getCurrentUser();
-      if (current) {
-        const merged = { ...current, avatarUrl: data.avatarUrl };
-        updateActiveSessionInPlace(merged);
-      }
+      applyProfile(request, { avatarUrl: data.avatarUrl });
     }
     return data;
   },
 
   async getProfile(): Promise<AuthResponse> {
+    const request = beginProfileRequest();
     const response = await api.get<AuthResponse>('/auth/me');
-    const data = response.data;
-    const current = authService.getCurrentUser();
-    const merged = { ...current, ...data, token: data?.token || current?.token || '' } as AuthResponse;
-    updateActiveSessionInPlace(merged);
-    return merged;
+    return applyProfile(request, response.data, true);
   },
 
   async sendEmailVerificationOtp(): Promise<OtpResponse & { alreadyVerified?: boolean; mailSent?: boolean }> {
@@ -380,12 +439,9 @@ export const authService = {
   },
 
   async verifyAccountEmail(otp: string): Promise<AuthResponse> {
+    const request = beginProfileRequest();
     const response = await api.post<AuthResponse>('/auth/email-verification/verify', { otp });
-    const data = response.data;
-    const current = authService.getCurrentUser();
-    const merged = { ...current, ...data, token: data?.token || current?.token || '', emailVerified: true } as AuthResponse;
-    updateActiveSessionInPlace(merged);
-    return merged;
+    return applyProfile(request, { ...response.data, emailVerified: true });
   },
 
   async getActiveSessions(): Promise<UserSessionItem[]> {
@@ -410,6 +466,7 @@ export const authService = {
   clearLocalSession(): void {
     localStorage.removeItem(CURRENT_USER_KEY);
     sessionStorage.removeItem(CURRENT_USER_KEY);
+    trackSessionToken(null);
   },
 
   logout(): void {
@@ -420,7 +477,8 @@ export const authService = {
     const found = emailNorm
       ? existing.find((item) => item.email.trim().toLowerCase() === emailNorm)
       : undefined;
-    const shouldKeepRemembered = Boolean(found?.remembered && (tokenToRevoke || found?.savedToken));
+    const shouldKeepRemembered = Boolean(localStorage.getItem(CURRENT_USER_KEY) &&
+      found?.remembered && (tokenToRevoke || found?.savedToken));
 
     if (tokenToRevoke && !shouldKeepRemembered) {
       api
@@ -447,8 +505,33 @@ export const authService = {
         writeRawHistory(updated);
       }
     }
-    localStorage.removeItem(CURRENT_USER_KEY);
-    sessionStorage.removeItem(CURRENT_USER_KEY);
+    authService.clearLocalSession();
+  },
+
+  updateCurrentUserProfile(
+    expectedVersion: number,
+    expectedEmail: string,
+    updated: { fullName: string; phone?: string; avatarUrl?: string }
+  ): AuthResponse | null {
+    if (expectedVersion !== getSessionVersion()) return null;
+    const stored = getActiveStoredSession();
+    const current = stored.parsed ? stripInternalSessionFields(stored.parsed as AuthResponse) : null;
+    if (!current || !stored.token || !stored.storageType) return null;
+    if (stored.email !== expectedEmail.trim().toLowerCase()) return null;
+    const merged: AuthResponse = {
+      ...current,
+      token: stored.token,
+      fullName: updated.fullName,
+      phone: updated.phone !== undefined ? updated.phone : current.phone,
+      avatarUrl: updated.avatarUrl !== undefined ? updated.avatarUrl : current.avatarUrl,
+    };
+    const nextWriteId = generateOpaqueSessionId();
+    writeActiveSessionRecord(stored.storageType, merged, stored.clientLoginId, nextWriteId);
+    lastProfileWrite = ++profileRequest;
+    lastAppliedProfile = profileRequest;
+    trackSessionToken(merged.token, true, merged.email, stored.clientLoginId);
+    syncHistoryProfile(merged);
+    return merged;
   },
 
   getCurrentUser(): AuthResponse | null {
@@ -463,7 +546,7 @@ export const authService = {
         sessionStorage.removeItem(CURRENT_USER_KEY);
         return null;
       }
-      return parsed;
+      return stripInternalSessionFields(parsed as AuthResponse);
     } catch {
       localStorage.removeItem(CURRENT_USER_KEY);
       sessionStorage.removeItem(CURRENT_USER_KEY);

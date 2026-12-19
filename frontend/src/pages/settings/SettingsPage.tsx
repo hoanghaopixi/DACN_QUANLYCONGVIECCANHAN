@@ -7,6 +7,7 @@ import {
   Mail, Send, BellRing, ShieldAlert, Monitor, Smartphone, Tablet, Globe, MapPin
 } from 'lucide-react';
 import { authService, AuthResponse, UserSessionItem } from '../../services/authService';
+import { getSessionVersion } from '../../services/api';
 import { preferenceService } from '../../services/preferenceService';
 import { mediaService, MediaHistoryItem } from '../../services/mediaService';
 import { WorkspaceItem, workspaceService } from '../../services/workspaceService';
@@ -27,6 +28,7 @@ import {
 import { formatDateDDMMYYYY } from '../../utils/dateTimeFormat';
 import { TIMEZONE_OPTIONS, normalizeTimezoneIana, getTimezoneOption, setStoredTimezone } from '../../utils/timezones';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { isEnglishActive, localizeBuiltInCategory } from '../../i18n/locale';
 import { runViewTransition } from '../../utils/viewTransition';
 import { formatApiErrorMessage } from '../../utils/apiErrorHandler';
 import { validateFullName, validatePhoneNumber } from '../../utils/authValidation';
@@ -172,6 +174,26 @@ function calcDurationHours(startStr: string, endStr: string, unitLabel = 'giờ/
   const hours = (totalMin / 60).toFixed(1).replace('.0', '');
   return `${hours} ${unitLabel}`;
 }
+function messagePair(vi: string, en: string) {
+  return (isEnglish: boolean) => isEnglish ? en : vi;
+}
+
+type SettingsMessage = ReturnType<typeof messagePair>;
+
+function settingsApiMessage(error: unknown, vi: string, en: string): SettingsMessage {
+  return (isEnglish) => formatApiErrorMessage(error, isEnglish ? en : vi);
+}
+
+function activeText(vi: string, en: string): string {
+  return isEnglishActive() ? en : vi;
+}
+
+const FALLBACK_SLOT_CATEGORIES = [
+  { value: 'Học tập', en: 'Study' },
+  { value: 'Công việc', en: 'Work' },
+  { value: 'Sức khỏe', en: 'Health' },
+  { value: 'Giải trí', en: 'Leisure' },
+];
 
 function getTimeOptions(currentVal?: string) {
   if (!currentVal || BASE_TIME_OPTIONS.includes(currentVal)) {
@@ -194,13 +216,28 @@ export default function SettingsPage({
   onCancelRef,
 }: SettingsPageProps) {
   const { t, isEnglish, setLanguage } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
+  const formatSettingsDate = (value: string) => {
+    const formatted = formatDateDDMMYYYY(value);
+    if (!isEnglish || !formatted) return formatted;
+    const [day, month, year] = formatted.split('/').map(Number);
+    return new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium' }).format(new Date(year, month - 1, day));
+  };
 
   // Load saved settings or fall back to default + currentUser
   const [initialSettings, setInitialSettings] = useState<UserSettingsData>(() => {
+    const defaults = {
+      ...DEFAULT_SETTINGS,
+      fullName: currentUser?.fullName || DEFAULT_SETTINGS.fullName,
+      email: currentUser?.email || DEFAULT_SETTINGS.email,
+      phone: currentUser?.phone || DEFAULT_SETTINGS.phone,
+      avatarUrl: currentUser?.avatarUrl || DEFAULT_SETTINGS.avatarUrl,
+    };
     const saved = localStorage.getItem('smarttask_settings_full');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
+        if (currentUser && parsed?.email?.toLowerCase() !== currentUser.email.toLowerCase()) return defaults;
         if (currentUser) {
           parsed.fullName = currentUser.fullName || parsed.fullName;
           parsed.email = currentUser.email || parsed.email;
@@ -217,13 +254,7 @@ export default function SettingsPage({
         console.error('Error parsing settings:', e);
       }
     }
-    return {
-      ...DEFAULT_SETTINGS,
-      fullName: currentUser?.fullName || DEFAULT_SETTINGS.fullName,
-      email: currentUser?.email || DEFAULT_SETTINGS.email,
-      phone: currentUser?.phone || DEFAULT_SETTINGS.phone,
-      avatarUrl: currentUser?.avatarUrl || DEFAULT_SETTINGS.avatarUrl,
-    };
+    return defaults;
   });
 
   const [settings, setSettings] = useState<UserSettingsData>(initialSettings);
@@ -240,8 +271,8 @@ export default function SettingsPage({
   const [emailVerified, setEmailVerified] = useState<boolean>(Boolean(currentUser?.emailVerified));
   const [isVerifyEmailModalOpen, setIsVerifyEmailModalOpen] = useState(false);
   const [verifyEmailOtp, setVerifyEmailOtp] = useState('');
-  const [verifyEmailError, setVerifyEmailError] = useState('');
-  const [verifyEmailInfo, setVerifyEmailInfo] = useState('');
+  const [verifyEmailError, setVerifyEmailError] = useState<SettingsMessage | null>(null);
+  const [verifyEmailInfo, setVerifyEmailInfo] = useState<SettingsMessage | null>(null);
   const [verifyEmailSuccess, setVerifyEmailSuccess] = useState(false);
   const [isSendingVerifyOtp, setIsSendingVerifyOtp] = useState(false);
   const [isVerifyingEmail, setIsVerifyingEmail] = useState(false);
@@ -282,8 +313,8 @@ export default function SettingsPage({
       const res = await authService.revokeSession(session.id);
       setSessions((prev) => prev.filter((item) => item.id !== session.id));
       onShowToast?.(
-        res.message ||
-          (isEnglish
+        (!isEnglishActive() && res.message) ||
+          (isEnglishActive()
             ? `Revoked session on "${session.deviceName}".`
             : `Đã thu hồi phiên đăng nhập trên "${session.deviceName}".`)
       );
@@ -291,7 +322,7 @@ export default function SettingsPage({
       onShowToast?.(
         formatApiErrorMessage(
           err,
-          isEnglish ? 'Failed to revoke session.' : 'Không thể thu hồi phiên đăng nhập.'
+          isEnglishActive() ? 'Failed to revoke session.' : 'Không thể thu hồi phiên đăng nhập.'
         )
       );
     } finally {
@@ -306,14 +337,14 @@ export default function SettingsPage({
       const res = await authService.revokeOtherSessions();
       setSessions((prev) => prev.filter((item) => item.current));
       onShowToast?.(
-        res.message ||
-          (isEnglish ? 'Signed out all other devices.' : 'Đã đăng xuất tất cả thiết bị khác.')
+        (!isEnglishActive() && res.message) ||
+          (isEnglishActive() ? 'Signed out all other devices.' : 'Đã đăng xuất tất cả thiết bị khác.')
       );
     } catch (err: any) {
       onShowToast?.(
         formatApiErrorMessage(
           err,
-          isEnglish ? 'Failed to sign out other devices.' : 'Không thể đăng xuất các thiết bị khác.'
+          isEnglishActive() ? 'Failed to sign out other devices.' : 'Không thể đăng xuất các thiết bị khác.'
         )
       );
     } finally {
@@ -333,7 +364,7 @@ export default function SettingsPage({
     const days = Math.floor(hours / 24);
     if (days === 1) return t('notif.yesterday');
     if (days < 7) return isEnglish ? `${days}d ago` : `${days} ngày trước`;
-    return formatDateDDMMYYYY(iso);
+    return formatSettingsDate(iso);
   };
 
   useEffect(() => {
@@ -382,7 +413,7 @@ export default function SettingsPage({
   const [passwordOtp, setPasswordOtp] = useState('');
   const [otpResendCountdown, setOtpResendCountdown] = useState(0);
   const [isSendingOtp, setIsSendingOtp] = useState(false);
-  const [passwordError, setPasswordError] = useState('');
+  const [passwordError, setPasswordError] = useState<SettingsMessage | null>(null);
   const [passwordSuccess, setPasswordSuccess] = useState(false);
   const [isChangingPassword, setIsChangingPassword] = useState(false);
 
@@ -399,7 +430,7 @@ export default function SettingsPage({
   const [setupUsername, setSetupUsername] = useState(currentUser?.fullName || '');
   const [setupPassword, setSetupPassword] = useState('');
   const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
-  const [setupError, setSetupError] = useState('');
+  const [setupError, setSetupError] = useState<SettingsMessage | null>(null);
   const [setupSuccess, setSetupSuccess] = useState(false);
   const [isSubmittingSetup, setIsSubmittingSetup] = useState(false);
 
@@ -486,7 +517,7 @@ export default function SettingsPage({
       } else if (field === 'endTime') {
         const candidateEnd = String(value);
         if (!isValidTimeRange(current.startTime, candidateEnd)) {
-          onShowToast?.('⚠️ Giờ kết thúc phải lớn hơn giờ bắt đầu.');
+          onShowToast?.(activeText("⚠️ Giờ kết thúc phải lớn hơn giờ bắt đầu.", "⚠️ End time must be later than start time."));
           return prev;
         }
         next[index] = { ...current, endTime: candidateEnd };
@@ -505,7 +536,7 @@ export default function SettingsPage({
   const [newSlotEnd, setNewSlotEnd] = useState('08:20');
   const [newSlotCategory, setNewSlotCategory] = useState('');
   const [newSlotNote, setNewSlotNote] = useState('');
-  const [addSlotError, setAddSlotError] = useState('');
+  const [addSlotError, setAddSlotError] = useState<SettingsMessage | null>(null);
 
   // Unsaved Tab Switching Modal State
   const [isUnsavedTabModalOpen, setIsUnsavedTabModalOpen] = useState(false);
@@ -544,23 +575,23 @@ export default function SettingsPage({
       }
     }
     const nextOrder = slots.length + 1;
-    setNewSlotName(`Khung giờ ${nextOrder}`);
+    setNewSlotName(tr(`Khung giờ ${nextOrder}`, `Time slot ${nextOrder}`));
     setNewSlotStart(fallbackStart);
     setNewSlotEnd(fallbackEnd);
     setNewSlotCategory(categories[0]?.name || 'Học tập');
     setNewSlotNote('');
-    setAddSlotError('');
+    setAddSlotError(null);
     setIsAddSlotModalOpen(true);
   };
 
   const handleConfirmAddSlot = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!newSlotName.trim()) {
-      setAddSlotError('Vui lòng nhập tên khung giờ.');
+      setAddSlotError(messagePair("Vui lòng nhập tên khung giờ.", "Please enter a time slot name."));
       return;
     }
     if (!isValidTimeRange(newSlotStart, newSlotEnd)) {
-      setAddSlotError('Giờ kết thúc phải lớn hơn giờ bắt đầu.');
+      setAddSlotError(messagePair("Giờ kết thúc phải lớn hơn giờ bắt đầu.", "End time must be later than start time."));
       return;
     }
     const nextOrder = slots.length + 1;
@@ -576,7 +607,7 @@ export default function SettingsPage({
     setSlots((prev) => [...prev, newSlot]);
     setIsDirty(true);
     setIsAddSlotModalOpen(false);
-    onShowToast?.(`✓ Đã thêm khung giờ "${newSlotName.trim()}"! Bấm "Lưu thiết lập" để cập nhật.`);
+    onShowToast?.(activeText(`✓ Đã thêm khung giờ "${newSlotName.trim()}"! Bấm "Lưu thiết lập" để cập nhật.`, `✓ Added time slot "${newSlotName.trim()}". Select "Save settings" to apply it.`));
   };
 
   const handleRemoveSlot = (index: number) => {
@@ -630,12 +661,13 @@ export default function SettingsPage({
     let cancelled = false;
 
     const loadAllSettings = async () => {
+      const session = getSessionVersion();
       const [profileRes, prefRes] = await Promise.allSettled([
         authService.getProfile(),
         preferenceService.getPreferences(),
       ]);
 
-      if (cancelled) return;
+      if (cancelled || session !== getSessionVersion()) return;
 
       const profile = profileRes.status === 'fulfilled' ? profileRes.value : null;
       const pref = prefRes.status === 'fulfilled' ? prefRes.value : null;
@@ -752,8 +784,8 @@ export default function SettingsPage({
   // ── Email Verification (OTP) Handlers ──
   const handleOpenVerifyEmailModal = async () => {
     setVerifyEmailOtp('');
-    setVerifyEmailError('');
-    setVerifyEmailInfo('');
+    setVerifyEmailError(null);
+    setVerifyEmailInfo(null);
     setVerifyEmailSuccess(false);
     setIsVerifyEmailModalOpen(true);
     setIsSendingVerifyOtp(true);
@@ -762,13 +794,15 @@ export default function SettingsPage({
       if (res.alreadyVerified) {
         setEmailVerified(true);
         setIsVerifyEmailModalOpen(false);
-        onShowToast?.(isEnglish ? 'Your email is already verified.' : 'Email của bạn đã được xác minh.');
+        onShowToast?.(isEnglishActive() ? 'Your email is already verified.' : 'Email của bạn đã được xác minh.');
         return;
       }
-      setVerifyEmailInfo(res.message || '');
+      setVerifyEmailInfo(res.message ? messagePair(res.message, res.mailSent === false || !res.success
+        ? 'We could not confirm delivery of the verification email.'
+        : 'A verification code was sent to your email.') : null);
       setVerifyOtpCountdown(60);
     } catch (err: any) {
-      setVerifyEmailError(formatApiErrorMessage(err, isEnglish ? 'Failed to send verification code.' : 'Không thể gửi mã OTP xác minh.'));
+      setVerifyEmailError(settingsApiMessage(err, "Không thể gửi mã OTP xác minh.", "Failed to send verification code."));
     } finally {
       setIsSendingVerifyOtp(false);
     }
@@ -777,13 +811,15 @@ export default function SettingsPage({
   const handleResendVerifyEmailOtp = async () => {
     if (verifyOtpCountdown > 0 || isSendingVerifyOtp) return;
     setIsSendingVerifyOtp(true);
-    setVerifyEmailError('');
+    setVerifyEmailError(null);
     try {
       const res = await authService.sendEmailVerificationOtp();
-      setVerifyEmailInfo(res.message || '');
+      setVerifyEmailInfo(res.message ? messagePair(res.message, res.mailSent === false || !res.success
+        ? 'We could not confirm delivery of the verification email.'
+        : 'A verification code was sent to your email.') : null);
       setVerifyOtpCountdown(60);
     } catch (err: any) {
-      setVerifyEmailError(formatApiErrorMessage(err, isEnglish ? 'Failed to resend code.' : 'Không thể gửi lại mã OTP.'));
+      setVerifyEmailError(settingsApiMessage(err, "Không thể gửi lại mã OTP.", "Failed to resend code."));
     } finally {
       setIsSendingVerifyOtp(false);
     }
@@ -793,23 +829,23 @@ export default function SettingsPage({
     e.preventDefault();
     const code = verifyEmailOtp.trim();
     if (code.length !== 6) {
-      setVerifyEmailError(isEnglish ? 'Please enter all 6 digits.' : 'Vui lòng nhập đủ 6 chữ số mã OTP.');
+      setVerifyEmailError(messagePair("Vui lòng nhập đủ 6 chữ số mã OTP.", "Please enter all 6 digits."));
       return;
     }
     setIsVerifyingEmail(true);
-    setVerifyEmailError('');
+    setVerifyEmailError(null);
     try {
       await authService.verifyAccountEmail(code);
       setEmailVerified(true);
       setVerifyEmailSuccess(true);
-      onShowToast?.(t('settings.verifyEmail.success'));
+      onShowToast?.(activeText("Xác minh địa chỉ email thành công!", "Email address verified successfully!"));
       setTimeout(() => {
         setIsVerifyEmailModalOpen(false);
         setVerifyEmailSuccess(false);
         setVerifyEmailOtp('');
       }, 900);
     } catch (err: any) {
-      setVerifyEmailError(formatApiErrorMessage(err, isEnglish ? 'Invalid or expired OTP code.' : 'Mã OTP không chính xác hoặc đã hết hạn.'));
+      setVerifyEmailError(settingsApiMessage(err, "Mã OTP không chính xác hoặc đã hết hạn.", "Invalid or expired OTP code."));
     } finally {
       setIsVerifyingEmail(false);
     }
@@ -831,13 +867,13 @@ export default function SettingsPage({
     if (perm === 'granted') {
       handleChange('browserNotifications', true);
       onShowToast?.(
-        isEnglish
+        isEnglishActive()
           ? 'Browser & OS notifications authorized! Remember to save settings.'
           : 'Đã cấp quyền thông báo hệ điều hành! Bấm "Lưu thiết lập" để đồng bộ.'
       );
     } else if (perm === 'denied') {
       handleChange('browserNotifications', false);
-      onShowToast?.(t('settings.notif.permDenied'));
+      onShowToast?.(activeText("Trình duyệt đang chặn thông báo — hãy bật lại tại biểu tượng ổ khóa trên thanh địa chỉ", "Notifications are blocked by your browser. Re-enable them in the address bar site settings."));
     } else {
       handleChange('browserNotifications', false);
     }
@@ -850,12 +886,12 @@ export default function SettingsPage({
       setBrowserNotifPerm(perm);
     }
     if (perm !== 'granted') {
-      onShowToast?.(t('settings.notif.permDenied'));
+      onShowToast?.(activeText("Trình duyệt đang chặn thông báo — hãy bật lại tại biểu tượng ổ khóa trên thanh địa chỉ", "Notifications are blocked by your browser. Re-enable them in the address bar site settings."));
       return;
     }
     const sent = await browserNotificationService.sendOsNotification({
-      title: isEnglish ? 'SmartTask · Notification Active' : 'SmartTask · Thông báo hoạt động',
-      body: isEnglish
+      title: isEnglishActive() ? 'SmartTask · Notification Active' : 'SmartTask · Thông báo hoạt động',
+      body: isEnglishActive()
         ? 'Reminders and schedule alerts will now appear directly in your OS Notification Center.'
         : 'Các lời nhắc công việc và cảnh báo trùng lịch sẽ hiển thị trực tiếp tại Trung tâm thông báo của hệ điều hành.',
       tag: 'smarttask-test-push',
@@ -863,13 +899,13 @@ export default function SettingsPage({
     });
     if (sent) {
       onShowToast?.(
-        isEnglish
+        isEnglishActive()
           ? 'Test notification sent to your OS Notification Center!'
           : 'Đã gửi thông báo thử tới Trung tâm thông báo của hệ điều hành!'
       );
     } else {
       onShowToast?.(
-        isEnglish
+        isEnglishActive()
           ? 'Could not display OS notification. Please check your OS Focus Assist / Do Not Disturb settings.'
           : 'Không thể hiển thị thông báo hệ điều hành. Hãy kiểm tra chế độ Tập trung (Focus Assist) trên Windows/macOS.'
       );
@@ -894,9 +930,9 @@ export default function SettingsPage({
     setIsSendingDigestNow(true);
     try {
       const res = await preferenceService.sendDailyDigestNow();
-      onShowToast?.(res.message || (isEnglish ? 'Daily summary email dispatched!' : 'Đã gửi email tổng hợp lịch trình!'));
+      onShowToast?.((!isEnglishActive() && res.message) || (isEnglishActive() ? (res.mailSent ? 'Daily summary email sent!' : 'The daily summary email was not sent.') : 'Đã gửi email tổng hợp lịch trình!'));
     } catch (err: any) {
-      onShowToast?.(formatApiErrorMessage(err, isEnglish ? 'Could not send summary email.' : 'Không thể gửi email tổng hợp.'));
+      onShowToast?.(formatApiErrorMessage(err, isEnglishActive() ? 'Could not send summary email.' : 'Không thể gửi email tổng hợp.'));
     } finally {
       setIsSendingDigestNow(false);
     }
@@ -906,23 +942,23 @@ export default function SettingsPage({
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 15 * 1024 * 1024) {
-      onShowToast?.('⚠️ Kích thước ảnh không được vượt quá 15MB');
+      onShowToast?.(activeText("⚠️ Kích thước ảnh không được vượt quá 15MB", "⚠️ The image must not exceed 15 MB."));
       return;
     }
     try {
-      onShowToast?.('⏳ Đang tải ảnh đại diện lên...');
+      onShowToast?.(activeText("⏳ Đang tải ảnh đại diện lên...", "⏳ Uploading your profile photo..."));
       const uploadRes = await authService.uploadAvatar(file);
       if (uploadRes.success && uploadRes.avatarUrl) {
         handleChange('avatarUrl', uploadRes.avatarUrl);
         if (onUpdateProfile) {
           onUpdateProfile({ fullName: settings.fullName, phone: settings.phone, avatarUrl: uploadRes.avatarUrl });
         }
-        onShowToast?.('✓ Đã tải ảnh đại diện và đồng bộ thành công!');
+        onShowToast?.(activeText("✓ Đã tải ảnh đại diện và đồng bộ thành công!", "✓ Profile photo uploaded and synced!"));
         await loadMediaHistory();
       }
     } catch (err: any) {
       console.error('Lỗi upload avatar lên backend:', err);
-      onShowToast?.(formatApiErrorMessage(err, '⚠️ Không thể tải ảnh đại diện lên. Vui lòng thử ảnh PNG/JPG nhỏ hơn.'));
+      onShowToast?.(formatApiErrorMessage(err, activeText("⚠️ Không thể tải ảnh đại diện lên. Vui lòng thử ảnh PNG/JPG nhỏ hơn.", "⚠️ Could not upload the profile photo. Try a smaller PNG or JPG.")));
     }
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
@@ -932,14 +968,14 @@ export default function SettingsPage({
 
   const handleRemoveAvatar = () => {
     handleChange('avatarUrl', '');
-    onShowToast?.('✓ Đã xóa ảnh đại diện. Nhớ bấm "Lưu thiết lập" để cập nhật.');
+    onShowToast?.(activeText("✓ Đã xóa ảnh đại diện. Nhớ bấm \"Lưu thiết lập\" để cập nhật.", "✓ Profile photo removed. Select \"Save settings\" to apply the change."));
   };
 
   const toggleDay = (dayId: string) => {
     const currentDays = settings.workingDays;
     const exists = currentDays.includes(dayId);
     if (exists && currentDays.length <= 1) {
-      onShowToast?.('⚠️ Cần giữ lại ít nhất 1 ngày làm việc trong tuần.');
+      onShowToast?.(activeText("⚠️ Cần giữ lại ít nhất 1 ngày làm việc trong tuần.", "⚠️ Keep at least one working day each week."));
       return;
     }
     const updated = exists ? currentDays.filter((d) => d !== dayId) : [...currentDays, dayId];
@@ -963,11 +999,11 @@ export default function SettingsPage({
     if (!file) return;
     const maxBytes = file.type.startsWith('video/') ? 50 * 1024 * 1024 : 10 * 1024 * 1024;
     if (file.size > maxBytes) {
-      onShowToast?.(`⚠️ ${file.type.startsWith('video/') ? 'Video' : 'Ảnh'} không được vượt quá ${file.type.startsWith('video/') ? 50 : 10}MB`);
+      onShowToast?.(activeText(`⚠️ ${file.type.startsWith('video/') ? 'Video' : 'Ảnh'} không được vượt quá ${file.type.startsWith('video/') ? 50 : 10}MB`, `⚠️ ${file.type.startsWith('video/') ? 'Videos' : 'Images'} must not exceed ${file.type.startsWith('video/') ? 50 : 10} MB`));
       return;
     }
     try {
-      onShowToast?.('⏳ Đang tải hình nền / video lên...');
+      onShowToast?.(activeText("⏳ Đang tải hình nền / video lên...", "⏳ Uploading your wallpaper..."));
       const res = await preferenceService.uploadBackground(file);
       if (res.success && res.backgroundUrl) {
         setSettings((prev) => ({
@@ -983,12 +1019,12 @@ export default function SettingsPage({
             overlayDarkness: res.overlayDarkness ?? 50,
           });
         }
-        onShowToast?.(`✓ Đã tải và lưu ${res.backgroundType === 'VIDEO' ? 'video' : 'hình ảnh'} nền vào lịch sử thành công!`);
+        onShowToast?.(activeText(`✓ Đã tải và lưu ${res.backgroundType === 'VIDEO' ? 'video' : 'hình ảnh'} nền vào lịch sử thành công!`, `✓ Uploaded and saved your wallpaper ${res.backgroundType === 'VIDEO' ? 'video' : 'image'} to history!`));
         await loadMediaHistory();
       }
     } catch (err: any) {
       console.error('Lỗi khi tải hình nền:', err);
-      onShowToast?.('⚠️ Không thể tải tệp hình nền lên. Vui lòng thử lại.');
+      onShowToast?.(activeText("⚠️ Không thể tải tệp hình nền lên. Vui lòng thử lại.", "⚠️ Could not upload the wallpaper. Please try again."));
     }
     if (bgFileInputRef.current) bgFileInputRef.current.value = '';
   };
@@ -998,7 +1034,7 @@ export default function SettingsPage({
     if (onUpdateProfile) {
       onUpdateProfile({ fullName: settings.fullName, phone: settings.phone, avatarUrl: url });
     }
-    onShowToast?.('✓ Đã áp dụng ảnh đại diện từ lịch sử!');
+    onShowToast?.(activeText("✓ Đã áp dụng ảnh đại diện từ lịch sử!", "✓ Profile photo applied from history!"));
   };
 
   const handleSelectHistoryBg = (item: MediaHistoryItem) => {
@@ -1016,7 +1052,7 @@ export default function SettingsPage({
         overlayDarkness: settings.overlayDarkness ?? 50,
       });
     }
-    onShowToast?.(`✓ Đã áp dụng ${bgType === 'VIDEO' ? 'video' : 'hình ảnh'} nền từ lịch sử!`);
+    onShowToast?.(activeText(`✓ Đã áp dụng ${bgType === 'VIDEO' ? 'video' : 'hình ảnh'} nền từ lịch sử!`, `✓ Wallpaper ${bgType === 'VIDEO' ? 'video' : 'image'} applied from history!`));
   };
 
   const handleDeleteMediaHistory = async (e: React.MouseEvent, id: number, type: 'AVATAR' | 'BACKGROUND') => {
@@ -1028,7 +1064,7 @@ export default function SettingsPage({
       } else {
         setBgHistory((prev) => prev.filter((item) => item.id !== id));
       }
-      onShowToast?.('✓ Đã xóa khỏi lịch sử lưu trữ');
+      onShowToast?.(activeText("✓ Đã xóa khỏi lịch sử lưu trữ", "✓ Removed from upload history."));
     } catch (err) {
       console.error('Lỗi xóa media history:', err);
     }
@@ -1047,43 +1083,44 @@ export default function SettingsPage({
         overlayDarkness: settings.overlayDarkness ?? 50,
       });
     }
-    onShowToast?.('✓ Đã xóa hình nền cá nhân. Bấm "Lưu thiết lập" để cập nhật.');
+    onShowToast?.(activeText("✓ Đã xóa hình nền cá nhân. Bấm \"Lưu thiết lập\" để cập nhật.", "✓ Custom wallpaper removed. Select \"Save settings\" to apply the change."));
   };
 
   const handleSave = async (): Promise<boolean> => {
+    const session = getSessionVersion();
     if (isSaving) return false;
 
     const nameValidation = validateFullName(settings.fullName);
     if (!nameValidation.isValid) {
-      onShowToast?.(`⚠️ ${nameValidation.message}`);
+      onShowToast?.(`⚠️ ${activeText(nameValidation.message ?? "", "Enter a full name between 2 and 100 characters.")}`);
       return false;
     }
     const phoneValidation = validatePhoneNumber(settings.phone);
     if (!phoneValidation.isValid) {
-      onShowToast?.(`⚠️ ${phoneValidation.message}`);
+      onShowToast?.(`⚠️ ${activeText(phoneValidation.message ?? "", "Use at most 20 characters: digits, spaces, plus signs, parentheses, periods, or hyphens.")}`);
       return false;
     }
     if (slots.length > 30) {
-      onShowToast?.('⚠️ Số lượng khung giờ cố định không được vượt quá 30.');
+      onShowToast?.(activeText("⚠️ Số lượng khung giờ cố định không được vượt quá 30.", "⚠️ You can have at most 30 fixed time slots."));
       return false;
     }
 
     const workStartCheck = settings.workHours.split('-')[0]?.trim() || '08:00';
     const workEndCheck = settings.workHours.split('-')[1]?.trim() || '18:00';
     if (!isValidTimeRange(workStartCheck, workEndCheck)) {
-      onShowToast?.('⚠️ Giờ kết thúc làm việc phải lớn hơn giờ bắt đầu.');
+      onShowToast?.(activeText("⚠️ Giờ kết thúc làm việc phải lớn hơn giờ bắt đầu.", "⚠️ Work end time must be later than work start time."));
       return false;
     }
 
     const [lunchStartCheck, lunchEndCheck] = parseTimeRange(settings.lunchBreak, '12:00', '13:00');
     if (!isValidTimeRange(lunchStartCheck, lunchEndCheck)) {
-      onShowToast?.('⚠️ Giờ kết thúc nghỉ trưa phải lớn hơn giờ bắt đầu.');
+      onShowToast?.(activeText("⚠️ Giờ kết thúc nghỉ trưa phải lớn hơn giờ bắt đầu.", "⚠️ Lunch break end time must be later than its start time."));
       return false;
     }
 
     const invalidSlot = slots.find((s) => !isValidTimeRange(s.startTime, s.endTime));
     if (invalidSlot) {
-      onShowToast?.(`⚠️ Khung giờ "${invalidSlot.slotName || 'Chưa đặt tên'}" có giờ kết thúc chưa lớn hơn giờ bắt đầu.`);
+      onShowToast?.(activeText(`⚠️ Khung giờ "${invalidSlot.slotName || 'Chưa đặt tên'}" có giờ kết thúc chưa lớn hơn giờ bắt đầu.`, `⚠️ The end time for "${invalidSlot.slotName || 'Untitled'}" must be later than its start time.`));
       return false;
     }
 
@@ -1100,7 +1137,7 @@ export default function SettingsPage({
 
     const [dndStartVal, dndEndVal] = parseTimeRange(settings.dndHours, '22:00', '07:00');
     if (dndStartVal === dndEndVal) {
-      onShowToast?.('⚠️ Giờ kết thúc Không làm phiền phải khác giờ bắt đầu.');
+      onShowToast?.(activeText("⚠️ Giờ kết thúc Không làm phiền phải khác giờ bắt đầu.", "⚠️ Do Not Disturb start and end times must differ."));
       setIsSaving(false);
       return false;
     }
@@ -1108,7 +1145,7 @@ export default function SettingsPage({
     const normalizedSlotsPayload: KhungGioItemDto[] = slots.map((s, idx) => ({
       ...s,
       orderIndex: idx + 1,
-      slotName: (s.slotName || `Khung giờ ${idx + 1}`).trim(),
+      slotName: (s.slotName || activeText(`Khung giờ ${idx + 1}`, `Time slot ${idx + 1}`)).trim(),
       slotType: normalizeCategoryName(s.slotType),
       note: s.note?.trim() || undefined,
       isActive: s.isActive !== false,
@@ -1167,6 +1204,7 @@ export default function SettingsPage({
         await new Promise((resolve) => setTimeout(resolve, 420 - elapsed));
       }
 
+      if (session !== getSessionVersion()) return false;
       const syncedSlots = (updatedSlots || normalizedSlotsPayload).map((s, idx) => ({
         ...s,
         orderIndex: s.orderIndex ?? idx + 1,
@@ -1199,10 +1237,6 @@ export default function SettingsPage({
       setIsDirty(false);
       setIsSavedRecently(true);
 
-      if (onUpdateProfile) {
-        onUpdateProfile({ fullName: settings.fullName, phone: settings.phone, avatarUrl: settings.avatarUrl }, true);
-      }
-
       if (onUpdateBackground) {
         onUpdateBackground({
           backgroundUrl: settings.backgroundUrl,
@@ -1211,14 +1245,14 @@ export default function SettingsPage({
         });
       }
 
-      onShowToast?.(isEnglish ? 'All settings saved and synced!' : '✓ Đã lưu và đồng bộ toàn bộ thiết lập thành công!');
+      onShowToast?.(isEnglishActive() ? 'All settings saved and synced!' : '✓ Đã lưu và đồng bộ toàn bộ thiết lập thành công!');
       setTimeout(() => {
         setIsSavedRecently(false);
       }, 2600);
       return true;
     } catch (err: any) {
       console.error('Lỗi khi đồng bộ thiết lập lên máy chủ:', err);
-      onShowToast?.(formatApiErrorMessage(err, '⚠️ Không thể lưu thiết lập lúc này. Vui lòng thử lại!'));
+      onShowToast?.(formatApiErrorMessage(err, activeText("⚠️ Không thể lưu thiết lập lúc này. Vui lòng thử lại!", "⚠️ Could not save settings. Please try again.")));
       return false;
     } finally {
       setIsSaving(false);
@@ -1243,7 +1277,7 @@ export default function SettingsPage({
     const wasDirty = isDirty;
     setIsDirty(false);
     if (wasDirty && onShowToast) {
-      onShowToast('Đã hủy các thay đổi chưa lưu.');
+      onShowToast(activeText("Đã hủy các thay đổi chưa lưu.", "Unsaved changes discarded."));
     }
     if (onBackToCalendar && !wasDirty) {
       onBackToCalendar();
@@ -1252,21 +1286,21 @@ export default function SettingsPage({
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPasswordError('');
+    setPasswordError(null);
 
     if (passwordModalMode === 'otp') {
       const trimmedOtp = passwordOtp.trim();
       if (!trimmedOtp || trimmedOtp.length < 6) {
-        setPasswordError('Vui lòng nhập đủ 6 chữ số mã OTP xác thực');
+        setPasswordError(messagePair("Vui lòng nhập đủ 6 chữ số mã OTP xác thực", "Please enter all 6 digits of the verification code."));
         return;
       }
       if (newPassword.length < 8 || newPassword.length > 50
         || new TextEncoder().encode(newPassword).length > 72) {
-        setPasswordError('Mật khẩu mới phải có từ 8 đến 50 ký tự và không vượt quá giới hạn mã hóa.');
+        setPasswordError(messagePair("Mật khẩu mới phải có từ 8 đến 50 ký tự và không vượt quá giới hạn mã hóa.", "The new password must be 8–50 characters and at most 72 UTF-8 bytes."));
         return;
       }
       if (newPassword !== confirmPassword) {
-        setPasswordError('Xác nhận mật khẩu mới không khớp');
+        setPasswordError(messagePair("Xác nhận mật khẩu mới không khớp", "The new passwords do not match."));
         return;
       }
 
@@ -1288,11 +1322,11 @@ export default function SettingsPage({
           setConfirmPassword('');
           setPasswordOtp('');
           if (onShowToast) {
-            onShowToast('✓ Đổi mật khẩu tài khoản thành công!');
+            onShowToast(activeText("✓ Đổi mật khẩu tài khoản thành công!", "✓ Account password changed!"));
           }
         }, 1000);
       } catch (err: any) {
-        const msg = formatApiErrorMessage(err, 'Mã OTP không chính xác hoặc đã hết hạn.');
+        const msg = settingsApiMessage(err, "Mã OTP không chính xác hoặc đã hết hạn.", "The verification code is invalid or has expired.");
         setPasswordError(msg);
       } finally {
         setIsChangingPassword(false);
@@ -1301,16 +1335,16 @@ export default function SettingsPage({
     }
 
     if (!currentPassword) {
-      setPasswordError('Vui lòng nhập mật khẩu hiện tại');
+      setPasswordError(messagePair("Vui lòng nhập mật khẩu hiện tại", "Please enter your current password."));
       return;
     }
     if (newPassword.length < 8 || newPassword.length > 50
       || new TextEncoder().encode(newPassword).length > 72) {
-      setPasswordError('Mật khẩu mới phải có từ 8 đến 50 ký tự và không vượt quá giới hạn mã hóa.');
+      setPasswordError(messagePair("Mật khẩu mới phải có từ 8 đến 50 ký tự và không vượt quá giới hạn mã hóa.", "The new password must be 8–50 characters and at most 72 UTF-8 bytes."));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setPasswordError('Xác nhận mật khẩu mới không khớp');
+      setPasswordError(messagePair("Xác nhận mật khẩu mới không khớp", "The new passwords do not match."));
       return;
     }
 
@@ -1328,11 +1362,11 @@ export default function SettingsPage({
         setNewPassword('');
         setConfirmPassword('');
         if (onShowToast) {
-          onShowToast('✓ Đổi mật khẩu tài khoản thành công!');
+          onShowToast(activeText("✓ Đổi mật khẩu tài khoản thành công!", "✓ Account password changed!"));
         }
       }, 1000);
     } catch (err: any) {
-      const msg = formatApiErrorMessage(err, 'Mật khẩu hiện tại không chính xác. Vui lòng thử lại.');
+      const msg = settingsApiMessage(err, "Mật khẩu hiện tại không chính xác. Vui lòng thử lại.", "Your current password is incorrect. Please try again.");
       setPasswordError(msg);
     } finally {
       setIsChangingPassword(false);
@@ -1342,18 +1376,18 @@ export default function SettingsPage({
   const handleStartForgotPasswordOtp = async () => {
     const userEmail = currentUser?.email || settings.email;
     if (!userEmail) {
-      setPasswordError('Không tìm thấy địa chỉ email tài khoản.');
+      setPasswordError(messagePair("Không tìm thấy địa chỉ email tài khoản.", "No email address was found for this account."));
       return;
     }
     setPasswordModalMode('otp');
-    setPasswordError('');
+    setPasswordError(null);
     setPasswordOtp('');
     setIsSendingOtp(true);
     try {
       await authService.forgotPassword(userEmail);
       setOtpResendCountdown(60);
     } catch (err: any) {
-      const msg = formatApiErrorMessage(err, 'Không thể gửi mã OTP. Vui lòng thử lại sau.');
+      const msg = settingsApiMessage(err, "Không thể gửi mã OTP. Vui lòng thử lại sau.", "Could not send the verification code. Please try again later.");
       setPasswordError(msg);
     } finally {
       setIsSendingOtp(false);
@@ -1365,12 +1399,12 @@ export default function SettingsPage({
     const userEmail = currentUser?.email || settings.email;
     if (!userEmail) return;
     setIsSendingOtp(true);
-    setPasswordError('');
+    setPasswordError(null);
     try {
       await authService.forgotPassword(userEmail);
       setOtpResendCountdown(60);
     } catch (err: any) {
-      const msg = formatApiErrorMessage(err, 'Không thể gửi lại mã OTP.');
+      const msg = settingsApiMessage(err, "Không thể gửi lại mã OTP.", "Could not resend the verification code.");
       setPasswordError(msg);
     } finally {
       setIsSendingOtp(false);
@@ -1385,7 +1419,7 @@ export default function SettingsPage({
       setSetupUsername('');
       setSetupPassword('');
       setSetupConfirmPassword('');
-      setSetupError('');
+      setSetupError(null);
       setSetupSuccess(false);
       setIsGoogleSetupModalOpen(true);
     } else {
@@ -1395,7 +1429,7 @@ export default function SettingsPage({
       setConfirmPassword('');
       setPasswordOtp('');
       setOtpResendCountdown(0);
-      setPasswordError('');
+      setPasswordError(null);
       setPasswordSuccess(false);
       setIsPasswordModalOpen(true);
     }
@@ -1403,19 +1437,19 @@ export default function SettingsPage({
 
   const handleGoogleSetupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSetupError('');
+    setSetupError(null);
 
     if (!setupUsername || setupUsername.trim().length < 2) {
-      setSetupError('Tên người dùng / họ và tên phải từ 2 đến 100 ký tự');
+      setSetupError(messagePair("Tên người dùng / họ và tên phải từ 2 đến 100 ký tự", "Your username or full name must be 2–100 characters."));
       return;
     }
     if (setupPassword.length < 8 || setupPassword.length > 50
       || new TextEncoder().encode(setupPassword).length > 72) {
-      setSetupError('Mật khẩu mới phải có từ 8 đến 50 ký tự và không vượt quá giới hạn mã hóa.');
+      setSetupError(messagePair("Mật khẩu mới phải có từ 8 đến 50 ký tự và không vượt quá giới hạn mã hóa.", "The new password must be 8–50 characters and at most 72 UTF-8 bytes."));
       return;
     }
     if (setupPassword !== setupConfirmPassword) {
-      setSetupError('Xác nhận mật khẩu mới không khớp');
+      setSetupError(messagePair("Xác nhận mật khẩu mới không khớp", "The new passwords do not match."));
       return;
     }
 
@@ -1439,14 +1473,14 @@ export default function SettingsPage({
           avatarUrl: updatedUser.avatarUrl,
         });
       }
-      onShowToast?.('✓ Đã tạo tên người dùng và mật khẩu thành công! Bây giờ bạn đã có thể đổi mật khẩu bất cứ lúc nào.');
+      onShowToast?.(activeText("✓ Đã tạo tên người dùng và mật khẩu thành công! Bây giờ bạn đã có thể đổi mật khẩu bất cứ lúc nào.", "✓ Username and password created. You can now change your password at any time."));
 
       setTimeout(() => {
         setSetupSuccess(false);
         setIsGoogleSetupModalOpen(false);
       }, 1000);
     } catch (err: any) {
-      const msg = formatApiErrorMessage(err, 'Không thể thiết lập mật khẩu cho tài khoản Google.');
+      const msg = settingsApiMessage(err, "Không thể thiết lập mật khẩu cho tài khoản Google.", "Could not set a password for your Google account.");
       setSetupError(msg);
     } finally {
       setIsSubmittingSetup(false);
@@ -1481,7 +1515,7 @@ export default function SettingsPage({
 
   const updateDndHours = (start: string, end: string) => {
     if (start === end) {
-      onShowToast?.('⚠️ Giờ kết thúc Không làm phiền phải khác giờ bắt đầu.');
+      onShowToast?.(activeText("⚠️ Giờ kết thúc Không làm phiền phải khác giờ bắt đầu.", "⚠️ Do Not Disturb start and end times must differ."));
       return;
     }
     handleChange('dndHours', `${start} - ${end}`);
@@ -1523,7 +1557,7 @@ export default function SettingsPage({
               {settings.avatarUrl ? (
                 <img
                   src={settings.avatarUrl}
-                  alt="Avatar"
+                  alt={tr("Ảnh đại diện", "Profile photo")}
                   className="avatar-image-preview"
                 />
               ) : (
@@ -1602,11 +1636,11 @@ export default function SettingsPage({
           <div className="avatar-drawer">
             <div className="avatar-drawer-title">
               <Clock size={14} />
-              <span>Lịch sử ảnh đại diện đã tải lên ({avatarHistory.length}):</span>
+              <span>{tr(`Lịch sử ảnh đại diện đã tải lên (${avatarHistory.length}):`, `Uploaded profile photos (${avatarHistory.length}):`)}</span>
             </div>
             {avatarHistory.length === 0 ? (
               <div style={{ fontSize: '0.80rem', color: 'var(--text-muted)', padding: '12px 6px', textAlign: 'center' }}>
-                Chưa có ảnh nào trong lịch sử. Hãy bấm <strong>"Tải ảnh lên"</strong> để thêm ảnh từ máy của bạn!
+                {tr("Chưa có ảnh nào trong lịch sử. Hãy bấm ", "No uploaded profile photos yet. Select ")}<strong>{tr("\"Tải ảnh lên\"", "\"Upload photo\"")}</strong>{tr(" để thêm ảnh từ máy của bạn!", " to add one from your device.")}
               </div>
             ) : (
               <div className="preset-avatars-grid">
@@ -1618,9 +1652,9 @@ export default function SettingsPage({
                       className={`preset-avatar-item ${isSelected ? 'selected' : ''}`}
                       onClick={() => handleSelectHistoryAvatar(item.url)}
                       style={{ position: 'relative' }}
-                      title={`Bấm để chọn ảnh này (Tải lên ngày: ${formatDateDDMMYYYY(item.createdAt)})`}
+                      title={tr(`Bấm để chọn ảnh này (Tải lên ngày: ${formatSettingsDate(item.createdAt)})`, `Select this photo (uploaded ${formatSettingsDate(item.createdAt)})`)}
                     >
-                      <img src={item.url} alt="Ảnh đại diện lịch sử" />
+                      <img src={item.url} alt={tr("Ảnh đại diện lịch sử", "Uploaded profile photo")} />
                       {isSelected && (
                         <div className="preset-selected-check">
                           <Check size={10} />
@@ -1629,7 +1663,8 @@ export default function SettingsPage({
                       <button
                         type="button"
                         onClick={(e) => handleDeleteMediaHistory(e, item.id, 'AVATAR')}
-                        title="Xóa ảnh này khỏi lịch sử"
+                        title={tr("Xóa ảnh này khỏi lịch sử", "Remove this photo from history")}
+                        aria-label={tr("Xóa ảnh này khỏi lịch sử", "Remove this photo from history")}
                         style={{
                           position: 'absolute',
                           top: -4,
@@ -1665,6 +1700,7 @@ export default function SettingsPage({
             type="text"
             className="form-input"
             value={settings.fullName}
+            aria-label={t('settings.account.fullName')}
             onChange={(e) => handleChange('fullName', e.target.value)}
             placeholder={t('settings.account.fullNamePlaceholder')}
           />
@@ -1676,6 +1712,7 @@ export default function SettingsPage({
             type="tel"
             className="form-input"
             value={settings.phone || ''}
+            aria-label={t('settings.account.phone')}
             onChange={(e) => handleChange('phone', e.target.value)}
             placeholder="0901234567"
           />
@@ -1687,6 +1724,7 @@ export default function SettingsPage({
             type="email"
             className="form-input"
             value={settings.email}
+            aria-label={t('settings.account.emailLabel')}
             disabled
             readOnly
             title={t('settings.account.emailLabel')}
@@ -1699,6 +1737,7 @@ export default function SettingsPage({
           <HoverSelect
             className="form-select"
             value={settings.language}
+            aria-label={t('settings.account.language')}
             onChange={(e) => handleChange('language', e.target.value)}
           >
             <option value="Tiếng Việt">Tiếng Việt</option>
@@ -1711,6 +1750,7 @@ export default function SettingsPage({
           <HoverSelect
             className="form-select"
             value={normalizeTimezoneIana(settings.timezone)}
+            aria-label={t('settings.account.timezone')}
             onChange={(e) => handleChange('timezone', e.target.value)}
           >
             {TIMEZONE_OPTIONS.map((tz) => (
@@ -1774,7 +1814,7 @@ export default function SettingsPage({
               className="time-select"
               value={workStart}
               onChange={(e) => updateWorkHours(e.target.value, workEnd)}
-              aria-label={t('settings.schedule.mainWorkHours')}
+              aria-label={tr("Giờ bắt đầu làm việc", "Work start time")}
             >
               {filterStartTimeOptions(getTimeOptions(workStart)).map((tOpt) => (
                 <option key={tOpt} value={tOpt}>{tOpt}</option>
@@ -1785,7 +1825,7 @@ export default function SettingsPage({
               className="time-select"
               value={workEnd}
               onChange={(e) => updateWorkHours(workStart, e.target.value)}
-              aria-label={t('settings.schedule.mainWorkHours')}
+              aria-label={tr("Giờ kết thúc làm việc", "Work end time")}
             >
               {filterEndTimeOptions(getTimeOptions(workEnd), workStart, workEnd).map((tOpt) => (
                 <option key={tOpt} value={tOpt}>{tOpt}</option>
@@ -1809,7 +1849,7 @@ export default function SettingsPage({
               className="time-select"
               value={lunchStart}
               onChange={(e) => updateLunchBreak(e.target.value, lunchEnd)}
-              aria-label={t('settings.schedule.lunchBreak')}
+              aria-label={tr("Giờ bắt đầu nghỉ trưa", "Lunch break start time")}
             >
               {filterStartTimeOptions(getTimeOptions(lunchStart)).map((tOpt) => (
                 <option key={tOpt} value={tOpt}>{tOpt}</option>
@@ -1820,7 +1860,7 @@ export default function SettingsPage({
               className="time-select"
               value={lunchEnd}
               onChange={(e) => updateLunchBreak(lunchStart, e.target.value)}
-              aria-label={t('settings.schedule.lunchBreak')}
+              aria-label={tr("Giờ kết thúc nghỉ trưa", "Lunch break end time")}
             >
               {filterEndTimeOptions(getTimeOptions(lunchEnd), lunchStart, lunchEnd).map((tOpt) => (
                 <option key={tOpt} value={tOpt}>{tOpt}</option>
@@ -1835,6 +1875,7 @@ export default function SettingsPage({
           <HoverSelect
             className="form-select"
             value={settings.bufferMinutes}
+            aria-label={t('settings.schedule.buffer')}
             onChange={(e) => handleChange('bufferMinutes', e.target.value)}
           >
             <option value="5 phút">5 {t('settings.schedule.minutes')}</option>
@@ -1852,6 +1893,7 @@ export default function SettingsPage({
         <HoverSelect
           className="form-select"
           value={settings.peakProductivityTime || 'MORNING'}
+          aria-label={t('settings.schedule.peakTime')}
           onChange={(e) => handleChange('peakProductivityTime' as any, e.target.value)}
         >
           <option value="MORNING">{t('settings.schedule.peakMorning')}</option>
@@ -1872,6 +1914,7 @@ export default function SettingsPage({
             <input
               type="checkbox"
               checked={settings.allowWeekend}
+              aria-label={t('settings.schedule.allowWeekendTitle')}
               onChange={(e) => handleChange('allowWeekend', e.target.checked)}
             />
             <span className="slider round"></span>
@@ -1887,6 +1930,7 @@ export default function SettingsPage({
             <input
               type="checkbox"
               checked={settings.autoRescheduleOverdue}
+              aria-label={t('settings.schedule.autoRescheduleTitle')}
               onChange={(e) => handleChange('autoRescheduleOverdue', e.target.checked)}
             />
             <span className="slider round"></span>
@@ -1944,6 +1988,7 @@ export default function SettingsPage({
               className="slot-search-clear-btn"
               onClick={() => setSlotSearch('')}
               title={t('topbar.clearSearch')}
+              aria-label={t('topbar.clearSearch')}
             >
               <X size={13} />
             </button>
@@ -1960,7 +2005,7 @@ export default function SettingsPage({
             <option value="ALL">{t('settings.slots.allCategories')}</option>
             {categories.map((cat) => (
               <option key={cat.id} value={cat.name}>
-                {cat.name}
+                {localizeBuiltInCategory(cat.name, isEnglish)}
               </option>
             ))}
           </HoverSelect>
@@ -2024,25 +2069,26 @@ export default function SettingsPage({
                 {/* Main Row: Tên khung giờ, Thời gian (HoverSelect), Nhóm của tôi, Xóa */}
                 <div className="slot-item-main-row">
                   <div className="slot-field-name">
-                    <label className="slot-field-mini-label">Tên khung giờ</label>
+                    <label className="slot-field-mini-label">{t('settings.slots.slotName')}</label>
                     <input
                       type="text"
                       className="form-input slot-input-name"
                       value={slot.slotName}
+                      aria-label={t('settings.slots.slotName')}
                       onChange={(e) => updateSlot(origIdx, 'slotName', e.target.value)}
-                      placeholder="VD: Tiết 1, Ca sáng..."
+                      placeholder={tr("VD: Tiết 1, Ca sáng...", "e.g., Period 1, Morning shift...")}
                     />
                   </div>
 
                   <div className="slot-field-time">
-                    <label className="slot-field-mini-label">Bắt đầu – Kết thúc</label>
+                    <label className="slot-field-mini-label">{t('settings.slots.startEnd')}</label>
                     <div className="slot-time-range-row">
                       <div className="slot-time-pill">
                         <HoverSelect
                           className="time-select slot-time-hover-select"
                           value={slot.startTime}
                           onChange={(e) => updateSlot(origIdx, 'startTime', e.target.value)}
-                          aria-label="Giờ bắt đầu"
+                          aria-label={tr("Giờ bắt đầu", "Start time")}
                         >
                           {filterStartTimeOptions(getTimeOptions(slot.startTime)).map((t) => (
                             <option key={t} value={t}>{t}</option>
@@ -2055,7 +2101,7 @@ export default function SettingsPage({
                           className="time-select slot-time-hover-select"
                           value={slot.endTime}
                           onChange={(e) => updateSlot(origIdx, 'endTime', e.target.value)}
-                          aria-label="Giờ kết thúc"
+                          aria-label={tr("Giờ kết thúc", "End time")}
                         >
                           {filterEndTimeOptions(getTimeOptions(slot.endTime), slot.startTime, slot.endTime).map((t) => (
                             <option key={t} value={t}>{t}</option>
@@ -2071,17 +2117,17 @@ export default function SettingsPage({
                         className="slot-cat-dot-indicator"
                         style={{ backgroundColor: catColor }}
                       />
-                      Nhóm của tôi
+                      {t('settings.slots.myGroup')}
                     </label>
                     <HoverSelect
                       className="form-select slot-select-category"
                       value={slot.slotType || (categories[0]?.name || 'Học tập')}
                       onChange={(e) => updateSlot(origIdx, 'slotType', e.target.value)}
-                      aria-label="Loại khung giờ theo Nhóm của tôi"
+                      aria-label={tr("Loại khung giờ theo Nhóm của tôi", "Time slot category")}
                     >
                       {categories.map((cat) => (
                         <option key={cat.id} value={cat.name}>
-                          {cat.name}
+                          {localizeBuiltInCategory(cat.name, isEnglish)}
                         </option>
                       ))}
                     </HoverSelect>
@@ -2091,8 +2137,8 @@ export default function SettingsPage({
                     type="button"
                     className="slot-btn-delete"
                     onClick={() => handleRemoveSlot(origIdx)}
-                    title="Xóa khung giờ này"
-                    aria-label="Xóa khung giờ"
+                    title={tr("Xóa khung giờ này", "Delete this time slot")}
+                    aria-label={tr("Xóa khung giờ", "Delete time slot")}
                   >
                     <Trash2 size={15} />
                   </button>
@@ -2100,16 +2146,16 @@ export default function SettingsPage({
 
                 {/* Note Row: Ghi chú */}
                 <div className="slot-item-note-row">
-                  <div className="slot-note-icon-tag" title="Ghi chú">
-                    <span>Ghi chú:</span>
+                  <div className="slot-note-icon-tag" title={tr("Ghi chú", "Note")}>
+                    <span>{t('settings.slots.noteLabel')}</span>
                   </div>
                   <input
                     type="text"
                     className="form-input slot-input-note"
                     value={slot.note || ''}
                     onChange={(e) => updateSlot(origIdx, 'note', e.target.value)}
-                    placeholder="Ghi chú (VD: Đi học - tiết 1)"
-                    aria-label="Ghi chú"
+                    placeholder={t('settings.slots.notePlaceholder')}
+                    aria-label={tr("Ghi chú", "Note")}
                   />
                 </div>
               </div>
@@ -2143,6 +2189,7 @@ export default function SettingsPage({
             <input
               type="checkbox"
               checked={settings.autoScheduleUnscheduled}
+              aria-label={t('settings.ai.autoFindTitle')}
               onChange={(e) => handleChange('autoScheduleUnscheduled', e.target.checked)}
             />
             <span className="slider round"></span>
@@ -2158,6 +2205,7 @@ export default function SettingsPage({
             <input
               type="checkbox"
               checked={settings.alwaysAskBeforeChange}
+              aria-label={t('settings.ai.alwaysAskTitle')}
               onChange={(e) => handleChange('alwaysAskBeforeChange', e.target.checked)}
             />
             <span className="slider round"></span>
@@ -2173,6 +2221,7 @@ export default function SettingsPage({
             <input
               type="checkbox"
               checked={settings.allowSplitLongTasks}
+              aria-label={t('settings.ai.splitLongTitle')}
               onChange={(e) => handleChange('allowSplitLongTasks', e.target.checked)}
             />
             <span className="slider round"></span>
@@ -2192,6 +2241,7 @@ export default function SettingsPage({
             <input
               type="checkbox"
               checked={settings.autoMoveFixedTasks}
+              aria-label={t('settings.ai.moveFixedTitle')}
               onChange={(e) => handleChange('autoMoveFixedTasks', e.target.checked)}
             />
             <span className="slider round"></span>
@@ -2309,7 +2359,7 @@ export default function SettingsPage({
               ) : (
                 <img
                   src={settings.backgroundUrl}
-                  alt="Background preview"
+                  alt={tr("Xem trước hình nền", "Wallpaper preview")}
                   className="bg-preview-media"
                 />
               )}
@@ -2323,7 +2373,7 @@ export default function SettingsPage({
                 }}
               >
                 <span className="bg-preview-badge">
-                  {settings.backgroundType === 'VIDEO' ? '▶ Video nền động' : ' Ảnh nền đang áp dụng'}
+                  {settings.backgroundType === 'VIDEO' ? tr("▶ Video nền động", "▶ Animated wallpaper") : tr(" Ảnh nền đang áp dụng", " Current wallpaper image")}
                 </span>
                 <span
                   className="bg-preview-overlay-info"
@@ -2335,15 +2385,15 @@ export default function SettingsPage({
                     fontWeight: 700,
                   }}
                 >
-                  Độ phủ {theme === 'dark' ? 'tối' : 'sáng'}: {settings.overlayDarkness ?? 50}%
+                  {tr(`Độ phủ ${theme === 'dark' ? 'tối' : 'sáng'}`, theme === 'dark' ? 'Dark overlay' : 'Light overlay')}: {settings.overlayDarkness ?? 50}%
                 </span>
               </div>
             </div>
           ) : (
             <div className="bg-empty-box">
               <Palette size={26} style={{ opacity: 0.5, marginBottom: 4 }} />
-              <div style={{ fontWeight: 600, fontSize: '0.86rem' }}>Chưa có hình nền cá nhân hóa</div>
-              <div style={{ fontSize: '0.76rem', opacity: 0.8 }}>Ứng dụng đang dùng giao diện màu nền mặc định.</div>
+              <div style={{ fontWeight: 600, fontSize: '0.86rem' }}>{tr("Chưa có hình nền cá nhân hóa", "No custom wallpaper set")}</div>
+              <div style={{ fontSize: '0.76rem', opacity: 0.8 }}>{tr("Ứng dụng đang dùng giao diện màu nền mặc định.", "SmartTask is using the default background.")}</div>
             </div>
           )}
 
@@ -2353,20 +2403,20 @@ export default function SettingsPage({
               type="button"
               className="btn-upload-bg"
               onClick={() => bgFileInputRef.current?.click()}
-              title="Tải tệp ảnh hoặc video từ máy tính"
+              title={tr("Tải tệp ảnh hoặc video từ máy tính", "Upload an image or video from your device")}
             >
               <Upload size={14} />
-              <span>Tải ảnh / Video từ máy</span>
+              <span>{tr("Tải ảnh / Video từ máy", "Upload Image / Video")}</span>
             </button>
             {settings.backgroundUrl && settings.backgroundType !== 'NONE' && (
               <button
                 type="button"
                 className="btn-remove-bg"
                 onClick={handleRemoveBackground}
-                title="Xóa hình nền quay về mặc định"
+                title={tr("Xóa hình nền quay về mặc định", "Remove the custom wallpaper and reset to the default")}
               >
                 <Trash2 size={14} />
-                <span>Xóa hình nền</span>
+                <span>{tr("Xóa hình nền", "Remove wallpaper")}</span>
               </button>
             )}
           </div>
@@ -2376,23 +2426,23 @@ export default function SettingsPage({
             <div className="darkness-header">
               <div className="darkness-title-group">
                 <span className="darkness-label">
-                  Độ phủ hình nền ({(typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark') ? 'Phủ tối' : 'Phủ sáng'})
+                  {t('settings.appearance.overlayLabel')} ({t(typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark' ? 'settings.appearance.overlayDark' : 'settings.appearance.overlayLight')})
                 </span>
                 <span className="darkness-value-badge">{settings.overlayDarkness ?? 50}%</span>
               </div>
               <div className="darkness-hint">
                 {(typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark') ? (
                   (settings.overlayDarkness ?? 50) === 45
-                    ? '45% (Cân bằng lý tưởng cho giao diện tối: ảnh nền nổi bật, chữ rõ nét)'
+                    ? tr("45% (Cân bằng lý tưởng cho giao diện tối: ảnh nền nổi bật, chữ rõ nét)", "45% (Keeps the wallpaper visible and text readable in dark mode)")
                     : (settings.overlayDarkness ?? 50) === 50
-                      ? '50% (Đề xuất chuẩn cho giao diện tối)'
-                      : 'Tùy chỉnh linh hoạt độ phủ từ 0% đến 100%'
+                      ? tr("50% (Đề xuất chuẩn cho giao diện tối)", "50% (Recommended for dark mode)")
+                      : tr("Tùy chỉnh linh hoạt độ phủ từ 0% đến 100%", "Adjust the overlay from 0% to 100%")
                 ) : (
                   (settings.overlayDarkness ?? 50) === 45
-                    ? '45% (Cân bằng lý tưởng cho giao diện sáng: ảnh nền dịu mắt)'
+                    ? tr("45% (Cân bằng lý tưởng cho giao diện sáng: ảnh nền dịu mắt)", "45% (Softens the wallpaper in light mode)")
                     : (settings.overlayDarkness ?? 50) === 50
-                      ? '50% (Đề xuất chuẩn cho giao diện sáng)'
-                      : 'Tùy chỉnh linh hoạt độ phủ từ 0% đến 100%'
+                      ? tr("50% (Đề xuất chuẩn cho giao diện sáng)", "50% (Recommended for light mode)")
+                      : tr("Tùy chỉnh linh hoạt độ phủ từ 0% đến 100%", "Adjust the overlay from 0% to 100%")
                 )}
               </div>
             </div>
@@ -2401,6 +2451,7 @@ export default function SettingsPage({
               <span className="slider-limit">0%</span>
               <input
                 type="range"
+                aria-label={t('settings.appearance.overlayLabel')}
                 min="0"
                 max="100"
                 step="1"
@@ -2414,11 +2465,11 @@ export default function SettingsPage({
             {/* Nút bấm thiết lập nhanh các mốc phổ biến */}
             <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
               {[
-                { val: 30, label: '30% (Nhẹ)' },
-                { val: 45, label: '45% (Cân bằng)' },
-                { val: 50, label: '50% (Đề xuất)' },
-                { val: 65, label: '65% (Đậm)' },
-                { val: 80, label: '80% (Tối sâu)' },
+                { val: 30, label: tr("30% (Nhẹ)", "30% (Subtle)") },
+                { val: 45, label: tr("45% (Cân bằng)", "45% (Balanced)") },
+                { val: 50, label: tr("50% (Đề xuất)", "50% (Recommended)") },
+                { val: 65, label: tr("65% (Đậm)", "65% (Strong)") },
+                { val: 80, label: tr("80% (Tối sâu)", "80% (Deep)") },
               ].map((preset) => (
                 <button
                   key={preset.val}
@@ -2447,11 +2498,11 @@ export default function SettingsPage({
         <div className="preset-bg-section">
           <div className="preset-bg-title">
             <Clock size={14} style={{ color: 'var(--primary)' }} />
-            <span>Lịch sử hình nền &amp; video đã tải lên ({bgHistory.length}):</span>
+            <span>{tr(`Lịch sử hình nền & video đã tải lên (${bgHistory.length}):`, `Uploaded wallpapers and videos (${bgHistory.length}):`)}</span>
           </div>
           {bgHistory.length === 0 ? (
             <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', padding: '16px 8px', textAlign: 'center', background: 'var(--border-light)', borderRadius: 10 }}>
-              Chưa có hình nền nào trong lịch sử. Hãy bấm <strong>"Tải ảnh / Video từ máy"</strong> để lưu trữ và đồng bộ qua mọi thiết bị!
+              {tr("Chưa có hình nền nào trong lịch sử. Hãy bấm ", "No uploaded wallpapers yet. Select ")}<strong>{tr("\"Tải ảnh / Video từ máy\"", "\"Upload Image / Video\"")}</strong>{tr(" để lưu trữ và đồng bộ qua mọi thiết bị!", " to save and sync one across devices.")}
             </div>
           ) : (
             <div className="preset-bg-grid">
@@ -2463,21 +2514,21 @@ export default function SettingsPage({
                     key={bg.id}
                     className={`preset-bg-card ${isSelected ? 'selected' : ''}`}
                     onClick={() => handleSelectHistoryBg(bg)}
-                    title={`Bấm để áp dụng (Tải lên ngày: ${formatDateDDMMYYYY(bg.createdAt)})`}
+                    title={tr(`Bấm để áp dụng (Tải lên ngày: ${formatSettingsDate(bg.createdAt)})`, `Apply this wallpaper (uploaded ${formatSettingsDate(bg.createdAt)})`)}
                     style={{ position: 'relative' }}
                   >
                     {isVideo ? (
                       <div className="preset-bg-thumb preset-bg-video-thumb">
                         <Film size={26} className="preset-bg-video-icon" />
-                        <span className="preset-bg-video-text">Video nền</span>
+                        <span className="preset-bg-video-text">{tr("Video nền", "Wallpaper video")}</span>
                       </div>
                     ) : (
-                      <img src={bg.url} alt="Hình nền lịch sử" className="preset-bg-thumb" loading="lazy" />
+                      <img src={bg.url} alt={tr("Hình nền lịch sử", "Uploaded wallpaper")} className="preset-bg-thumb" loading="lazy" />
                     )}
                     <div className="preset-bg-badge">
-                      {isVideo ? '▶ Video' : 'Ảnh'}
+                      {isVideo ? '▶ Video' : tr("Ảnh", "Image")}
                     </div>
-                    <div className="preset-bg-name">{bg.fileName || (isVideo ? 'Video nền' : 'Ảnh nền')}</div>
+                    <div className="preset-bg-name">{bg.fileName || (isVideo ? tr("Video nền", "Wallpaper video") : tr("Ảnh nền", "Wallpaper image"))}</div>
                     {isSelected && (
                       <div className="preset-bg-check">
                         <Check size={12} />
@@ -2485,24 +2536,10 @@ export default function SettingsPage({
                     )}
                     <button
                       type="button"
+                      className="preset-bg-delete-btn"
                       onClick={(e) => handleDeleteMediaHistory(e, bg.id, 'BACKGROUND')}
-                      title="Xóa hình nền này khỏi lịch sử"
-                      style={{
-                        position: 'absolute',
-                        top: 6,
-                        right: 6,
-                        width: 22,
-                        height: 22,
-                        borderRadius: 6,
-                        background: 'rgba(0, 0, 0, 0.65)',
-                        color: '#EF4444',
-                        border: 'none',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
-                        zIndex: 3,
-                      }}
+                      title={tr("Xóa hình nền này khỏi lịch sử", "Remove this wallpaper from history")}
+                      aria-label={tr("Xóa hình nền này khỏi lịch sử", "Remove this wallpaper from history")}
                     >
                       <Trash2 size={12} />
                     </button>
@@ -2536,6 +2573,7 @@ export default function SettingsPage({
             <HoverSelect
               className="form-select"
               value={settings.reminderBefore}
+              aria-label={t('settings.notif.remindBefore')}
               onChange={(e) => handleChange('reminderBefore', e.target.value)}
             >
               <option value="5 phút">5 {t('settings.schedule.minutes')}</option>
@@ -2555,7 +2593,7 @@ export default function SettingsPage({
                 className="time-select"
                 value={dndStart}
                 onChange={(e) => updateDndHours(e.target.value, dndEnd)}
-                aria-label={t('settings.notif.dnd')}
+                aria-label={tr("Giờ bắt đầu Không làm phiền", "Do Not Disturb start time")}
               >
                 {getTimeOptions(dndStart).map((tOpt) => <option key={tOpt} value={tOpt}>{tOpt}</option>)}
               </HoverSelect>
@@ -2564,7 +2602,7 @@ export default function SettingsPage({
                 className="time-select"
                 value={dndEnd}
                 onChange={(e) => updateDndHours(dndStart, e.target.value)}
-                aria-label={t('settings.notif.dnd')}
+                aria-label={tr("Giờ kết thúc Không làm phiền", "Do Not Disturb end time")}
               >
                 {getTimeOptions(dndEnd).map((tOpt) => <option key={tOpt} value={tOpt}>{tOpt}</option>)}
               </HoverSelect>
@@ -2586,6 +2624,7 @@ export default function SettingsPage({
                 <input
                   type="checkbox"
                   checked={settings.browserNotifications}
+                  aria-label={t('settings.notif.browserTitle')}
                   onChange={(e) => void handleToggleBrowserNotifications(e.target.checked)}
                 />
                 <span className="slider round"></span>
@@ -2641,6 +2680,7 @@ export default function SettingsPage({
                 <input
                   type="checkbox"
                   checked={settings.morningSummaryEmail}
+                  aria-label={t('settings.notif.digestTitle')}
                   onChange={(e) => handleToggleMorningSummaryEmail(e.target.checked)}
                 />
                 <span className="slider round"></span>
@@ -3055,13 +3095,14 @@ export default function SettingsPage({
                   <Lock size={18} style={{ color: 'var(--primary)' }} />
                 )}
                 <h3 style={{ fontSize: '1.05rem', fontWeight: 600, margin: 0 }}>
-                  {passwordModalMode === 'otp' ? 'Đặt lại mật khẩu bằng OTP' : 'Đổi mật khẩu tài khoản'}
+                  {passwordModalMode === 'otp' ? tr("Đặt lại mật khẩu bằng OTP", "Reset password with a code") : tr("Đổi mật khẩu tài khoản", "Change account password")}
                 </h3>
               </div>
               <button
                 type="button"
                 className="close-btn"
                 onClick={() => setIsPasswordModalOpen(false)}
+                aria-label={t('common.close')}
               >
                 <X size={18} />
               </button>
@@ -3070,11 +3111,11 @@ export default function SettingsPage({
             <form onSubmit={handleChangePassword}>
               <div style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 14 }}>
                 {passwordError && (
-                  <div className="password-alert error">{passwordError}</div>
+                  <div className="password-alert error">{passwordError(isEnglish)}</div>
                 )}
                 {passwordSuccess && (
                   <div className="password-alert success">
-                    {passwordModalMode === 'otp' ? 'Đặt lại mật khẩu thành công!' : 'Đổi mật khẩu thành công!'}
+                    {passwordModalMode === 'otp' ? tr("Đặt lại mật khẩu thành công!", "Password reset successfully!") : tr("Đổi mật khẩu thành công!", "Password changed successfully!")}
                   </div>
                 )}
 
@@ -3086,7 +3127,7 @@ export default function SettingsPage({
                         type="button"
                         onClick={() => {
                           setPasswordModalMode('normal');
-                          setPasswordError('');
+                          setPasswordError(null);
                           setPasswordOtp('');
                         }}
                         style={{
@@ -3103,7 +3144,7 @@ export default function SettingsPage({
                         }}
                       >
                         <ArrowLeft size={14} />
-                        <span>Quay lại dùng mật khẩu hiện tại</span>
+                        <span>{tr("Quay lại dùng mật khẩu hiện tại", "Use your current password instead")}</span>
                       </button>
                     </div>
 
@@ -3118,15 +3159,15 @@ export default function SettingsPage({
                         lineHeight: 1.5,
                       }}
                     >
-                      Mã xác nhận 6 số đã được gửi đến email <strong>{currentUser?.email || settings.email}</strong>. Vui lòng nhập mã để tạo mật khẩu mới:
+                      {tr("Mã xác nhận 6 số đã được gửi đến email ", "A 6-digit verification code was sent to ")}<strong>{currentUser?.email || settings.email}</strong>{tr(". Vui lòng nhập mã để tạo mật khẩu mới:", ". Enter the code to set a new password:")}
                     </div>
 
                     <div className="form-group">
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                        <label className="form-label" style={{ margin: 0 }}>Mã OTP (6 chữ số) *</label>
+                        <label className="form-label" style={{ margin: 0 }}>{tr("Mã OTP (6 chữ số) *", "Verification code (6 digits) *")}</label>
                         {otpResendCountdown > 0 ? (
                           <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontWeight: 600 }}>
-                            Gửi lại sau ({otpResendCountdown}s)
+                            {tr(`Gửi lại sau (${otpResendCountdown}s)`, `Resend in (${otpResendCountdown}s)`)}
                           </span>
                         ) : (
                           <button
@@ -3147,7 +3188,7 @@ export default function SettingsPage({
                             }}
                           >
                             <RefreshCw size={11} className={isSendingOtp ? 'spin' : ''} />
-                            <span>{isSendingOtp ? 'Đang gửi...' : 'Gửi lại mã'}</span>
+                            <span>{isSendingOtp ? tr("Đang gửi...", "Sending...") : tr("Gửi lại mã", "Resend code")}</span>
                           </button>
                         )}
                       </div>
@@ -3158,10 +3199,11 @@ export default function SettingsPage({
                         maxLength={6}
                         className="form-input"
                         value={passwordOtp}
+                        aria-label={tr("Mã OTP (6 chữ số)", "Verification code (6 digits)")}
                         onChange={(e) => {
                           const val = e.target.value.replace(/\D/g, '').slice(0, 6);
                           setPasswordOtp(val);
-                          if (passwordError) setPasswordError('');
+                          if (passwordError) setPasswordError(null);
                         }}
                         placeholder="••••••"
                         style={{
@@ -3175,24 +3217,26 @@ export default function SettingsPage({
                     </div>
 
                     <div className="form-group">
-                      <label className="form-label">Mật khẩu mới</label>
+                      <label className="form-label">{tr("Mật khẩu mới", "New password")}</label>
                       <input
                         type="password"
                         className="form-input"
                         value={newPassword}
+                        aria-label={tr("Mật khẩu mới", "New password")}
                         onChange={(e) => setNewPassword(e.target.value)}
-                        placeholder="Nhập mật khẩu mới (tối thiểu 8 ký tự)"
+                        placeholder={tr("Nhập mật khẩu mới (tối thiểu 8 ký tự)", "Enter a new password (at least 8 characters)")}
                       />
                     </div>
 
                     <div className="form-group">
-                      <label className="form-label">Xác nhận mật khẩu mới</label>
+                      <label className="form-label">{tr("Xác nhận mật khẩu mới", "Confirm new password")}</label>
                       <input
                         type="password"
                         className="form-input"
                         value={confirmPassword}
+                        aria-label={tr("Xác nhận mật khẩu mới", "Confirm new password")}
                         onChange={(e) => setConfirmPassword(e.target.value)}
-                        placeholder="Nhập lại mật khẩu mới"
+                        placeholder={tr("Nhập lại mật khẩu mới", "Re-enter your new password")}
                       />
                     </div>
                   </>
@@ -3201,7 +3245,7 @@ export default function SettingsPage({
                   <>
                     <div className="form-group">
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                        <label className="form-label" style={{ margin: 0 }}>Mật khẩu hiện tại</label>
+                        <label className="form-label" style={{ margin: 0 }}>{tr("Mật khẩu hiện tại", "Current password")}</label>
                         <button
                           type="button"
                           onClick={handleStartForgotPasswordOtp}
@@ -3217,38 +3261,41 @@ export default function SettingsPage({
                             textDecoration: 'underline',
                           }}
                         >
-                          {isSendingOtp ? 'Đang gửi mã OTP...' : 'Bạn quên mật khẩu?'}
+                          {isSendingOtp ? tr("Đang gửi mã OTP...", "Sending code...") : tr("Bạn quên mật khẩu?", "Forgot your password?")}
                         </button>
                       </div>
                       <input
                         type="password"
                         className="form-input"
                         value={currentPassword}
+                        aria-label={tr("Mật khẩu hiện tại", "Current password")}
                         onChange={(e) => setCurrentPassword(e.target.value)}
-                        placeholder="Nhập mật khẩu hiện tại"
+                        placeholder={tr("Nhập mật khẩu hiện tại", "Enter your current password")}
                         autoFocus
                       />
                     </div>
 
                     <div className="form-group">
-                      <label className="form-label">Mật khẩu mới</label>
+                      <label className="form-label">{tr("Mật khẩu mới", "New password")}</label>
                       <input
                         type="password"
                         className="form-input"
                         value={newPassword}
+                        aria-label={tr("Mật khẩu mới", "New password")}
                         onChange={(e) => setNewPassword(e.target.value)}
-                        placeholder="Nhập mật khẩu mới"
+                        placeholder={tr("Nhập mật khẩu mới", "Enter your new password")}
                       />
                     </div>
 
                     <div className="form-group">
-                      <label className="form-label">Xác nhận mật khẩu mới</label>
+                      <label className="form-label">{tr("Xác nhận mật khẩu mới", "Confirm new password")}</label>
                       <input
                         type="password"
                         className="form-input"
                         value={confirmPassword}
+                        aria-label={tr("Xác nhận mật khẩu mới", "Confirm new password")}
                         onChange={(e) => setConfirmPassword(e.target.value)}
-                        placeholder="Nhập lại mật khẩu mới"
+                        placeholder={tr("Nhập lại mật khẩu mới", "Re-enter your new password")}
                       />
                     </div>
                   </>
@@ -3261,7 +3308,7 @@ export default function SettingsPage({
                   className="btn-secondary"
                   onClick={() => setIsPasswordModalOpen(false)}
                 >
-                  Đóng
+                  {t('common.close')}
                 </button>
                 <button
                   type="submit"
@@ -3269,10 +3316,10 @@ export default function SettingsPage({
                   disabled={isChangingPassword || isSendingOtp || (passwordModalMode === 'otp' && passwordOtp.length < 6)}
                 >
                   {isChangingPassword
-                    ? 'Đang xử lý...'
+                    ? tr("Đang xử lý...", "Processing...")
                     : passwordModalMode === 'otp'
-                    ? 'Xác nhận đặt lại mật khẩu'
-                    : 'Xác nhận đổi mật khẩu'}
+                    ? tr("Xác nhận đặt lại mật khẩu", "Confirm password reset")
+                    : tr("Xác nhận đổi mật khẩu", "Confirm password change")}
                 </button>
               </div>
             </form>
@@ -3294,12 +3341,13 @@ export default function SettingsPage({
             <div className="password-modal-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <KeyRound size={18} style={{ color: 'var(--primary)' }} />
-                <h3 style={{ fontSize: '1.05rem', fontWeight: 600, margin: 0 }}>Tạo tên người dùng &amp; Mật khẩu tài khoản</h3>
+                <h3 style={{ fontSize: '1.05rem', fontWeight: 600, margin: 0 }}>{tr("Tạo tên người dùng & Mật khẩu tài khoản", "Create a username and password")}</h3>
               </div>
               <button
                 type="button"
                 className="close-btn"
                 onClick={() => setIsGoogleSetupModalOpen(false)}
+                aria-label={t('common.close')}
               >
                 <X size={18} />
               </button>
@@ -3308,60 +3356,64 @@ export default function SettingsPage({
             <form onSubmit={handleGoogleSetupSubmit}>
               <div style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div style={{ fontSize: '0.84rem', color: 'var(--text-muted)', lineHeight: 1.5, background: 'var(--primary-bg)', padding: '10px 14px', borderRadius: 8, border: '1px solid color-mix(in srgb, var(--primary) 20%, transparent)' }}>
-                  Tài khoản của bạn hiện đang đăng nhập qua <strong>Google</strong> nên chưa có mật khẩu cá nhân. Vui lòng đặt tên người dùng và mật khẩu để có thể đổi mật khẩu và đăng nhập trực tiếp bất cứ lúc nào!
+                  {tr("Tài khoản của bạn hiện đang đăng nhập qua ", "You currently sign in with ")}<strong>Google</strong>{tr(" nên chưa có mật khẩu cá nhân. Vui lòng đặt tên người dùng và mật khẩu để có thể đổi mật khẩu và đăng nhập trực tiếp bất cứ lúc nào!", ". Set a username and password so you can also sign in directly and change your password at any time.")}
                 </div>
 
                 {setupError && (
-                  <div className="password-alert error">{setupError}</div>
+                  <div className="password-alert error">{setupError(isEnglish)}</div>
                 )}
                 {setupSuccess && (
-                  <div className="password-alert success">Tạo tài khoản và mật khẩu thành công!</div>
+                  <div className="password-alert success">{tr("Tạo tài khoản và mật khẩu thành công!", "Username and password created!")}</div>
                 )}
 
                 <div className="form-group">
-                  <label className="form-label">Email tài khoản</label>
+                  <label className="form-label">{tr("Email tài khoản", "Account email")}</label>
                   <input
                     type="text"
                     className="form-input"
                     value={currentUser?.email || settings.email}
+                    aria-label={tr("Email tài khoản", "Account email")}
                     disabled
                     style={{ opacity: 0.7, cursor: 'not-allowed', background: 'var(--border-light)' }}
                   />
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Tên người dùng / Họ và tên *</label>
+                  <label className="form-label">{tr("Tên người dùng / Họ và tên *", "Username / Full name *")}</label>
                   <input
                     type="text"
                     className="form-input"
                     value={setupUsername}
+                    aria-label={tr("Tên người dùng / Họ và tên", "Username / Full name")}
                     onChange={(e) => setSetupUsername(e.target.value)}
-                    placeholder="Nhập tên người dùng hoặc họ tên"
+                    placeholder={tr("Nhập tên người dùng hoặc họ tên", "Enter your username or full name")}
                     autoFocus
                     required
                   />
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Mật khẩu mới * (tối thiểu 8 ký tự)</label>
+                  <label className="form-label">{tr("Mật khẩu mới * (tối thiểu 8 ký tự)", "New password * (at least 8 characters)")}</label>
                   <input
                     type="password"
                     className="form-input"
                     value={setupPassword}
+                    aria-label={tr("Mật khẩu mới", "New password")}
                     onChange={(e) => setSetupPassword(e.target.value)}
-                    placeholder="Nhập mật khẩu mới"
+                    placeholder={tr("Nhập mật khẩu mới", "Enter your new password")}
                     required
                   />
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Xác nhận mật khẩu mới *</label>
+                  <label className="form-label">{tr("Xác nhận mật khẩu mới *", "Confirm new password *")}</label>
                   <input
                     type="password"
                     className="form-input"
                     value={setupConfirmPassword}
+                    aria-label={tr("Xác nhận mật khẩu mới", "Confirm new password")}
                     onChange={(e) => setSetupConfirmPassword(e.target.value)}
-                    placeholder="Nhập lại mật khẩu mới"
+                    placeholder={tr("Nhập lại mật khẩu mới", "Re-enter your new password")}
                     required
                   />
                 </div>
@@ -3373,10 +3425,10 @@ export default function SettingsPage({
                   className="btn-secondary"
                   onClick={() => setIsGoogleSetupModalOpen(false)}
                 >
-                  Đóng
+                  {t('common.close')}
                 </button>
                 <button type="submit" className="btn-primary-save" disabled={isSubmittingSetup}>
-                  {isSubmittingSetup ? 'Đang lưu...' : 'Tạo tài khoản & Mật khẩu'}
+                  {isSubmittingSetup ? tr("Đang lưu...", "Saving...") : tr("Tạo tài khoản & Mật khẩu", "Create username and password")}
                 </button>
               </div>
             </form>
@@ -3407,13 +3459,14 @@ export default function SettingsPage({
             <div className="settings-modal-header">
               <div className="settings-modal-title-group">
                 <Sparkles size={18} style={{ color: 'var(--primary)' }} />
-                <h3 className="settings-modal-title">Thêm khung giờ mới</h3>
+                <h3 className="settings-modal-title">{tr("Thêm khung giờ mới", "Add a time slot")}</h3>
               </div>
               <button
                 type="button"
                 className="close-btn"
                 onClick={() => setIsAddSlotModalOpen(false)}
-                title="Đóng"
+                aria-label={t('common.close')}
+                title={t('common.close')}
               >
                 <X size={18} />
               </button>
@@ -3422,26 +3475,27 @@ export default function SettingsPage({
             <form onSubmit={handleConfirmAddSlot}>
               <div className="settings-modal-body">
                 {addSlotError && (
-                  <div className="password-alert error">{addSlotError}</div>
+                  <div className="password-alert error">{addSlotError(isEnglish)}</div>
                 )}
 
                 <div className="form-group">
-                  <label className="form-label" style={{ fontWeight: 600 }}>Tên khung giờ</label>
+                  <label className="form-label" style={{ fontWeight: 600 }}>{t('settings.slots.slotName')}</label>
                   <input
                     type="text"
                     className="form-input"
                     value={newSlotName}
+                    aria-label={t('settings.slots.slotName')}
                     onChange={(e) => {
                       setNewSlotName(e.target.value);
-                      if (addSlotError) setAddSlotError('');
+                      if (addSlotError) setAddSlotError(null);
                     }}
-                    placeholder="VD: Tiết 5, Ca sáng, Học thêm..."
+                    placeholder={tr("VD: Tiết 5, Ca sáng, Học thêm...", "e.g., Period 5, Morning shift, Tutoring...")}
                     autoFocus
                   />
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label" style={{ fontWeight: 600 }}>Bắt đầu – Kết thúc</label>
+                  <label className="form-label" style={{ fontWeight: 600 }}>{t('settings.slots.startEnd')}</label>
                   <div className="slot-time-range-row">
                     <div className="slot-time-pill" style={{ height: 38 }}>
                       <HoverSelect
@@ -3451,9 +3505,9 @@ export default function SettingsPage({
                           const nextStart = clampStartTime(e.target.value);
                           setNewSlotStart(nextStart);
                           setNewSlotEnd((curEnd) => ensureValidEndTime(nextStart, curEnd, 50));
-                          setAddSlotError('');
+                          setAddSlotError(null);
                         }}
-                        aria-label="Giờ bắt đầu"
+                        aria-label={tr("Giờ bắt đầu", "Start time")}
                       >
                         {filterStartTimeOptions(getTimeOptions(newSlotStart)).map((t) => (
                           <option key={t} value={t}>{t}</option>
@@ -3467,9 +3521,9 @@ export default function SettingsPage({
                         value={newSlotEnd}
                         onChange={(e) => {
                           setNewSlotEnd(e.target.value);
-                          setAddSlotError('');
+                          setAddSlotError(null);
                         }}
-                        aria-label="Giờ kết thúc"
+                        aria-label={tr("Giờ kết thúc", "End time")}
                       >
                         {filterEndTimeOptions(getTimeOptions(newSlotEnd), newSlotStart, newSlotEnd).map((t) => (
                           <option key={t} value={t}>{t}</option>
@@ -3480,32 +3534,33 @@ export default function SettingsPage({
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label" style={{ fontWeight: 600 }}>Nhóm của tôi (Loại khung giờ)</label>
+                  <label className="form-label" style={{ fontWeight: 600 }}>{tr("Nhóm của tôi (Loại khung giờ)", "Time slot category")}</label>
                   <HoverSelect
                     className="form-select"
                     value={newSlotCategory || (categories[0]?.name || 'Học tập')}
                     onChange={(e) => setNewSlotCategory(e.target.value)}
-                    aria-label="Chọn danh mục"
+                    aria-label={tr("Chọn danh mục", "Choose a category")}
                   >
                     {(categories.length > 0
                       ? categories.map((cat) => cat.name)
-                      : ['Học tập', 'Công việc', 'Sức khỏe', 'Giải trí']
+                      : FALLBACK_SLOT_CATEGORIES.map(({ value }) => value)
                     ).map((catName) => (
                       <option key={catName} value={catName}>
-                        {catName}
+                        {localizeBuiltInCategory(catName, isEnglish)}
                       </option>
                     ))}
                   </HoverSelect>
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label" style={{ fontWeight: 600 }}>Ghi chú:</label>
+                  <label className="form-label" style={{ fontWeight: 600 }}>{t('settings.slots.noteLabel')}</label>
                   <input
                     type="text"
                     className="form-input"
                     value={newSlotNote}
+                    aria-label={tr("Ghi chú", "Note")}
                     onChange={(e) => setNewSlotNote(e.target.value)}
-                    placeholder="VD: Đi học - tiết 5, Học lập trình Java..."
+                    placeholder={tr("VD: Đi học - tiết 5, Học lập trình Java...", "e.g., Class – Period 5, Java programming...")}
                   />
                 </div>
               </div>
@@ -3516,14 +3571,14 @@ export default function SettingsPage({
                   className="btn-modal-cancel"
                   onClick={() => setIsAddSlotModalOpen(false)}
                 >
-                  Hủy bỏ
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="submit"
                   className="btn-modal-confirm"
                 >
                   <Plus size={15} />
-                  <span>Thêm khung giờ</span>
+                  <span>{t('settings.slots.addSlot')}</span>
                 </button>
               </div>
             </form>
@@ -3547,7 +3602,7 @@ export default function SettingsPage({
                 <Mail size={18} style={{ color: 'var(--primary)' }} />
                 <h3 style={{ fontSize: '1.05rem', fontWeight: 600, margin: 0 }}>{t('settings.verifyEmail.title')}</h3>
               </div>
-              <button type="button" className="close-btn" onClick={() => setIsVerifyEmailModalOpen(false)}>
+              <button type="button" className="close-btn" aria-label={t('common.close')} onClick={() => setIsVerifyEmailModalOpen(false)}>
                 <X size={18} />
               </button>
             </div>
@@ -3560,10 +3615,10 @@ export default function SettingsPage({
 
                 {verifyEmailInfo && (
                   <div style={{ padding: '10px 14px', borderRadius: 8, background: 'rgba(59, 130, 246, 0.08)', border: '1px solid rgba(59, 130, 246, 0.25)', fontSize: '0.82rem', color: 'var(--text-2)' }}>
-                    {verifyEmailInfo}
+                    {verifyEmailInfo(isEnglish)}
                   </div>
                 )}
-                {verifyEmailError && <div className="password-alert error">{verifyEmailError}</div>}
+                {verifyEmailError && <div className="password-alert error">{verifyEmailError(isEnglish)}</div>}
                 {verifyEmailSuccess && <div className="password-alert success">{t('settings.verifyEmail.success')}</div>}
 
                 <div className="form-group">
@@ -3592,9 +3647,10 @@ export default function SettingsPage({
                     maxLength={6}
                     className="form-input"
                     value={verifyEmailOtp}
+                    aria-label={t('settings.verifyEmail.otpLabel')}
                     onChange={(e) => {
                       setVerifyEmailOtp(e.target.value.replace(/\D/g, '').slice(0, 6));
-                      if (verifyEmailError) setVerifyEmailError('');
+                      if (verifyEmailError) setVerifyEmailError(null);
                     }}
                     placeholder="••••••"
                     style={{ letterSpacing: '6px', textAlign: 'center', fontSize: '1.15rem', fontWeight: 700 }}
@@ -3641,6 +3697,7 @@ export default function SettingsPage({
                 type="button"
                 className="close-btn"
                 onClick={() => setIsUnsavedTabModalOpen(false)}
+                aria-label={t('common.close')}
                 title={t('common.close')}
               >
                 <X size={18} />

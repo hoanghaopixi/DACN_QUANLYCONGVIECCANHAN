@@ -1,5 +1,7 @@
 import { Clock, Sparkles, Calendar } from 'lucide-react';
+import { useLanguage } from '../i18n/LanguageContext';
 import { TimeBlock, Priority } from '../types';
+import { isEnglishActive } from '../i18n/locale';
 
 interface CurrentTaskWidgetProps {
   timeBlocks: TimeBlock[];
@@ -7,11 +9,11 @@ interface CurrentTaskWidgetProps {
 }
 
 // Hàm lấy thông tin màu sắc và nhãn theo mức độ khẩn cấp
-export const getPriorityTheme = (priority?: Priority | string) => {
+export const getPriorityTheme = (priority?: Priority | string, isEnglish = isEnglishActive()) => {
   switch (priority) {
     case 'URGENT':
       return {
-        label: 'Khẩn cấp',
+        label: isEnglish ? 'Urgent' : 'Khẩn cấp',
         bgLight: '#FEF2F2',
         borderLight: '#FCA5A5',
         textLight: '#991B1B',
@@ -22,7 +24,7 @@ export const getPriorityTheme = (priority?: Priority | string) => {
       };
     case 'HIGH':
       return {
-        label: 'Ưu tiên cao',
+        label: isEnglish ? 'High' : 'Ưu tiên cao',
         bgLight: '#FFF7ED',
         borderLight: '#FDBA74',
         textLight: '#9A3412',
@@ -33,7 +35,7 @@ export const getPriorityTheme = (priority?: Priority | string) => {
       };
     case 'MEDIUM':
       return {
-        label: 'Trung bình',
+        label: isEnglish ? 'Medium' : 'Trung bình',
         bgLight: '#FFFBEB',
         borderLight: '#FCD34D',
         textLight: '#92400E',
@@ -44,7 +46,7 @@ export const getPriorityTheme = (priority?: Priority | string) => {
       };
     case 'LOW':
       return {
-        label: 'Thấp',
+        label: isEnglish ? 'Low' : 'Thấp',
         bgLight: '#F0FDF4',
         borderLight: '#86EFAC',
         textLight: '#166534',
@@ -55,7 +57,7 @@ export const getPriorityTheme = (priority?: Priority | string) => {
       };
     default:
       return {
-        label: 'Trung bình',
+        label: isEnglish ? 'Medium' : 'Trung bình',
         bgLight: '#FFFBEB',
         borderLight: '#FCD34D',
         textLight: '#92400E',
@@ -77,6 +79,8 @@ const formatTimeOnly = (isoString: string) => {
 };
 
 export default function CurrentTaskWidget({ timeBlocks, onSelectTask }: CurrentTaskWidgetProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const now = new Date();
   const nowTime = now.getTime();
   const currentYMD = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -118,7 +122,7 @@ export default function CurrentTaskWidget({ timeBlocks, onSelectTask }: CurrentT
   // TRƯỜNG HỢP 1: CÓ CÔNG VIỆC HIỆN TẠI
   // =========================================================================
   if (currentTask) {
-    const currentTheme = getPriorityTheme(currentTask.priority);
+    const currentTheme = getPriorityTheme(currentTask.priority, isEnglish);
     const nextTask = upcomingTasks[0];
     const timeRangeStr = `${formatTimeOnly(currentTask.startTime)} – ${formatTimeOnly(currentTask.endTime)}`;
 
@@ -134,10 +138,10 @@ export default function CurrentTaskWidget({ timeBlocks, onSelectTask }: CurrentT
             color: currentTheme.textLight,
           }}
           onClick={() => onSelectTask?.(currentTask)}
-          title={`Đang diễn ra: ${currentTask.title} (${timeRangeStr}) · Nhấp để xem chi tiết`}
+          title={tr(`Đang diễn ra: ${currentTask.title} (${timeRangeStr}) · Nhấp để xem chi tiết`, `In progress: ${currentTask.title} (${timeRangeStr}) · Click for details`)}
         >
           <span className="compact-pulse-dot" style={{ backgroundColor: currentTheme.dotColor }} />
-          <span className="compact-pill-tag">ĐANG DIỄN RA:</span>
+          <span className="compact-pill-tag">{tr("ĐANG DIỄN RA:", "IN PROGRESS:")}</span>
           <span className="compact-pill-name">{currentTask.title}</span>
           <span className="compact-pill-time">
             <Clock size={11} style={{ marginRight: 3, verticalAlign: '-1px' }} />
@@ -150,9 +154,9 @@ export default function CurrentTaskWidget({ timeBlocks, onSelectTask }: CurrentT
             type="button"
             className="compact-next-chip"
             onClick={() => onSelectTask?.(nextTask)}
-            title={`Việc kế tiếp: ${nextTask.title} (${formatTimeOnly(nextTask.startTime)})`}
+            title={tr(`Việc kế tiếp: ${nextTask.title} (${formatTimeOnly(nextTask.startTime)})`, `Next task: ${nextTask.title} (${formatTimeOnly(nextTask.startTime)})`)}
           >
-            <span className="compact-next-label">Kế tiếp:</span>
+            <span className="compact-next-label">{tr("Kế tiếp:", "Next:")}</span>
             <span className="compact-next-title">{nextTask.title}</span>
             <span className="compact-next-time">{formatTimeOnly(nextTask.startTime)}</span>
           </button>
@@ -172,12 +176,12 @@ export default function CurrentTaskWidget({ timeBlocks, onSelectTask }: CurrentT
         <div className="compact-chips-wrap">
           <div className="compact-upcoming-label">
             <Sparkles size={13} className="sparkle-icon" />
-            <span>Sắp tới:</span>
+            <span>{tr("Sắp tới:", "Upcoming:")}</span>
           </div>
 
           <div className="compact-chips-list">
             {upcomingSlice.map((task) => {
-              const taskTheme = getPriorityTheme(task.priority);
+              const taskTheme = getPriorityTheme(task.priority, isEnglish);
               const timeStr = `${formatTimeOnly(task.startTime)}–${formatTimeOnly(task.endTime)}`;
 
               return (
@@ -192,7 +196,7 @@ export default function CurrentTaskWidget({ timeBlocks, onSelectTask }: CurrentT
                     color: taskTheme.textLight,
                   }}
                   onClick={() => onSelectTask?.(task)}
-                  title={`Công việc sắp tới: ${task.title} (${timeStr}) · Mức độ: ${taskTheme.label}`}
+                  title={tr(`Công việc sắp tới: ${task.title} (${timeStr}) · Mức độ: ${taskTheme.label}`, `Upcoming task: ${task.title} (${timeStr}) · Priority: ${taskTheme.label}`)}
                 >
                   <span className="compact-chip-dot" style={{ backgroundColor: taskTheme.dotColor }} />
                   <span className="compact-chip-time">{formatTimeOnly(task.startTime)}</span>
@@ -205,7 +209,7 @@ export default function CurrentTaskWidget({ timeBlocks, onSelectTask }: CurrentT
       ) : (
         <div className="compact-all-clear">
           <Calendar size={13} style={{ opacity: 0.7 }} />
-          <span>Hôm nay không còn việc nào sắp tới !</span>
+          <span>{tr("Hôm nay không còn việc nào sắp tới !", "No more tasks scheduled today.")}</span>
         </div>
       )}
     </div>

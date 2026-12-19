@@ -1,8 +1,10 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useLanguage } from '../i18n/LanguageContext';
+import { authErrorFeedback, authFeedback, authText, type AuthFeedback } from '../utils/authValidation';
+import React, { useState, useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { KeyRound, X, Eye, EyeOff, Loader2, ShieldCheck } from 'lucide-react';
 import { authService, AuthResponse } from '../services/authService';
-import { formatAuthErrorMessage, validatePassword } from '../utils/authValidation';
+import { validatePassword } from '../utils/authValidation';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 
 interface GoogleAccountLinkModalProps {
@@ -16,8 +18,11 @@ export default function GoogleAccountLinkModal({
   isOpen,
   onClose,
   onSuccess,
-  purposeMessage = 'Bạn đang đăng nhập bằng Google nên chưa có mật khẩu SmartTask để khóa và mở khóa lịch trình riêng tư. Hãy tạo mật khẩu liên kết với tài khoản Google này để tiếp tục.',
+  purposeMessage,
 }: GoogleAccountLinkModalProps) {
+  const { isEnglish } = useLanguage();
+  const inputId = useId();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 200);
   const currentUser = authService.getCurrentUser();
 
@@ -25,7 +30,8 @@ export default function GoogleAccountLinkModal({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
-  const [error, setError] = useState('');
+  const [errorFeedback, setError] = useState<AuthFeedback | null>(null);
+  const error = errorFeedback?.();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const backdropMouseDownRef = useRef(false);
 
@@ -35,7 +41,7 @@ export default function GoogleAccountLinkModal({
       setConfirmPassword('');
       setShowPassword(false);
       setShowConfirm(false);
-      setError('');
+      setError(null);
       setIsSubmitting(false);
       backdropMouseDownRef.current = false;
     }
@@ -57,21 +63,21 @@ export default function GoogleAccountLinkModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    setError('');
+    setError(null);
 
     if (password.length < 8) {
-      setError('Mật khẩu phải có từ 8 đến 50 ký tự.');
+      setError(() => authFeedback('Mật khẩu phải có từ 8 đến 50 ký tự.', 'Your password must be 8 to 50 characters long.'));
       return;
     }
 
     const passCheck = validatePassword(password);
     if (!passCheck.isValid) {
-      setError(passCheck.message || 'Mật khẩu phải có từ 8 đến 50 ký tự.');
+      setError(() => () => passCheck.message || authText('Mật khẩu phải có từ 8 đến 50 ký tự.', 'Your password must be 8 to 50 characters long.'));
       return;
     }
 
     if (password !== confirmPassword) {
-      setError('Xác nhận mật khẩu không khớp.');
+      setError(() => authFeedback('Xác nhận mật khẩu không khớp.', 'The passwords do not match.'));
       return;
     }
 
@@ -87,7 +93,7 @@ export default function GoogleAccountLinkModal({
       });
       await onSuccess(updatedUser);
     } catch (err: any) {
-      setError(formatAuthErrorMessage(err));
+      setError(() => authErrorFeedback(err));
     } finally {
       setIsSubmitting(false);
     }
@@ -130,7 +136,7 @@ export default function GoogleAccountLinkModal({
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <KeyRound size={18} style={{ color: 'var(--primary)' }} />
             <h3 style={{ fontSize: '1.02rem', fontWeight: 700, margin: 0 }}>
-              Tạo tài khoản SmartTask liên kết Google
+              {tr('Tạo tài khoản SmartTask liên kết Google', 'Create a SmartTask account linked to Google')}
             </h3>
           </div>
           <button
@@ -138,7 +144,7 @@ export default function GoogleAccountLinkModal({
             className="close-btn"
             disabled={isSubmitting}
             onClick={onClose}
-            aria-label="Đóng"
+            aria-label={tr('Đóng', 'Close')}
           >
             <X size={18} />
           </button>
@@ -161,14 +167,15 @@ export default function GoogleAccountLinkModal({
               }}
             >
               <ShieldCheck size={16} style={{ color: 'var(--primary)', flexShrink: 0, marginTop: 2 }} />
-              <span>{purposeMessage}</span>
+              <span>{purposeMessage ?? tr('Bạn đang đăng nhập bằng Google nên chưa có mật khẩu SmartTask để khóa và mở khóa lịch trình riêng tư. Hãy tạo mật khẩu liên kết với tài khoản Google này để tiếp tục.', 'You signed in with Google and don’t yet have a SmartTask password to lock or unlock private schedules. Create a password linked to this Google account to continue.')}</span>
             </div>
 
             {error && <div className="password-alert error">{error}</div>}
 
             <div className="form-group">
-              <label className="form-label">Email Google đang liên kết - sẽ dùng để tạo tài khoản SmartTask!</label>
+              <label htmlFor={`${inputId}-email`} className="form-label">{tr('Email Google đang liên kết - sẽ dùng để tạo tài khoản SmartTask!', 'Linked Google email (used to create your SmartTask account)')}</label>
               <input
+                id={`${inputId}-email`}
                 type="text"
                 className="form-input"
                 value={currentUser?.email || ''}
@@ -178,14 +185,15 @@ export default function GoogleAccountLinkModal({
             </div>
 
             <div className="form-group">
-              <label className="form-label">Mật khẩu SmartTask * (từ 8 đến 50 ký tự)</label>
+              <label htmlFor={`${inputId}-password`} className="form-label">{tr('Mật khẩu SmartTask * (từ 8 đến 50 ký tự)', 'SmartTask password * (8 to 50 characters)')}</label>
               <div style={{ position: 'relative' }}>
                 <input
+                  id={`${inputId}-password`}
                   type={showPassword ? 'text' : 'password'}
                   className="form-input"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Tạo mật khẩu dùng để khóa/mở lịch trình"
+                  placeholder={tr('Tạo mật khẩu dùng để khóa/mở lịch trình', 'Create a password to lock or unlock your schedule')}
                   maxLength={50}
                   autoFocus
                   disabled={isSubmitting}
@@ -196,6 +204,7 @@ export default function GoogleAccountLinkModal({
                   type="button"
                   tabIndex={-1}
                   onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? tr('Ẩn mật khẩu', 'Hide password') : tr('Hiện mật khẩu', 'Show password')}
                   style={{
                     position: 'absolute',
                     right: 8,
@@ -215,14 +224,15 @@ export default function GoogleAccountLinkModal({
             </div>
 
             <div className="form-group">
-              <label className="form-label">Xác nhận mật khẩu *</label>
+              <label htmlFor={`${inputId}-confirm`} className="form-label">{tr('Xác nhận mật khẩu *', 'Confirm password *')}</label>
               <div style={{ position: 'relative' }}>
                 <input
+                  id={`${inputId}-confirm`}
                   type={showConfirm ? 'text' : 'password'}
                   className="form-input"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Nhập lại mật khẩu"
+                  placeholder={tr('Nhập lại mật khẩu', 'Re-enter your password')}
                   maxLength={50}
                   disabled={isSubmitting}
                   required
@@ -232,6 +242,7 @@ export default function GoogleAccountLinkModal({
                   type="button"
                   tabIndex={-1}
                   onClick={() => setShowConfirm((prev) => !prev)}
+                  aria-label={showConfirm ? tr('Ẩn mật khẩu', 'Hide password') : tr('Hiện mật khẩu', 'Show password')}
                   style={{
                     position: 'absolute',
                     right: 8,
@@ -258,7 +269,7 @@ export default function GoogleAccountLinkModal({
               disabled={isSubmitting}
               onClick={onClose}
             >
-              Hủy
+              {tr('Hủy', 'Cancel')}
             </button>
             <button
               type="submit"
@@ -267,7 +278,7 @@ export default function GoogleAccountLinkModal({
               style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
             >
               {isSubmitting && <Loader2 size={14} className="animate-spin" />}
-              <span>{isSubmitting ? 'Đang liên kết...' : 'Tạo tài khoản & Tiếp tục'}</span>
+              <span>{isSubmitting ? tr('Đang liên kết...', 'Linking...') : tr('Tạo tài khoản & Tiếp tục', 'Create account and continue')}</span>
             </button>
           </div>
         </form>

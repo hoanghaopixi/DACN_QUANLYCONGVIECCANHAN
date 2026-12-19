@@ -11,4 +11,5 @@ public interface MediaHistoryRepository extends JpaRepository<LichSuMedia, Long>
     List<LichSuMedia> findByUserIdOrderByCreatedAtDesc(Long userId);
     List<LichSuMedia> findByUserIdAndMediaTypeOrderByCreatedAtDesc(Long userId, String mediaType);
     List<LichSuMedia> findByUserIdAndMediaTypeInOrderByCreatedAtDesc(Long userId, List<String> mediaTypes);
+    List<LichSuMedia> findTop30ByOrderByCreatedAtDesc();
 }

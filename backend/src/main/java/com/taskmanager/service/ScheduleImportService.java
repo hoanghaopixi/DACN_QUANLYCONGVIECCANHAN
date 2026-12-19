@@ -13,6 +13,7 @@ import com.taskmanager.repository.TaskRepository;
 import com.taskmanager.repository.TimeBlockRepository;
 import com.taskmanager.repository.UserPreferenceRepository;
 import com.taskmanager.repository.WorkspaceRepository;
+import com.taskmanager.util.RequestLanguageResolver;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.FormulaEvaluator;
 import org.apache.poi.ss.usermodel.Workbook;
@@ -99,6 +100,8 @@ public class ScheduleImportService {
         if (userPrompt != null && userPrompt.trim().length() > 4000) {
             throw new IllegalArgumentException("Ghi chú bổ sung không được vượt quá 4.000 ký tự.");
         }
+        CaiDatNguoiDung pref = userPreferences != null ? userPreferences.findByUserId(userId).orElse(null) : null;
+        boolean isEnglish = RequestLanguageResolver.resolveIsEnglish(null, pref);
         if (files == null || files.isEmpty()) throw new IllegalArgumentException("Vui lòng chọn hoặc dán ảnh thời khóa biểu.");
         if (!gemini.isConfigured()) {
             throw new IllegalArgumentException("Trợ lý AI hiện chưa sẵn sàng. Vui lòng thử lại sau ít phút.");
@@ -146,7 +149,7 @@ public class ScheduleImportService {
                 if (userPrompt != null && !userPrompt.isBlank()) {
                     instruction += "\n\nLƯU Ý VÀ QUY TẮC BỔ SUNG TRỰC TIẾP TỪ NGƯỜI DÙNG (ƯU TIÊN CAO NHẤT): \"" + userPrompt.trim() + "\". Hãy áp dụng chính xác các chỉ dẫn này khi trích xuất.";
                 }
-                prompt = extractionPrompt(instruction);
+                prompt = extractionPrompt(instruction, isEnglish);
             } else {
                 if (files.size() != 1) throw new IllegalArgumentException("Hãy đính kèm một tệp DOCX/XLSX/TXT hoặc các ảnh/PDF.");
                 String ext = extension(filenames.get(0));
@@ -165,14 +168,14 @@ public class ScheduleImportService {
                 if (userPrompt != null && !userPrompt.isBlank()) {
                     contentWithNote += "\n\nLƯU Ý VÀ QUY TẮC BỔ SUNG TRỰC TIẾP TỪ NGƯỜI DÙNG (ƯU TIÊN CAO NHẤT): \"" + userPrompt.trim() + "\".";
                 }
-                prompt = extractionPrompt(contentWithNote);
+                prompt = extractionPrompt(contentWithNote, isEnglish);
             }
 
             var response = images.isEmpty()
                     ? gemini.generateScheduleImportJson(prompt)
                     : gemini.generateScheduleImportJson(prompt, images);
             if (response.isEmpty()) throw new IllegalStateException("Gemini không thể trích xuất thời khóa biểu từ tệp. Vui lòng thử lại với ảnh rõ hơn hoặc kiểm tra kết nối AI.");
-            ScheduleImportDto.Preview previewResult = toPreview(response.get().text(), sourceName, userId, response.get().model());
+            ScheduleImportDto.Preview previewResult = toPreview(response.get().text(), sourceName, userId, response.get().model(), isEnglish);
             if (aiMemoryService != null) {
                 aiMemoryService.recordLog(
                         userId,
@@ -203,7 +206,7 @@ public class ScheduleImportService {
         }
     }
 
-    private String extractionPrompt(String source) {
+    private String extractionPrompt(String source, boolean isEnglish) {
         String template = """
                 Bạn là Siêu Trợ lý Trí tuệ Nhân tạo chuyên gia đỉnh cao về Thị giác Máy tính (Computer Vision), OCR Tiếng Việt Đa phương thức và Phân tích Trích xuất Lịch trình Lịch hẹn từ mọi nguồn hình ảnh/tài liệu thực tế.
 
@@ -284,17 +287,21 @@ public class ScheduleImportService {
                 DỮ LIỆU ĐẦU VÀO VÀ HƯỚNG DẪN CỤ THỂ:
                 {{SOURCE}}
                 """;
-        return template
+        String base = template
                 .replace("{{TODAY}}", LocalDate.now(VN).toString())
                 .replace("{{MAX_EVENTS}}", String.valueOf(MAX_EVENTS))
                 .replace("{{SOURCE}}", source != null ? source : "");
+        if (!isEnglish) return base;
+        return base + "\n\nCRITICAL OUTPUT LANGUAGE RULE (ENGLISH UI): The user's interface is in English. You may still read Vietnamese or English dates, abbreviations, and handwriting from the source, MUST KEEP proper names/course codes/locations accurate, and MUST write all extracted `title` and `note` fields in clear, natural English.";
     }
 
-    private ScheduleImportDto.Preview toPreview(String raw, String filename, Long userId, String modelUsed) throws Exception {
+    private ScheduleImportDto.Preview toPreview(String raw, String filename, Long userId, String modelUsed, boolean isEnglish) throws Exception {
         String json = GeminiApiClient.extractJsonString(raw);
         JsonNode events = mapper.readTree(json).path("events");
         if (!events.isArray() || events.isEmpty()) {
-            return new ScheduleImportDto.Preview(List.of(), filename, "Không tìm thấy lịch đủ ngày và giờ để nhập.", modelUsed);
+            return new ScheduleImportDto.Preview(List.of(), filename,
+                    isEnglish ? "No entries with both a date and a time were found." : "Không tìm thấy lịch đủ ngày và giờ để nhập.",
+                    modelUsed);
         }
         List<ScheduleImportDto.Entry> entries = new ArrayList<>();
         int limit = Math.min(events.size(), MAX_EVENTS);
@@ -309,7 +316,9 @@ public class ScheduleImportService {
                 List<ScheduleImportDto.Conflict> conflicts = timeBlocks.findActiveOverlaps(userId, start, end).stream()
                         .map(b -> new ScheduleImportDto.Conflict(
                                 b.getId(),
-                                isBlockLockedOrAiBlocked(b, userId) ? "Lịch trình riêng tư" : b.getTitle(),
+                                isBlockLockedOrAiBlocked(b, userId)
+                                        ? (isEnglish ? "Private schedule" : "Lịch trình riêng tư")
+                                        : b.getTitle(),
                                 b.getStartTime().atZoneSameInstant(VN).toOffsetDateTime().toString(),
                                 b.getEndTime().atZoneSameInstant(VN).toOffsetDateTime().toString()))
                         .toList();
@@ -340,7 +349,10 @@ public class ScheduleImportService {
                     current.note(), current.confidence(), allConflicts, current.categoryType()));
         }
         return new ScheduleImportDto.Preview(entries, filename,
-                entries.isEmpty() ? "Không có mục lịch hợp lệ để nhập." : "Đã trích xuất. Kiểm tra từng mục trước khi lưu.", modelUsed);
+                entries.isEmpty()
+                        ? (isEnglish ? "No valid calendar entries to import." : "Không có mục lịch hợp lệ để nhập.")
+                        : (isEnglish ? "Schedule extracted. Review each entry before saving." : "Đã trích xuất. Kiểm tra từng mục trước khi lưu."),
+                modelUsed);
     }
 
     @Transactional
@@ -407,7 +419,7 @@ public class ScheduleImportService {
             var created = tasks.createTask(userId, TaskDto.builder().workspaceId(request.workspaceId()).title(title)
                     .description(decision.note()).note(decision.note())
                     .categoryType(normalizeImportCategoryType(decision.categoryType())).priority("MEDIUM")
-                    .status("TODO").eisenhowerQuadrant("SCHEDULE").startTime(start).endTime(end)
+                    .status("TODO").eisenhowerQuadrant(null).startTime(start).endTime(end)
                     .estimatedDurationMinutes((int) Math.max(1, Duration.between(start, end).toMinutes()))
                     .isAutoScheduled(false).isLocked(false).build());
             if (created != null && created.getId() != null) {

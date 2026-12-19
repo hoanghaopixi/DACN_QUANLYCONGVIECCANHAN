@@ -1,8 +1,10 @@
+import { useLanguage } from '../i18n/LanguageContext';
+import { authErrorFeedback, authText, type AuthFeedback } from '../utils/authValidation';
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Lock, Eye, EyeOff, X, CheckCircle2, Loader2, KeyRound } from 'lucide-react';
 import { authService } from '../services/authService';
-import { formatAuthErrorMessage, validatePassword } from '../utils/authValidation';
+import { validatePassword } from '../utils/authValidation';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 import GoogleAccountLinkModal from './GoogleAccountLinkModal';
 
@@ -17,10 +19,13 @@ export default function PrivacyPasswordModal({
   onClose,
   onSuccess,
 }: PrivacyPasswordModalProps) {
+  const { isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 200);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [errorFeedback, setError] = useState<AuthFeedback | null>(null);
+  const error = errorFeedback?.();
   const [isLoading, setIsLoading] = useState(false);
   const [showGoogleSetup, setShowGoogleSetup] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -56,7 +61,7 @@ export default function PrivacyPasswordModal({
 
     const validation = validatePassword(password);
     if (!validation.isValid) {
-      setError(validation.message || 'Vui lòng nhập mật khẩu chính xác.');
+      setError(() => () => validation.message || authText('Vui lòng nhập mật khẩu chính xác.', 'Please enter a valid password.'));
       inputRef.current?.focus();
       return;
     }
@@ -69,8 +74,7 @@ export default function PrivacyPasswordModal({
       onClose();
     } catch (err: any) {
       setIsLoading(false);
-      const errorMsg = formatAuthErrorMessage(err);
-      setError(errorMsg);
+      setError(() => authErrorFeedback(err));
       inputRef.current?.focus();
     }
   };
@@ -162,10 +166,10 @@ export default function PrivacyPasswordModal({
                   gap: 6,
                 }}
               >
-                Mở khóa lịch trình riêng tư
+                {tr('Mở khóa lịch trình riêng tư', 'Unlock private schedules')}
               </h3>
               <p style={{ margin: '3px 0 0', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                Bảo vệ thông tin lịch trình bí mật của bạn
+                {tr('Bảo vệ thông tin lịch trình bí mật của bạn', 'Keep your private schedule information secure')}
               </p>
             </div>
           </div>
@@ -173,7 +177,7 @@ export default function PrivacyPasswordModal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Đóng hộp thoại"
+            aria-label={tr('Đóng hộp thoại', 'Close dialog')}
             style={{
               background: 'transparent',
               border: 'none',
@@ -211,7 +215,7 @@ export default function PrivacyPasswordModal({
             }}
           >
             <div style={{ fontSize: '0.82rem', color: 'var(--text)', lineHeight: 1.45 }}>
-              Vui lòng nhập mật khẩu đăng nhập của bạn để hiển thị toàn bộ các lịch trình đang được khóa bảo mật.
+              {tr('Vui lòng nhập mật khẩu đăng nhập của bạn để hiển thị toàn bộ các lịch trình đang được khóa bảo mật.', 'Enter your sign-in password to show all locked schedules.')}
             </div>
           </div>
 
@@ -244,7 +248,7 @@ export default function PrivacyPasswordModal({
                 marginBottom: 7,
               }}
             >
-              Mật khẩu tài khoản
+              {tr('Mật khẩu tài khoản', 'Account password')}
             </label>
             <div style={{ position: 'relative' }}>
               <div
@@ -271,7 +275,7 @@ export default function PrivacyPasswordModal({
                   setPassword(e.target.value);
                   if (error) setError(null);
                 }}
-                placeholder="Nhập mật khẩu của bạn..."
+                placeholder={tr('Nhập mật khẩu của bạn...', 'Enter your password...')}
                 autoComplete="new-password"
                 data-lpignore="true"
                 data-1p-ignore="true"
@@ -300,6 +304,7 @@ export default function PrivacyPasswordModal({
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
+                aria-label={showPassword ? tr('Ẩn mật khẩu', 'Hide password') : tr('Hiện mật khẩu', 'Show password')}
                 tabIndex={-1}
                 style={{
                   position: 'absolute',
@@ -316,7 +321,7 @@ export default function PrivacyPasswordModal({
                   justifyContent: 'center',
                   borderRadius: 6,
                 }}
-                title={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                title={showPassword ? tr('Ẩn mật khẩu', 'Hide password') : tr('Hiện mật khẩu', 'Show password')}
               >
                 {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
               </button>
@@ -340,7 +345,7 @@ export default function PrivacyPasswordModal({
                   cursor: 'pointer',
                 }}
               >
-                Tạo mật khẩu Google
+                {tr('Tạo mật khẩu Google', 'Create a password for your Google-linked account')}
               </button>
             )}
             <button
@@ -361,7 +366,7 @@ export default function PrivacyPasswordModal({
               onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--border-light)')}
               onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
             >
-              Hủy
+              {tr('Hủy', 'Cancel')}
             </button>
             <button
               type="submit"
@@ -385,12 +390,12 @@ export default function PrivacyPasswordModal({
               {isLoading ? (
                 <>
                   <Loader2 size={15} className="spin-animate" />
-                  <span>Đang xác thực...</span>
+                  <span>{tr('Đang xác thực...', 'Verifying...')}</span>
                 </>
               ) : (
                 <>
                   <CheckCircle2 size={15} />
-                  <span>Mở khóa lịch trình</span>
+                  <span>{tr('Mở khóa lịch trình', 'Unlock schedules')}</span>
                 </>
               )}
             </button>

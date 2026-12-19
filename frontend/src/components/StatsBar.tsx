@@ -23,6 +23,10 @@ export default function StatsBar({ stats }: StatsBarProps) {
   const hasFreeHours = typeof stats.freeHours === 'number' && Number.isFinite(stats.freeHours);
   const formattedFreeHours = hasFreeHours ? formatHours(stats.freeHours!, isEnglish) : null;
 
+  const taskUnit = (count: number) => isEnglish && count === 1 ? 'task' : t('stats.tasksUnit');
+  const hourUnit = (hours: string) => isEnglish && hours === '1' ? 'hr' : t('stats.hoursUnit');
+  const slotUnit = isEnglish && stats.freeSlots === 1 ? 'slot' : t('stats.slotsUnit');
+
   return (
     <div className="stats-bar-slim" role="region" aria-label={t('stats.regionLabel')}>
       {/* Thẻ 1: Tiến độ tuần này */}
@@ -34,13 +38,13 @@ export default function StatsBar({ stats }: StatsBarProps) {
           <span className="stat-label-slim">{t('stats.weeklyProgress')}</span>
           <div className="stat-val-row-slim">
             <span className="stat-value-slim">
-              {total > 0 ? `${completed} / ${total} ${t('stats.tasksUnit')}` : `0 ${t('stats.tasksUnit')}`}
+              {total > 0 ? `${completed} / ${total} ${taskUnit(total)}` : `0 ${t('stats.tasksUnit')}`}
             </span>
             {total > 0 && (
               <span className="stat-sub-slim">
                 {remaining === 0
                   ? t('stats.completedAll')
-                  : `${completionPct}% · ${t('stats.remainingPrefix')} ${remaining} ${t('stats.tasksUnit')}`}
+                  : `${completionPct}% · ${t('stats.remainingPrefix')} ${remaining} ${taskUnit(remaining)}`}
               </span>
             )}
           </div>
@@ -55,7 +59,7 @@ export default function StatsBar({ stats }: StatsBarProps) {
         <div className="stat-content-slim">
           <span className="stat-label-slim">{t('stats.scheduledTime')}</span>
           <div className="stat-val-row-slim">
-            <span className="stat-value-slim">{formattedFocusHours} {t('stats.hoursUnit')}</span>
+            <span className="stat-value-slim">{formattedFocusHours} {hourUnit(formattedFocusHours)}</span>
           </div>
         </div>
       </div>
@@ -70,8 +74,8 @@ export default function StatsBar({ stats }: StatsBarProps) {
           <div className="stat-val-row-slim">
             <span className="stat-value-slim">
               {formattedFreeHours !== null
-                ? `${formattedFreeHours} ${t('stats.hoursUnit')}`
-                : `${stats.freeSlots} ${t('stats.slotsUnit')}`}
+                ? `${formattedFreeHours} ${hourUnit(formattedFreeHours)}`
+                : `${stats.freeSlots} ${slotUnit}`}
             </span>
           </div>
         </div>

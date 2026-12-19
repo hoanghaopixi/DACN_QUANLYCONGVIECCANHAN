@@ -221,6 +221,22 @@ public class GeminiApiClient {
     private volatile Set<String> discoveredModels = Set.of();
     private volatile long discoveryCheckedAtMs = 0;
     private volatile boolean discoverySucceeded = false;
+    private volatile boolean groqFallbackEnabled = true;
+
+    public void setRuntimeConfig(boolean groqFallbackEnabled, int maxRpmPerModel) {
+        this.groqFallbackEnabled = groqFallbackEnabled;
+        if (maxRpmPerModel >= 1 && maxRpmPerModel <= 500) {
+            this.maxRequestsPerModelPerMinute = maxRpmPerModel;
+        }
+    }
+
+    public void resetHealthAndRediscover() {
+        healthByModel.clear();
+        requestTimesByModel.clear();
+        discoveryCheckedAtMs = 0;
+        discoverySucceeded = false;
+        log.info("Quan tri vien da dat lai trang thai suc khoe va bo dem cooldown cua cac model AI.");
+    }
 
     public GeminiApiClient(WebClient.Builder webClientBuilder, JsonMapper objectMapper) {
         this.webClient = webClientBuilder.build();
@@ -310,6 +326,7 @@ public class GeminiApiClient {
         result.put("configured", isConfigured());
         result.put("geminiConfigured", isGeminiConfigured());
         result.put("groqConfigured", isGroqConfigured());
+        result.put("groqFallbackEnabled", groqFallbackEnabled);
         result.put("discoverySucceeded", discoverySucceeded);
         result.put("discoveredModelCount", discoveredModels.size());
         result.put("rotationPoolSize", Math.max(1, rotationPoolSize));
@@ -412,7 +429,7 @@ public class GeminiApiClient {
         }
 
         // Tầng dự phòng Groq (OpenAI-compatible) cho mọi tác vụ văn bản khi Gemini hết quota / quá tải
-        if (!requiresVision && isGroqConfigured()) {
+        if (!requiresVision && groqFallbackEnabled && isGroqConfigured()) {
             Optional<GeneratedContent> groqResult = executeGroqFallback(
                     task, systemInstruction, userParts, validator, overallDeadlineAt);
             if (groqResult.isPresent()) {

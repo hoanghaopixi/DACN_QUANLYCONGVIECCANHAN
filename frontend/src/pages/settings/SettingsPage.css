@@ -104,7 +104,7 @@
   flex-shrink: 0;
 }
 
-/* ── Browser-style Horizontal Tabs Bar ── */
+/* ── Pill-style Horizontal Tabs Bar ── */
 .settings-browser-tabs-container {
   padding: 0 36px;
   margin-bottom: 22px;
@@ -115,14 +115,25 @@
 }
 
 .settings-browser-tabs-bar {
-  display: flex;
-  align-items: flex-end;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
   gap: 6px;
-  border-bottom: 1px solid var(--border);
+  max-width: 100%;
+  padding: 5px;
+  border-radius: var(--r-full, 9999px);
+  background: color-mix(in srgb, var(--surface) 58%, var(--border-light));
+  border: 1px solid var(--border);
   overflow-x: auto;
   scrollbar-width: none;
   -ms-overflow-style: none;
-  padding-top: 4px;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+[data-theme='dark'] .settings-browser-tabs-bar {
+  background: rgba(15, 23, 42, 0.48);
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24);
 }
 
 .settings-browser-tabs-bar::-webkit-scrollbar {
@@ -132,47 +143,54 @@
 .browser-tab {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
-  padding: 10px 18px 11px;
+  padding: 9px 18px;
   font-size: 0.88rem;
   font-weight: 500;
   color: var(--text-3);
   background: transparent;
   border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: 10px 10px 0 0;
+  border-radius: var(--r-full, 9999px);
   cursor: pointer;
-  transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    color 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.15s ease;
   position: relative;
   white-space: nowrap;
+  flex-shrink: 0;
   user-select: none;
   outline: none;
 }
 
-.browser-tab:hover {
+.browser-tab:hover:not(.active) {
   color: var(--text);
-  background: var(--surface-hover);
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+}
+
+[data-theme='dark'] .browser-tab:hover:not(.active) {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.browser-tab:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 35%, transparent);
 }
 
 .browser-tab.active {
-  color: var(--text);
+  color: var(--on-primary, #FFFFFF);
   font-weight: 600;
-  background: var(--surface);
-  border-color: var(--border);
-  border-bottom: 1px solid var(--surface);
-  margin-bottom: -1px;
-  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.05);
+  background: var(--primary);
+  border-color: transparent;
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--primary) 32%, transparent);
 }
 
-.browser-tab.active::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 10px;
-  right: 10px;
-  height: 3px;
+[data-theme='dark'] .browser-tab.active {
+  color: var(--on-primary, #17252A);
   background: var(--primary);
-  border-radius: 3px 3px 0 0;
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.28);
 }
 
 .browser-tab-icon {
@@ -189,7 +207,7 @@
 
 .browser-tab.active .browser-tab-icon {
   opacity: 1;
-  color: var(--primary);
+  color: inherit;
   transform: scale(1.06);
 }
 
@@ -278,8 +296,13 @@
     padding: 0 20px 24px;
   }
 
+  .settings-browser-tabs-bar {
+    padding: 4px;
+    gap: 4px;
+  }
+
   .browser-tab {
-    padding: 8px 14px 9px;
+    padding: 7px 14px;
     font-size: 0.82rem;
   }
 }
@@ -1568,10 +1591,10 @@ input:checked+.slider:before {
 
 .preset-bg-check {
   position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 18px;
-  height: 18px;
+  top: 6px;
+  right: 33px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: var(--primary);
   color: var(--on-primary);
@@ -1580,6 +1603,31 @@ input:checked+.slider:before {
   justify-content: center;
   border: 1.5px solid var(--surface);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+  z-index: 2;
+  pointer-events: none;
+}
+
+.preset-bg-delete-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #EF4444;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 3;
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.preset-bg-delete-btn:hover {
+  background: rgba(220, 38, 38, 0.92);
+  color: #FFFFFF;
 }
 
 /* Use one quiet surface per settings section; keep controls separated by rules. */
@@ -2961,15 +3009,22 @@ input:checked+.slider:before {
   border-top-color: rgba(255, 255, 255, 0.72) !important;
 }
 
+.app-layout.has-custom-bg .settings-browser-tabs-bar {
+  background: rgba(241, 245, 249, 0.56) !important;
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  border-color: rgba(255, 255, 255, 0.68) !important;
+}
+
 .app-layout.has-custom-bg .browser-tab.active {
-  background: rgba(248, 250, 252, 0.78) !important;
-  backdrop-filter: blur(16px) saturate(145%);
-  -webkit-backdrop-filter: blur(16px) saturate(145%);
-  border-color: rgba(255, 255, 255, 0.72) !important;
+  background: var(--primary) !important;
+  color: var(--on-primary, #FFFFFF) !important;
+  border-color: transparent !important;
+  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.18);
 }
 
 .app-layout.has-custom-bg .browser-tab:hover:not(.active) {
-  background: rgba(255, 255, 255, 0.42) !important;
+  background: rgba(255, 255, 255, 0.45) !important;
 }
 
 .app-layout.has-custom-bg .slot-item-card,
@@ -2995,13 +3050,20 @@ input:checked+.slider:before {
   border-top-color: rgba(255, 255, 255, 0.14) !important;
 }
 
+[data-theme='dark'] .app-layout.has-custom-bg .settings-browser-tabs-bar {
+  background: rgba(15, 23, 42, 0.58) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+
 [data-theme='dark'] .app-layout.has-custom-bg .browser-tab.active {
-  background: rgba(18, 26, 39, 0.78) !important;
-  border-color: rgba(255, 255, 255, 0.15) !important;
+  background: var(--primary) !important;
+  color: var(--on-primary, #17252A) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.32);
 }
 
 [data-theme='dark'] .app-layout.has-custom-bg .browser-tab:hover:not(.active) {
-  background: rgba(255, 255, 255, 0.08) !important;
+  background: rgba(255, 255, 255, 0.1) !important;
 }
 
 [data-theme='dark'] .app-layout.has-custom-bg .slot-item-card,

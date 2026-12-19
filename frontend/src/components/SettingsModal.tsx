@@ -10,7 +10,15 @@ import Time24Input from './Time24Input';
 import { clampStartTime, ensureValidEndTime, isValidTimeRange } from '../utils/timeRange';
 import HoverSelect from './HoverSelect';
 import { useModalAnimation } from '../hooks/useModalAnimation';
+import { useLanguage } from '../i18n/LanguageContext';
+import { localizeRoleLabel } from '../i18n/locale';
 
+
+function settingsMessage(vi: string, en: string) {
+  return (isEnglish: boolean) => isEnglish ? en : vi;
+}
+
+const invalidWorkHours = settingsMessage('Giờ kết thúc làm việc phải lớn hơn giờ bắt đầu.', 'Work end time must be later than work start time.');
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -28,6 +36,8 @@ export default function SettingsModal({
   onToggleTheme,
   onUpdateProfile,
 }: SettingsModalProps) {
+  const { isEnglish, t } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
   const { shouldRender, isClosing } = useModalAnimation(isOpen, 200);
   const [activeTab, setActiveTab] = useState<'profile' | 'schedule' | 'security'>('profile');
   const [fullName, setFullName] = useState(currentUser?.fullName || 'Minh Anh');
@@ -40,12 +50,12 @@ export default function SettingsModal({
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [saveSuccess, setSaveSuccess] = useState(false);
-  const [errorMessage, setErrorMessage] = useState('');
+  const [errorMessage, setErrorMessage] = useState<ReturnType<typeof settingsMessage> | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (!shouldRender) return;
-    setErrorMessage('');
+    setErrorMessage(null);
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
@@ -57,15 +67,15 @@ export default function SettingsModal({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMessage('');
+    setErrorMessage(null);
 
     if (activeTab === 'security' && (currentPassword || newPassword)) {
       if (!currentPassword) {
-        setErrorMessage('Vui lòng nhập mật khẩu hiện tại');
+        setErrorMessage(settingsMessage("Vui lòng nhập mật khẩu hiện tại", "Please enter your current password."));
         return;
       }
       if (!newPassword || newPassword.length < 8) {
-        setErrorMessage('Mật khẩu mới phải có tối thiểu 8 ký tự');
+        setErrorMessage(settingsMessage("Mật khẩu mới phải có tối thiểu 8 ký tự", "The new password must contain at least 8 characters."));
         return;
       }
       try {
@@ -82,7 +92,9 @@ export default function SettingsModal({
           return;
         }
       } catch (err: any) {
-        const msg = formatApiErrorMessage(err, 'Đổi mật khẩu thất bại. Vui lòng kiểm tra lại.');
+        const msg = (english: boolean) => formatApiErrorMessage(err, english
+          ? 'Could not change your password. Please check your details and try again.'
+          : 'Đổi mật khẩu thất bại. Vui lòng kiểm tra lại.');
         setErrorMessage(msg);
         return;
       } finally {
@@ -91,7 +103,7 @@ export default function SettingsModal({
     }
 
     if (!isValidTimeRange(workStartTime, workEndTime)) {
-      setErrorMessage('Giờ kết thúc làm việc phải lớn hơn giờ bắt đầu.');
+      setErrorMessage(invalidWorkHours);
       return;
     }
 
@@ -121,13 +133,13 @@ export default function SettingsModal({
   };
 
   const DAYS_LIST = [
-    { id: 'MON', label: 'T2' },
-    { id: 'TUE', label: 'T3' },
-    { id: 'WED', label: 'T4' },
-    { id: 'THU', label: 'T5' },
-    { id: 'FRI', label: 'T6' },
-    { id: 'SAT', label: 'T7' },
-    { id: 'SUN', label: 'CN' },
+    { id: 'MON', label: tr("T2", "Mon") },
+    { id: 'TUE', label: tr("T3", "Tue") },
+    { id: 'WED', label: tr("T4", "Wed") },
+    { id: 'THU', label: tr("T5", "Thu") },
+    { id: 'FRI', label: tr("T6", "Fri") },
+    { id: 'SAT', label: tr("T7", "Sat") },
+    { id: 'SUN', label: tr("CN", "Sun") },
   ];
 
   return createPortal(
@@ -192,16 +204,17 @@ export default function SettingsModal({
             </div>
             <div>
               <h2 style={{ fontSize: '1.2rem', fontWeight: 700, color: 'var(--text)', margin: 0 }}>
-                Tài khoản & Thiết lập
+                {tr("Tài khoản & Thiết lập", "Account & Settings")}
               </h2>
               <p style={{ fontSize: '0.78rem', color: 'var(--text-3)', margin: '2px 0 0' }}>
-                Quản lý hồ sơ cá nhân và thuật toán tự động lập lịch SmartTask
+                {tr("Quản lý hồ sơ cá nhân và thuật toán tự động lập lịch SmartTask", "Manage your profile and SmartTask’s automatic scheduling preferences.")}
               </p>
             </div>
           </div>
 
           <button
             onClick={onClose}
+            aria-label={t('common.close')}
             style={{
               width: 32,
               height: 32,
@@ -228,9 +241,9 @@ export default function SettingsModal({
           }}
         >
           {[
-            { id: 'profile', label: 'Thông tin cá nhân', icon: User },
-            { id: 'schedule', label: 'Lập lịch & Năng suất', icon: Clock },
-            { id: 'security', label: 'Bảo mật & Mật khẩu', icon: ShieldCheck },
+            { id: 'profile', label: tr("Thông tin cá nhân", "Personal information"), icon: User },
+            { id: 'schedule', label: tr("Lập lịch & Năng suất", "Scheduling & Productivity"), icon: Clock },
+            { id: 'security', label: tr("Bảo mật & Mật khẩu", "Security & Password"), icon: ShieldCheck },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -267,13 +280,14 @@ export default function SettingsModal({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                  Họ và tên
+                  {tr("Họ và tên", "Full name")}
                 </label>
                 <div style={{ position: 'relative' }}>
                   <User size={16} style={{ position: 'absolute', left: 12, top: 12, color: 'var(--text-muted)' }} />
                   <input
                     type="text"
                     value={fullName}
+                    aria-label={t('settings.account.fullName')}
                     onChange={(e) => setFullName(e.target.value)}
                     style={{
                       width: '100%',
@@ -291,7 +305,7 @@ export default function SettingsModal({
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                  Email tài khoản
+                  {tr("Email tài khoản", "Account email")}
                 </label>
                 <div style={{ position: 'relative' }}>
                   <Mail size={16} style={{ position: 'absolute', left: 12, top: 12, color: 'var(--text-muted)' }} />
@@ -299,6 +313,7 @@ export default function SettingsModal({
                     type="email"
                     disabled
                     value={currentUser?.email || 'admin@gmail.com'}
+                    aria-label={tr("Email tài khoản", "Account email")}
                     style={{
                       width: '100%',
                       padding: '10px 12px 10px 38px',
@@ -316,13 +331,14 @@ export default function SettingsModal({
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                  Số điện thoại
+                  {tr("Số điện thoại", "Phone number")}
                 </label>
                 <div style={{ position: 'relative' }}>
                   <Phone size={16} style={{ position: 'absolute', left: 12, top: 12, color: 'var(--text-muted)' }} />
                   <input
                     type="tel"
                     value={phone}
+                    aria-label={t('settings.account.phone')}
                     onChange={(e) => setPhone(e.target.value)}
                     style={{
                       width: '100%',
@@ -340,7 +356,7 @@ export default function SettingsModal({
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                  Vai trò hệ thống
+                  {tr("Vai trò hệ thống", "System role")}
                 </label>
                 <div
                   style={{
@@ -356,13 +372,13 @@ export default function SettingsModal({
                   }}
                 >
                   <ShieldCheck size={16} />
-                  <span>{currentUser?.role || 'Quản trị viên (ROLE_ADMIN)'}</span>
+                  <span>{localizeRoleLabel(currentUser?.role, isEnglish, "Quản trị viên (ROLE_ADMIN)", "Administrator (ROLE_ADMIN)")}</span>
                 </div>
               </div>
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                  Giao diện hiển thị
+                  {tr("Giao diện hiển thị", "Theme")}
                 </label>
                 <button
                   type="button"
@@ -382,7 +398,7 @@ export default function SettingsModal({
                   }}
                 >
                   {theme === 'dark' ? <Moon size={16} style={{ color: '#F59E0B' }} /> : <Sun size={16} style={{ color: '#F59E0B' }} />}
-                  <span>Chế độ hiện tại: {theme === 'dark' ? 'Tối (Dark)' : 'Sáng (Light)'}</span>
+                  <span>{tr('Chế độ hiện tại:', 'Current theme:')} {theme === 'dark' ? tr('Tối (Dark)', 'Dark') : tr('Sáng (Light)', 'Light')}</span>
                 </button>
               </div>
             </div>
@@ -393,10 +409,11 @@ export default function SettingsModal({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                    Giờ bắt đầu làm việc
+                  <label htmlFor="legacy-settings-work-start" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
+                    {tr("Giờ bắt đầu làm việc", "Work start time")}
                   </label>
                   <Time24Input
+                    id="legacy-settings-work-start"
                     value={workStartTime}
                     maxTime="23:55"
                     onChange={(val) => {
@@ -408,19 +425,20 @@ export default function SettingsModal({
                 </div>
 
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                    Giờ kết thúc làm việc
+                  <label htmlFor="legacy-settings-work-end" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
+                    {tr("Giờ kết thúc làm việc", "Work end time")}
                   </label>
                   <Time24Input
+                    id="legacy-settings-work-end"
                     value={workEndTime}
                     minTime={workStartTime}
                     align="right"
                     onChange={(val) => {
                       if (isValidTimeRange(workStartTime, val)) {
                         setWorkEndTime(val);
-                        setErrorMessage('');
+                        setErrorMessage(null);
                       } else {
-                        setErrorMessage('Giờ kết thúc làm việc phải lớn hơn giờ bắt đầu.');
+                        setErrorMessage(invalidWorkHours);
                       }
                     }}
                   />
@@ -429,13 +447,13 @@ export default function SettingsModal({
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                  Khung giờ năng suất cao nhất (Peak Productivity)
+                  {tr("Khung giờ năng suất cao nhất (Peak Productivity)", "Peak productivity window")}
                 </label>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
                   {[
-                    { id: 'MORNING', label: 'Buổi sáng (08h - 12h)' },
-                    { id: 'AFTERNOON', label: 'Buổi chiều (13h - 17h)' },
-                    { id: 'EVENING', label: 'Buổi tối (18h - 22h)' },
+                    { id: 'MORNING', label: tr("Buổi sáng (08h - 12h)", "Morning (08:00–12:00)") },
+                    { id: 'AFTERNOON', label: tr("Buổi chiều (13h - 17h)", "Afternoon (13:00–17:00)") },
+                    { id: 'EVENING', label: tr("Buổi tối (18h - 22h)", "Evening (18:00–22:00)") },
                   ].map((p) => (
                     <button
                       key={p.id}
@@ -461,10 +479,11 @@ export default function SettingsModal({
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                  Thời gian đệm nghỉ giữa các việc
+                  {tr("Thời gian đệm nghỉ giữa các việc", "Break between tasks")}
                 </label>
                 <HoverSelect
                   value={bufferTime}
+                  aria-label={tr("Thời gian đệm nghỉ giữa các việc", "Break between tasks")}
                   onChange={(e) => setBufferTime(Number(e.target.value))}
                   style={{
                     width: '100%',
@@ -477,16 +496,16 @@ export default function SettingsModal({
                     outline: 'none',
                   }}
                 >
-                  <option value={5}>5 phút (Nghỉ ngắn)</option>
-                  <option value={10}>10 phút</option>
-                  <option value={15}>15 phút (Khuyên dùng)</option>
-                  <option value={30}>30 phút (Nghỉ dài)</option>
+                  <option value={5}>{tr("5 phút (Nghỉ ngắn)", "5 minutes (short break)")}</option>
+                  <option value={10}>{tr("10 phút", "10 minutes")}</option>
+                  <option value={15}>{tr("15 phút (Khuyên dùng)", "15 minutes (recommended)")}</option>
+                  <option value={30}>{tr("30 phút (Nghỉ dài)", "30 minutes (long break)")}</option>
                 </HoverSelect>
               </div>
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                  Các ngày làm việc trong tuần
+                  {tr("Các ngày làm việc trong tuần", "Working days")}
                 </label>
                 <div style={{ display: 'flex', gap: 8 }}>
                   {DAYS_LIST.map((d) => {
@@ -534,19 +553,20 @@ export default function SettingsModal({
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--primary)', marginBottom: 4 }}>
                   <ShieldCheck size={16} />
-                  <span>Cơ chế Bảo mật Chuẩn Quốc tế</span>
+                  <span>{tr("Cơ chế Bảo mật Chuẩn Quốc tế", "Password security")}</span>
                 </div>
-                Hệ thống lưu trữ mật khẩu sử dụng giải thuật <strong>BCrypt Password Hashing (10 rounds)</strong> với Salt ngẫu nhiên trên cơ sở dữ liệu PostgreSQL. Mật khẩu không bao giờ được lưu dưới dạng bản rõ (plaintext).
+                {tr("Hệ thống lưu trữ mật khẩu sử dụng giải thuật ", "Passwords are hashed using ")}<strong>{tr('BCrypt Password Hashing (10 rounds)', 'bcrypt')}</strong>{tr(" với Salt ngẫu nhiên trên cơ sở dữ liệu PostgreSQL. Mật khẩu không bao giờ được lưu dưới dạng bản rõ (plaintext).", " with a random salt and stored in PostgreSQL. Passwords are never stored in plaintext.")}
               </div>
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                  Mật khẩu hiện tại
+                  {tr("Mật khẩu hiện tại", "Current password")}
                 </label>
                 <input
                   type="password"
-                  placeholder="Nhập mật khẩu hiện tại..."
+                  placeholder={tr("Nhập mật khẩu hiện tại...", "Enter your current password...")}
                   value={currentPassword}
+                  aria-label={tr("Mật khẩu hiện tại", "Current password")}
                   onChange={(e) => setCurrentPassword(e.target.value)}
                   style={{
                     width: '100%',
@@ -563,12 +583,13 @@ export default function SettingsModal({
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: 6 }}>
-                  Mật khẩu mới
+                  {tr("Mật khẩu mới", "New password")}
                 </label>
                 <input
                   type="password"
-                  placeholder="Nhập mật khẩu mới..."
+                  placeholder={tr("Nhập mật khẩu mới...", "Enter a new password...")}
                   value={newPassword}
+                  aria-label={tr("Mật khẩu mới", "New password")}
                   onChange={(e) => setNewPassword(e.target.value)}
                   style={{
                     width: '100%',
@@ -602,7 +623,7 @@ export default function SettingsModal({
               }}
             >
               <AlertCircle size={16} />
-              <span>{errorMessage}</span>
+              <span>{errorMessage(isEnglish)}</span>
             </div>
           )}
 
@@ -623,7 +644,7 @@ export default function SettingsModal({
               }}
             >
               <CheckCircle2 size={16} />
-              <span>Đã lưu thiết lập thành công!</span>
+              <span>{tr("Đã lưu thiết lập thành công!", "Settings saved!")}</span>
             </div>
           )}
 
@@ -653,7 +674,7 @@ export default function SettingsModal({
                 cursor: 'pointer',
               }}
             >
-              Hủy
+              {tr("Hủy", "Cancel")}
             </button>
             <button
               type="submit"
@@ -674,7 +695,7 @@ export default function SettingsModal({
               }}
             >
               <Save size={16} />
-              <span>{isSubmitting ? 'Đang lưu...' : 'Lưu thiết lập'}</span>
+              <span>{isSubmitting ? tr("Đang lưu...", "Saving...") : t('settings.bottom.save')}</span>
             </button>
           </div>
         </form>

@@ -11,8 +11,13 @@ public final class TeamAiDto {
 
     public record AssistRequest(
             String prompt,
-            Boolean autoAssign
-    ) {}
+            Boolean autoAssign,
+            String language
+    ) {
+        public AssistRequest(String prompt, Boolean autoAssign) {
+            this(prompt, autoAssign, null);
+        }
+    }
 
     public record ProposedIssue(
             String title,

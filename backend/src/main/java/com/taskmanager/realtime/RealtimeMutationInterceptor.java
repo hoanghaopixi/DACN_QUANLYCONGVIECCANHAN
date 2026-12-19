@@ -2,6 +2,7 @@ package com.taskmanager.realtime;
 
 import com.taskmanager.entity.ThanhVienNhom;
 import com.taskmanager.repository.TeamMemberRepository;
+import com.taskmanager.service.ActivityLogService;
 import com.taskmanager.service.NotificationDecisionService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -40,6 +41,9 @@ public class RealtimeMutationInterceptor implements HandlerInterceptor {
     @Autowired(required = false)
     private NotificationDecisionService notificationDecisionService;
 
+    @Autowired(required = false)
+    private ActivityLogService activityLogService;
+
     @Override
     public void afterCompletion(
             HttpServletRequest request,
@@ -65,6 +69,17 @@ public class RealtimeMutationInterceptor implements HandlerInterceptor {
 
         String path = extractNormalizedPath(request);
         String action = mapHttpMethodToAction(method);
+
+        if (activityLogService != null) {
+            activityLogService.logHttpMutation(
+                    userId,
+                    method,
+                    path,
+                    status,
+                    ActivityLogService.extractIp(request),
+                    ActivityLogService.extractDeviceSummary(request)
+            );
+        }
 
         if (path.startsWith("/team-workspaces")) {
             Long teamWorkspaceId = extractTeamWorkspaceId(path);

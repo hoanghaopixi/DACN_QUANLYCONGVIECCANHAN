@@ -16,7 +16,9 @@ import { ViewMode, Category, TimeBlock } from '../types';
 import EyeLockIcon from './EyeLockIcon';
 import PrivacyCalloutPopover from './PrivacyCalloutPopover';
 import { useLanguage } from '../i18n/LanguageContext';
+import { localizeBuiltInCategory } from '../i18n/locale';
 import { getStoredTimezone } from '../utils/timezones';
+import { buildCategoryLookupMaps, CategoryLookupMaps, resolveCategoryFromMaps } from '../utils/lookupMaps';
 
 interface CalendarControlsProps {
   userName?: string;
@@ -90,22 +92,22 @@ const formatRelativeDayBadge = (
   if (targetYmd === todayYmd) return null;
   if (targetYmd === tomorrowYmd) return isEnglish ? 'Tomorrow' : 'Ngày mai';
   const parts = targetYmd.split('-');
-  if (parts.length === 3) return `${parts[2]}/${parts[1]}`;
+  if (parts.length === 3) return isEnglish
+    ? new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${targetYmd}T00:00:00Z`))
+    : `${parts[2]}/${parts[1]}`;
   return null;
 };
 
-const resolveTaskAccentColor = (task: TimeBlock, categories: Category[]): string => {
+const resolveTaskAccentColor = (task: TimeBlock, categoryMaps: CategoryLookupMaps): string => {
   const raw = (task.colorOverride || '').trim();
   if (raw && raw.toUpperCase() !== '#6C5CE7') {
     return raw;
   }
-  const sub = (task.subtext || '').trim().toLowerCase();
-  const matched =
-    (task.categoryId != null
-      ? categories.find((c) => Number(c.id) === Number(task.categoryId))
-      : undefined) ||
-    (sub ? categories.find((c) => c.name?.trim().toLowerCase() === sub) : undefined) ||
-    categories.find((c) => c.type === task.categoryType);
+  const matched = resolveCategoryFromMaps(categoryMaps, {
+    categoryId: task.categoryId,
+    subtextOrName: task.subtext,
+    categoryType: task.categoryType,
+  });
   if (matched?.colorCode && matched.colorCode.trim()) {
     return matched.colorCode.trim();
   }
@@ -113,7 +115,7 @@ const resolveTaskAccentColor = (task: TimeBlock, categories: Category[]): string
 };
 
 export default function CalendarControls({
-  userName = 'Người dùng',
+  userName,
   timeBlocks = [],
   onSelectTask,
   currentWeekText = '12/10/2026 – 18/10/2026',
@@ -139,6 +141,8 @@ export default function CalendarControls({
   onOpenInvitationsClick,
 }: CalendarControlsProps) {
   const { t, isEnglish } = useLanguage();
+  const tr = (vi: string, en: string) => isEnglish ? en : vi;
+  const categoryMaps = useMemo(() => buildCategoryLookupMaps(categories), [categories]);
   const localizedStatusOptions = useMemo(
     () => [
       { id: 'ALL', label: t('cal.allStatuses'), dotColor: '#6C5CE7' },
@@ -156,13 +160,13 @@ export default function CalendarControls({
   const [shouldRenderFilter, setShouldRenderFilter] = useState(false);
   const [isFilterExiting, setIsFilterExiting] = useState(false);
   const filterMenuRef = useRef<HTMLDivElement>(null);
-  const filterTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const filterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [isCategoryOpen, setIsCategoryOpen] = useState(false);
   const [shouldRenderCategory, setShouldRenderCategory] = useState(false);
   const [isCategoryExiting, setIsCategoryExiting] = useState(false);
   const categoryMenuRef = useRef<HTMLDivElement>(null);
-  const categoryTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const categoryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Auto-tick every 15s so upcoming task list refreshes smoothly in realtime
   const [currentTimeMs, setCurrentTimeMs] = useState(() => Date.now());
@@ -322,7 +326,7 @@ export default function CalendarControls({
       <div className="calendar-controls-left-col">
         {/* Lời chào trang chủ */}
         <div className="calendar-hero-greeting">
-          <h1 className="hero-greeting-title">{t('cal.hello')} {userName}</h1>
+          <h1 className="hero-greeting-title">{t('cal.hello')} {userName ?? tr('Người dùng', 'User')}</h1>
           <p className="hero-greeting-sub">{t('cal.goodDay')}</p>
         </div>
 
@@ -419,8 +423,8 @@ export default function CalendarControls({
                 }}
                 title={
                   isPrivacyUnlocked
-                    ? 'Lịch trình riêng tư đang MỞ. Nhấn để khóa lại ngay!'
-                    : 'Lịch trình riêng tư đang KHÓA. Nhấn để mở khóa toàn bộ lịch trình!'
+                    ? tr('Lịch trình riêng tư đang MỞ. Nhấn để khóa lại ngay!', 'Private schedules are unlocked. Click to relock them.')
+                    : tr('Lịch trình riêng tư đang KHÓA. Nhấn để mở khóa toàn bộ lịch trình!', 'Private schedules are locked. Click to unlock them all.')
                 }
               >
                 <EyeLockIcon locked={!isPrivacyUnlocked} size={14} />
@@ -428,7 +432,7 @@ export default function CalendarControls({
 
               <PrivacyCalloutPopover
                 isOpen={isPrivacyPopoverOpen}
-                title="Vui lòng nhập mật khẩu để mở khóa toàn bộ lịch trình!"
+                title={tr('Vui lòng nhập mật khẩu để mở khóa toàn bộ lịch trình!', 'Enter your password to unlock all private schedules.')}
                 onClose={() => setIsPrivacyPopoverOpen(false)}
                 onSuccess={() => {
                   setIsPrivacyPopoverOpen(false);
@@ -447,13 +451,17 @@ export default function CalendarControls({
                 type="button"
                 className="category-btn"
                 onClick={() => setIsCategoryOpen(!isCategoryOpen)}
-                title="Lọc theo nhóm phân loại"
+                aria-expanded={isCategoryOpen}
+                title={tr('Lọc theo nhóm phân loại', 'Filter by category')}
               >
                 {selectedCategory ? (
                   <span
                     className="category-dot"
                     style={{
-                      background: categories.find((c) => c.name === selectedCategory)?.colorCode || 'var(--primary)',
+                      background:
+                        (selectedCategory
+                          ? categoryMaps.byNameLower.get(selectedCategory.trim().toLowerCase())?.colorCode
+                          : undefined) || 'var(--primary)',
                     }}
                   />
                 ) : (
@@ -534,6 +542,7 @@ export default function CalendarControls({
                   {/* Danh sách từng phân loại */}
                   {categories.map((cat) => {
                     const isSelected = selectedCategory === cat.name;
+                    const catDisplayName = localizeBuiltInCategory(cat.name, isEnglish);
                     return (
                       <button
                         key={cat.id}
@@ -573,7 +582,7 @@ export default function CalendarControls({
                               flexShrink: 0,
                             }}
                           />
-                          <span>{cat.name}</span>
+                          <span>{catDisplayName}</span>
                         </div>
                         {isSelected && <Check size={14} style={{ color: 'var(--primary)', flexShrink: 0 }} />}
                       </button>
@@ -594,7 +603,7 @@ export default function CalendarControls({
                 type="button"
                 className="filter-btn"
                 onClick={() => setIsFilterOpen(!isFilterOpen)}
-                title="Lọc theo trạng thái công việc"
+                title={tr('Lọc theo trạng thái công việc', 'Filter by task status')}
               >
                 <SlidersHorizontal size={13} />
                 <span className="btn-label-text">
@@ -722,7 +731,7 @@ export default function CalendarControls({
         <div className="upcoming-tasks-scroll">
           {currentTasks.map((task) => {
             const locked = isTaskLocked(task);
-            const accent = resolveTaskAccentColor(task, categories);
+            const accent = resolveTaskAccentColor(task, categoryMaps);
             const startLabel = formatTimeInTimezone(task.startTime, userTimeZone);
             const endLabel = formatTimeInTimezone(task.endTime, userTimeZone);
             return (
@@ -736,8 +745,8 @@ export default function CalendarControls({
                 }}
                 title={
                   locked
-                    ? `Đã khóa (${startLabel}–${endLabel})`
-                    : `Đang diễn ra: ${task.title} (${startLabel}–${endLabel})`
+                    ? tr(`Đã khóa (${startLabel}–${endLabel})`, `Locked (${startLabel}–${endLabel})`)
+                    : tr(`Đang diễn ra: ${task.title} (${startLabel}–${endLabel})`, `In progress: ${task.title} (${startLabel}–${endLabel})`)
                 }
               >
                 <span
@@ -747,7 +756,7 @@ export default function CalendarControls({
                 <span className="upcoming-time">
                   {locked ? `${startLabel}–${endLabel}` : startLabel}
                 </span>
-                <span className="upcoming-name">{locked ? 'Đã khóa' : task.title}</span>
+                <span className="upcoming-name">{locked ? tr('Đã khóa', 'Locked') : task.title}</span>
                 {!locked && (
                   <span className="upcoming-live-tag">{isEnglish ? 'Live' : 'Đang làm'}</span>
                 )}
@@ -757,7 +766,7 @@ export default function CalendarControls({
 
           {upcomingTasks.map((task) => {
             const locked = isTaskLocked(task);
-            const accent = resolveTaskAccentColor(task, categories);
+            const accent = resolveTaskAccentColor(task, categoryMaps);
             const startLabel = formatTimeInTimezone(task.startTime, userTimeZone);
             const endLabel = formatTimeInTimezone(task.endTime, userTimeZone);
             const dayBadge = formatRelativeDayBadge(task._ymd, currentYMD, tomorrowYMD, isEnglish);
@@ -772,8 +781,8 @@ export default function CalendarControls({
                 }}
                 title={
                   locked
-                    ? `Đã khóa (${dayBadge ? `${dayBadge} ` : ''}${startLabel}–${endLabel})`
-                    : `Sắp tới: ${task.title} (${dayBadge ? `${dayBadge} ` : ''}${startLabel}–${endLabel}) · Nhấp để xem`
+                    ? tr(`Đã khóa (${dayBadge ? `${dayBadge} ` : ''}${startLabel}–${endLabel})`, `Locked (${dayBadge ? `${dayBadge} ` : ''}${startLabel}–${endLabel})`)
+                    : tr(`Sắp tới: ${task.title} (${dayBadge ? `${dayBadge} ` : ''}${startLabel}–${endLabel}) · Nhấp để xem`, `Upcoming: ${task.title} (${dayBadge ? `${dayBadge} ` : ''}${startLabel}–${endLabel}) · Click to view`)
                 }
               >
                 <span className="upcoming-dot" style={{ backgroundColor: accent }} />
@@ -781,7 +790,7 @@ export default function CalendarControls({
                 <span className="upcoming-time">
                   {locked ? `${startLabel}–${endLabel}` : startLabel}
                 </span>
-                <span className="upcoming-name">{locked ? 'Đã khóa' : task.title}</span>
+                <span className="upcoming-name">{locked ? tr('Đã khóa', 'Locked') : task.title}</span>
               </div>
             );
           })}
@@ -801,7 +810,7 @@ export default function CalendarControls({
 
       <PrivacyCalloutPopover
         isOpen={activeLockedTaskId !== null}
-        title="Vui lòng nhập mật khẩu để mở khóa lịch trình này!"
+        title={tr('Vui lòng nhập mật khẩu để mở khóa lịch trình này!', 'Enter your password to unlock this schedule.')}
         targetRect={activeLockedTaskRect}
         onClose={closeTaskUnlock}
         onSuccess={() => {

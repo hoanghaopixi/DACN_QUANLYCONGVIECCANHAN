@@ -1,19 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 
-export type AppLang = 'vi' | 'en';
+import { codeToLanguageLabel, getActiveLanguage, languageLabelToCode, persistActiveLanguage } from './locale';
+import type { AppLang } from './locale';
 
-const STORAGE_KEY = 'smarttask_language';
-
-export function languageLabelToCode(label?: string | null): AppLang {
-  if (!label) return 'vi';
-  const norm = label.trim().toLowerCase();
-  if (norm === 'en' || norm === 'english' || norm.startsWith('en-')) return 'en';
-  return 'vi';
-}
-
-export function codeToLanguageLabel(lang: AppLang): string {
-  return lang === 'en' ? 'English' : 'Tiếng Việt';
-}
+export { codeToLanguageLabel, languageLabelToCode } from './locale';
+export type { AppLang } from './locale';
 
 const VI_DICT: Record<string, string> = {
   // Navigation & App Shell
@@ -32,6 +23,7 @@ const VI_DICT: Record<string, string> = {
   'sidebar.addCategory': 'Thêm danh mục',
   'sidebar.workspaces': 'Không gian làm việc',
   'sidebar.accountSettings': 'Tài khoản & Thiết lập',
+  'sidebar.adminPortal': 'Truy cập trang quản trị',
   'sidebar.signOut': 'Đăng xuất',
   'sidebar.signIn': 'Đăng nhập',
   'sidebar.collapse': 'Thu gọn thanh bên',
@@ -45,6 +37,11 @@ const VI_DICT: Record<string, string> = {
   'topbar.searchHint': '↑ ↓ di chuyển · Enter để mở · Esc để đóng',
   'topbar.locating': 'Đang lấy vị trí...',
   'topbar.locationBlocked': 'Vị trí bị chặn!',
+  'topbar.locationOsBlocked': 'Chặn bởi thiết bị',
+  'topbar.locationTimeout': 'Hết giờ GPS',
+  'topbar.locationUnavailable': 'Mất tín hiệu GPS',
+  'topbar.locationUnsupported': 'Không hỗ trợ GPS',
+  'topbar.locationInsecure': 'Cần HTTPS',
   'topbar.location': 'Vị trí',
   'topbar.notifications': 'Thông báo',
   'topbar.signIn': 'Đăng nhập',
@@ -280,6 +277,7 @@ const EN_DICT: Record<string, string> = {
   'sidebar.addCategory': 'Add category',
   'sidebar.workspaces': 'Workspaces',
   'sidebar.accountSettings': 'Account & Settings',
+  'sidebar.adminPortal': 'Admin Control Panel',
   'sidebar.signOut': 'Sign out',
   'sidebar.signIn': 'Sign in',
   'sidebar.collapse': 'Collapse sidebar',
@@ -293,6 +291,11 @@ const EN_DICT: Record<string, string> = {
   'topbar.searchHint': '↑ ↓ navigate · Enter to open · Esc to close',
   'topbar.locating': 'Getting location...',
   'topbar.locationBlocked': 'Location blocked',
+  'topbar.locationOsBlocked': 'OS location off',
+  'topbar.locationTimeout': 'GPS timed out',
+  'topbar.locationUnavailable': 'Location unavailable',
+  'topbar.locationUnsupported': 'No GPS support',
+  'topbar.locationInsecure': 'HTTPS required',
   'topbar.location': 'Location',
   'topbar.notifications': 'Notifications',
   'topbar.signIn': 'Sign in',
@@ -528,35 +531,21 @@ const LanguageContext = createContext<LanguageContextValue>({
 });
 
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
-  const [lang, setLangState] = useState<AppLang>(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) return languageLabelToCode(stored);
-      const settingsRaw = localStorage.getItem('smarttask_settings_full');
-      if (settingsRaw) {
-        const parsed = JSON.parse(settingsRaw);
-        if (parsed?.language) return languageLabelToCode(parsed.language);
-      }
-    } catch {
-      // ignore
-    }
-    return 'vi';
-  });
+  const [lang, setLangState] = useState<AppLang>(getActiveLanguage);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.lang = lang;
+      document.title = lang === 'en'
+        ? 'SmartTask AI - Task Management and Automatic Scheduling'
+        : 'SmartTask AI - Quản lý và Tự động Lập lịch Công việc';
     }
   }, [lang]);
 
   const setLanguage = useCallback((langOrLabel: string) => {
     const code = languageLabelToCode(langOrLabel);
     setLangState(code);
-    try {
-      localStorage.setItem(STORAGE_KEY, codeToLanguageLabel(code));
-    } catch {
-      // ignore
-    }
+    persistActiveLanguage(code);
   }, []);
 
   const t = useCallback(

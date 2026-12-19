@@ -35,7 +35,8 @@ import java.util.stream.Collectors;
 public class TeamWorkspaceService {
 
     private static final Set<String> VALID_ISSUE_TYPES = Set.of("TASK", "STORY", "BUG", "MEETING");
-    private static final Set<String> VALID_BOARD_STATUSES = Set.of("BACKLOG", "TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "ARCHIVED");
+    private static final Set<String> VALID_BOARD_STATUSES = Set.of("BACKLOG", "TODO", "IN_PROGRESS", "IN_REVIEW",
+            "DONE", "ARCHIVED");
     private static final Set<String> VALID_PRIORITIES = Set.of("LOW", "MEDIUM", "HIGH", "URGENT");
     private static final Set<String> VALID_MEMBER_ROLES = Set.of("ADMIN", "MEMBER");
 
@@ -62,8 +63,10 @@ public class TeamWorkspaceService {
             myRoleByWs.put(m.getWorkspaceId(), m.getRole());
         }
 
-        // Also include any TEAM workspace owned by this user even if membership row wasn't seeded yet
-        List<KhongGianLamViec> ownedTeams = workspaceRepository.findByUserIdAndWorkspaceTypeOrderByIdAsc(userId, "TEAM");
+        // Also include any TEAM workspace owned by this user even if membership row
+        // wasn't seeded yet
+        List<KhongGianLamViec> ownedTeams = workspaceRepository.findByUserIdAndWorkspaceTypeOrderByIdAsc(userId,
+                "TEAM");
         for (KhongGianLamViec ws : ownedTeams) {
             wsIds.add(ws.getId());
             myRoleByWs.put(ws.getId(), "OWNER");
@@ -75,10 +78,47 @@ public class TeamWorkspaceService {
 
         List<KhongGianLamViec> workspaces = workspaceRepository.findByIdInAndWorkspaceTypeOrderByIdAsc(
                 new ArrayList<>(wsIds), "TEAM");
+        if (workspaces.isEmpty()) {
+            return List.of();
+        }
 
-        List<TeamWorkspaceDto.WorkspaceSummary> result = new ArrayList<>();
+        // Batch-fetch thành viên, tài khoản & công việc trong 3 truy vấn cố định + lập chỉ mục HashMap (zero N+1)
+        List<Long> resolvedWsIds = workspaces.stream().map(KhongGianLamViec::getId).toList();
+        Map<Long, List<ThanhVienNhom>> membersByWs = new HashMap<>(resolvedWsIds.size() * 2);
+        Set<Long> allUserIds = new LinkedHashSet<>();
         for (KhongGianLamViec ws : workspaces) {
-            result.add(toWorkspaceSummary(ws, myRoleByWs.getOrDefault(ws.getId(), "MEMBER")));
+            if (ws.getUserId() != null) {
+                allUserIds.add(ws.getUserId());
+            }
+        }
+        for (ThanhVienNhom row : teamMemberRepository.findByWorkspaceIdInOrderByIdAsc(resolvedWsIds)) {
+            membersByWs.computeIfAbsent(row.getWorkspaceId(), ignored -> new ArrayList<>()).add(row);
+            if (row.getUserId() != null) {
+                allUserIds.add(row.getUserId());
+            }
+        }
+
+        Map<Long, NguoiDung> userById = allUserIds.isEmpty()
+                ? Map.of()
+                : userRepository.findAllById(allUserIds).stream()
+                        .collect(Collectors.toMap(NguoiDung::getId, u -> u, (a, b) -> a));
+
+        Map<Long, List<CongViec>> issuesByWs = new HashMap<>(resolvedWsIds.size() * 2);
+        for (CongViec issue : taskRepository.findByWorkspaceIdInOrderByIdDesc(resolvedWsIds)) {
+            if (issue.getWorkspaceId() != null) {
+                issuesByWs.computeIfAbsent(issue.getWorkspaceId(), ignored -> new ArrayList<>()).add(issue);
+            }
+        }
+
+        List<TeamWorkspaceDto.WorkspaceSummary> result = new ArrayList<>(workspaces.size());
+        for (KhongGianLamViec ws : workspaces) {
+            List<TeamWorkspaceDto.MemberInfo> memberInfos = buildMemberInfosFromPreloaded(
+                    ws.getUserId(),
+                    membersByWs.getOrDefault(ws.getId(), List.of()),
+                    userById);
+            List<CongViec> wsIssues = issuesByWs.getOrDefault(ws.getId(), List.of());
+            result.add(assembleWorkspaceSummary(
+                    ws, myRoleByWs.getOrDefault(ws.getId(), "MEMBER"), memberInfos, wsIssues));
         }
         return result;
     }
@@ -169,7 +209,8 @@ public class TeamWorkspaceService {
                 .map(ThanhVienNhom::getUserId)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toCollection(ArrayList::new));
-        if (ws.getUserId() != null) affectedMemberIds.add(ws.getUserId());
+        if (ws.getUserId() != null)
+            affectedMemberIds.add(ws.getUserId());
 
         List<CongViec> tasks = taskRepository.findByWorkspaceIdOrderByIdDesc(workspaceId);
         for (CongViec t : tasks) {
@@ -208,7 +249,8 @@ public class TeamWorkspaceService {
         }
         String email = req.email().trim().toLowerCase(Locale.ROOT);
         NguoiDung targetUser = userRepository.findByEmailIgnoreCase(email)
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy tài khoản SmartTask với email: " + email));
+                .orElseThrow(
+                        () -> new ResourceNotFoundException("Không tìm thấy tài khoản SmartTask với email: " + email));
 
         if (Boolean.FALSE.equals(targetUser.getIsActive())) {
             throw new IllegalArgumentException("Tài khoản này hiện đang bị vô hiệu hóa và không thể thêm vào nhóm.");
@@ -224,7 +266,8 @@ public class TeamWorkspaceService {
             role = "MEMBER";
         }
         if ("ADMIN".equals(role) && !"OWNER".equals(callerRole)) {
-            throw new IllegalArgumentException("Chỉ Trưởng nhóm (Owner) mới có quyền mời thành viên với vai trò Phó nhóm.");
+            throw new IllegalArgumentException(
+                    "Chỉ Trưởng nhóm (Owner) mới có quyền mời thành viên với vai trò Phó nhóm.");
         }
 
         ThanhVienNhom saved = teamMemberRepository.save(ThanhVienNhom.builder()
@@ -243,8 +286,7 @@ public class TeamWorkspaceService {
                 "Lời mời vào không gian nhóm: " + ws.getName(),
                 inviterName + " đã thêm bạn vào dự án nhóm " + ws.getName()
                         + " (" + (ws.getProjectKey() != null ? ws.getProjectKey() : "TEAM") + ") với vai trò "
-                        + ("ADMIN".equals(role) ? "Phó nhóm" : "Thành viên") + "."
-        );
+                        + ("ADMIN".equals(role) ? "Phó nhóm" : "Thành viên") + ".");
 
         return new TeamWorkspaceDto.MemberInfo(
                 targetUser.getId(),
@@ -252,8 +294,7 @@ public class TeamWorkspaceService {
                 targetUser.getEmail(),
                 targetUser.getAvatarUrl(),
                 saved.getRole(),
-                saved.getJoinedAt()
-        );
+                saved.getJoinedAt());
     }
 
     @Transactional
@@ -272,7 +313,8 @@ public class TeamWorkspaceService {
             throw new IllegalArgumentException("Bạn không thể tự thay đổi vai trò của chính mình.");
         }
         if (!"OWNER".equals(callerRole)) {
-            throw new IllegalArgumentException("Chỉ Trưởng nhóm (Owner) mới có quyền phân quyền Phó nhóm hoặc đổi vai trò thành viên.");
+            throw new IllegalArgumentException(
+                    "Chỉ Trưởng nhóm (Owner) mới có quyền phân quyền Phó nhóm hoặc đổi vai trò thành viên.");
         }
 
         String role = req != null && req.role() != null ? req.role().trim().toUpperCase(Locale.ROOT) : "";
@@ -296,8 +338,7 @@ public class TeamWorkspaceService {
                     "reminder",
                     "Cập nhật vai trò trong nhóm " + ws.getName(),
                     "Vai trò của bạn trong không gian nhóm \"" + ws.getName() + "\" đã được cập nhật thành "
-                            + ("ADMIN".equals(role) ? "Phó nhóm" : "Thành viên") + "."
-            );
+                            + ("ADMIN".equals(role) ? "Phó nhóm" : "Thành viên") + ".");
         }
 
         return new TeamWorkspaceDto.MemberInfo(
@@ -306,8 +347,7 @@ public class TeamWorkspaceService {
                 user.getEmail(),
                 user.getAvatarUrl(),
                 membership.getRole(),
-                membership.getJoinedAt()
-        );
+                membership.getJoinedAt());
     }
 
     @Transactional
@@ -321,7 +361,8 @@ public class TeamWorkspaceService {
         }
 
         if (targetIsOwner) {
-            // Owner leaving the workspace: promote next member if any, otherwise delete empty workspace
+            // Owner leaving the workspace: promote next member if any, otherwise delete
+            // empty workspace
             List<ThanhVienNhom> others = teamMemberRepository.findByWorkspaceIdOrderByIdAsc(workspaceId).stream()
                     .filter(m -> !Objects.equals(m.getUserId(), memberUserId))
                     .toList();
@@ -347,15 +388,15 @@ public class TeamWorkspaceService {
             }
 
             NguoiDung leaver = userRepository.findById(memberUserId).orElse(null);
-            String leaverName = leaver != null && leaver.getFullName() != null ? leaver.getFullName() : "Trưởng nhóm cũ";
+            String leaverName = leaver != null && leaver.getFullName() != null ? leaver.getFullName()
+                    : "Trưởng nhóm cũ";
             createNotification(
                     successor.getUserId(),
                     null,
                     "success",
                     "Bạn đã trở thành Trưởng nhóm " + ws.getName(),
                     leaverName + " đã rời khỏi nhóm \"" + ws.getName()
-                            + "\". Quyền Trưởng nhóm đã được tự động chuyển cho bạn và các công việc cũ của họ đã về Backlog."
-            );
+                            + "\". Quyền Trưởng nhóm đã được tự động chuyển cho bạn và các công việc cũ của họ đã về Backlog.");
             return;
         }
 
@@ -365,7 +406,8 @@ public class TeamWorkspaceService {
         if (!isSelfLeave) {
             String callerRole = requireAdminOrOwner(workspaceId, userId, ws);
             if ("ADMIN".equals(callerRole) && "ADMIN".equalsIgnoreCase(targetMembership.getRole())) {
-                throw new IllegalArgumentException("Chỉ Trưởng nhóm (Owner) mới có quyền gỡ Quản trị viên khác khỏi nhóm.");
+                throw new IllegalArgumentException(
+                        "Chỉ Trưởng nhóm (Owner) mới có quyền gỡ Quản trị viên khác khỏi nhóm.");
             }
         } else {
             requireMember(workspaceId, userId, ws);
@@ -379,31 +421,38 @@ public class TeamWorkspaceService {
 
         if (isSelfLeave) {
             NguoiDung leaver = userRepository.findById(memberUserId).orElse(null);
-            String leaverName = leaver != null && leaver.getFullName() != null ? leaver.getFullName() : "Một thành viên";
+            String leaverName = leaver != null && leaver.getFullName() != null ? leaver.getFullName()
+                    : "Một thành viên";
             createNotification(
                     ws.getUserId(),
                     null,
                     "alert",
                     "Thành viên rời khỏi nhóm " + ws.getName(),
                     leaverName + " đã rời khỏi không gian nhóm \"" + ws.getName()
-                            + "\". Các công việc đang giao cho họ đã được chuyển về Backlog."
-            );
+                            + "\". Các công việc đang giao cho họ đã được chuyển về Backlog.");
         } else {
             createNotification(
                     memberUserId,
                     null,
                     "alert",
                     "Bạn đã bị gỡ khỏi nhóm " + ws.getName(),
-                    "Bạn không còn là thành viên của không gian nhóm \"" + ws.getName() + "\"."
-            );
+                    "Bạn không còn là thành viên của không gian nhóm \"" + ws.getName() + "\".");
         }
     }
 
     private void moveDepartingMemberTasksToBacklog(Long workspaceId, Long departingUserId, Long fallbackOwnerId) {
         List<CongViec> workspaceTasks = taskRepository.findByWorkspaceIdOrderByIdDesc(workspaceId);
+        if (workspaceTasks.isEmpty()) {
+            return;
+        }
+        OffsetDateTime now = OffsetDateTime.now();
+        List<CongViec> modifiedTasks = new ArrayList<>();
+        List<CongViec> tasksNeedingBlockCheck = new ArrayList<>();
+
         for (CongViec task : workspaceTasks) {
             boolean wasAssignee = Objects.equals(task.getAssigneeId(), departingUserId);
-            boolean wasUnassignedCreator = task.getAssigneeId() == null && Objects.equals(task.getUserId(), departingUserId);
+            boolean wasUnassignedCreator = task.getAssigneeId() == null
+                    && Objects.equals(task.getUserId(), departingUserId);
             if (wasAssignee) {
                 task.setAssigneeId(null);
                 boolean isDone = isCompletedBoardStatus(task.getBoardStatus())
@@ -413,20 +462,42 @@ public class TeamWorkspaceService {
                     task.setStatus("TODO");
                     task.setCompletedAt(null);
                 }
-                task.setUpdatedAt(OffsetDateTime.now());
-                taskRepository.save(task);
+                task.setUpdatedAt(now);
+                modifiedTasks.add(task);
             }
             if (wasAssignee || wasUnassignedCreator) {
-                Long fallbackBlockOwnerId = Objects.equals(task.getUserId(), departingUserId)
-                        ? fallbackOwnerId
-                        : task.getUserId();
-                timeBlockRepository.findFirstByTaskId(task.getId()).ifPresent(block -> {
-                    if (Objects.equals(block.getUserId(), departingUserId)) {
-                        block.setUserId(fallbackBlockOwnerId);
-                        block.setUpdatedAt(OffsetDateTime.now());
-                        timeBlockRepository.save(block);
-                    }
-                });
+                tasksNeedingBlockCheck.add(task);
+            }
+        }
+        if (!modifiedTasks.isEmpty()) {
+            taskRepository.saveAll(modifiedTasks);
+        }
+
+        if (!tasksNeedingBlockCheck.isEmpty()) {
+            List<Long> affectedTaskIds = tasksNeedingBlockCheck.stream()
+                    .map(CongViec::getId)
+                    .filter(Objects::nonNull)
+                    .toList();
+            Map<Long, KhoiThoiGian> blockByTaskId = new HashMap<>(affectedTaskIds.size() * 2);
+            for (KhoiThoiGian b : timeBlockRepository.findByTaskIdIn(affectedTaskIds)) {
+                if (b.getTaskId() != null) {
+                    blockByTaskId.putIfAbsent(b.getTaskId(), b);
+                }
+            }
+            List<KhoiThoiGian> modifiedBlocks = new ArrayList<>();
+            for (CongViec task : tasksNeedingBlockCheck) {
+                KhoiThoiGian block = blockByTaskId.get(task.getId());
+                if (block != null && Objects.equals(block.getUserId(), departingUserId)) {
+                    Long fallbackBlockOwnerId = Objects.equals(task.getUserId(), departingUserId)
+                            ? fallbackOwnerId
+                            : task.getUserId();
+                    block.setUserId(fallbackBlockOwnerId);
+                    block.setUpdatedAt(now);
+                    modifiedBlocks.add(block);
+                }
+            }
+            if (!modifiedBlocks.isEmpty()) {
+                timeBlockRepository.saveAll(modifiedBlocks);
             }
         }
     }
@@ -458,8 +529,10 @@ public class TeamWorkspaceService {
 
         Set<Long> userIds = new HashSet<>();
         for (CongViec t : tasks) {
-            if (t.getUserId() != null) userIds.add(t.getUserId());
-            if (t.getAssigneeId() != null) userIds.add(t.getAssigneeId());
+            if (t.getUserId() != null)
+                userIds.add(t.getUserId());
+            if (t.getAssigneeId() != null)
+                userIds.add(t.getAssigneeId());
         }
         Map<Long, NguoiDung> userMap = userRepository.findAllById(userIds).stream()
                 .collect(Collectors.toMap(NguoiDung::getId, u -> u));
@@ -576,8 +649,8 @@ public class TeamWorkspaceService {
                     saved.getId(),
                     "reminder",
                     "Được giao việc " + saved.getIssueKey() + ": " + saved.getTitle(),
-                    actorName + " đã giao công việc \"" + saved.getTitle() + "\" trong nhóm " + ws.getName() + " cho bạn."
-            );
+                    actorName + " đã giao công việc \"" + saved.getTitle() + "\" trong nhóm " + ws.getName()
+                            + " cho bạn.");
         }
 
         Map<Long, NguoiDung> userMap = loadUserMap(saved.getUserId(), saved.getAssigneeId());
@@ -597,7 +670,8 @@ public class TeamWorkspaceService {
         }
 
         CongViec task = taskRepository.findByIdAndWorkspaceId(issueId, workspaceId)
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy công việc #" + issueId + " trong nhóm."));
+                .orElseThrow(
+                        () -> new ResourceNotFoundException("Không tìm thấy công việc #" + issueId + " trong nhóm."));
 
         Long previousAssigneeId = task.getAssigneeId();
 
@@ -625,7 +699,8 @@ public class TeamWorkspaceService {
             String mappedStatus = mapBoardStatusToTaskStatus(nextBoardStatus);
             task.setStatus(mappedStatus);
             if (isCompletedBoardStatus(nextBoardStatus)) {
-                if (task.getCompletedAt() == null) task.setCompletedAt(OffsetDateTime.now());
+                if (task.getCompletedAt() == null)
+                    task.setCompletedAt(OffsetDateTime.now());
             } else {
                 task.setCompletedAt(null);
             }
@@ -681,7 +756,8 @@ public class TeamWorkspaceService {
             task.setFixedStartTime(nextStart);
             task.setFixedEndTime(nextEnd);
             task.setIsFixedTime(true);
-            task.setEstimatedDurationMinutes((int) Math.max(5, Math.min(1440, Duration.between(nextStart, nextEnd).toMinutes())));
+            task.setEstimatedDurationMinutes(
+                    (int) Math.max(5, Math.min(1440, Duration.between(nextStart, nextEnd).toMinutes())));
 
             if (existingBlock == null) {
                 existingBlock = KhoiThoiGian.builder()
@@ -733,8 +809,8 @@ public class TeamWorkspaceService {
                     saved.getId(),
                     "reminder",
                     "Được giao việc " + issueKey + ": " + saved.getTitle(),
-                    actorName + " đã phân công bạn phụ trách \"" + saved.getTitle() + "\" trong nhóm " + ws.getName() + "."
-            );
+                    actorName + " đã phân công bạn phụ trách \"" + saved.getTitle() + "\" trong nhóm " + ws.getName()
+                            + ".");
         }
 
         List<CongViecCon> subtasks = subtaskRepository.findByTaskIdOrderByOrderIndexAsc(saved.getId());
@@ -751,13 +827,15 @@ public class TeamWorkspaceService {
         String myRole = requireMember(workspaceId, userId, ws);
 
         CongViec task = taskRepository.findByIdAndWorkspaceId(issueId, workspaceId)
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy công việc #" + issueId + " trong nhóm."));
+                .orElseThrow(
+                        () -> new ResourceNotFoundException("Không tìm thấy công việc #" + issueId + " trong nhóm."));
 
         boolean canDelete = "OWNER".equals(myRole)
                 || "ADMIN".equals(myRole)
                 || Objects.equals(task.getUserId(), userId);
         if (!canDelete) {
-            throw new IllegalArgumentException("Chỉ Trưởng nhóm, Quản trị viên hoặc người tạo mới có quyền xóa công việc này.");
+            throw new IllegalArgumentException(
+                    "Chỉ Trưởng nhóm, Quản trị viên hoặc người tạo mới có quyền xóa công việc này.");
         }
 
         notificationRepository.detachTaskReferences(task.getId());
@@ -779,7 +857,8 @@ public class TeamWorkspaceService {
             ws.setInviteCode(null);
             ws.setInviteDefaultRole("MEMBER");
         } else {
-            String currentRole = ws.getInviteDefaultRole() != null ? ws.getInviteDefaultRole().toUpperCase(Locale.ROOT) : "MEMBER";
+            String currentRole = ws.getInviteDefaultRole() != null ? ws.getInviteDefaultRole().toUpperCase(Locale.ROOT)
+                    : "MEMBER";
             boolean hasExplicitRole = req.defaultRole() != null && !req.defaultRole().isBlank();
             String requestedRole = hasExplicitRole
                     ? req.defaultRole().trim().toUpperCase(Locale.ROOT)
@@ -789,10 +868,12 @@ public class TeamWorkspaceService {
             }
             if ("ADMIN".equals(requestedRole) && !"OWNER".equals(myRole)) {
                 if (hasExplicitRole) {
-                    throw new IllegalArgumentException("Chỉ Trưởng nhóm (Owner) mới có quyền cấu hình link mời với vai trò Quản trị viên.");
+                    throw new IllegalArgumentException(
+                            "Chỉ Trưởng nhóm (Owner) mới có quyền cấu hình link mời với vai trò Quản trị viên.");
                 }
                 if (Boolean.TRUE.equals(req.regenerate())) {
-                    throw new IllegalArgumentException("Chỉ Trưởng nhóm (Owner) mới có quyền tạo lại mã mời Quản trị viên.");
+                    throw new IllegalArgumentException(
+                            "Chỉ Trưởng nhóm (Owner) mới có quyền tạo lại mã mời Quản trị viên.");
                 }
             }
             if (Boolean.TRUE.equals(req.regenerate()) || ws.getInviteCode() == null || ws.getInviteCode().isBlank()) {
@@ -813,7 +894,8 @@ public class TeamWorkspaceService {
         }
         KhongGianLamViec ws = workspaceRepository.findByInviteCode(cleanCode)
                 .filter(w -> "TEAM".equalsIgnoreCase(w.getWorkspaceType()))
-                .orElseThrow(() -> new ResourceNotFoundException("Liên kết hoặc mã mời nhóm không tồn tại hoặc đã bị tắt."));
+                .orElseThrow(
+                        () -> new ResourceNotFoundException("Liên kết hoặc mã mời nhóm không tồn tại hoặc đã bị tắt."));
 
         boolean alreadyMember = Objects.equals(ws.getUserId(), userId)
                 || teamMemberRepository.existsByWorkspaceIdAndUserId(ws.getId(), userId);
@@ -824,7 +906,8 @@ public class TeamWorkspaceService {
                 .map(m -> (m.fullName() != null && !m.fullName().isBlank()) ? m.fullName() : m.email())
                 .findFirst()
                 .orElseGet(() -> userRepository.findById(ws.getUserId())
-                        .map(u -> (u.getFullName() != null && !u.getFullName().isBlank()) ? u.getFullName() : u.getEmail())
+                        .map(u -> (u.getFullName() != null && !u.getFullName().isBlank()) ? u.getFullName()
+                                : u.getEmail())
                         .orElse("Trưởng nhóm"));
 
         return new TeamWorkspaceDto.JoinPreviewResponse(
@@ -835,8 +918,7 @@ public class TeamWorkspaceService {
                 memberCount,
                 ws.getInviteDefaultRole() != null ? ws.getInviteDefaultRole() : "MEMBER",
                 alreadyMember,
-                ownerName
-        );
+                ownerName);
     }
 
     @Transactional
@@ -847,15 +929,18 @@ public class TeamWorkspaceService {
         }
         KhongGianLamViec ws = workspaceRepository.findByInviteCode(cleanCode)
                 .filter(w -> "TEAM".equalsIgnoreCase(w.getWorkspaceType()))
-                .orElseThrow(() -> new ResourceNotFoundException("Liên kết hoặc mã mời nhóm không tồn tại hoặc đã bị tắt."));
+                .orElseThrow(
+                        () -> new ResourceNotFoundException("Liên kết hoặc mã mời nhóm không tồn tại hoặc đã bị tắt."));
 
-        if (Objects.equals(ws.getUserId(), userId) || teamMemberRepository.existsByWorkspaceIdAndUserId(ws.getId(), userId)) {
+        if (Objects.equals(ws.getUserId(), userId)
+                || teamMemberRepository.existsByWorkspaceIdAndUserId(ws.getId(), userId)) {
             throw new IllegalArgumentException("Bạn đã là thành viên của không gian nhóm \"" + ws.getName() + "\".");
         }
 
-        String role = ws.getInviteDefaultRole() != null && VALID_MEMBER_ROLES.contains(ws.getInviteDefaultRole().toUpperCase(Locale.ROOT))
-                ? ws.getInviteDefaultRole().toUpperCase(Locale.ROOT)
-                : "MEMBER";
+        String role = ws.getInviteDefaultRole() != null
+                && VALID_MEMBER_ROLES.contains(ws.getInviteDefaultRole().toUpperCase(Locale.ROOT))
+                        ? ws.getInviteDefaultRole().toUpperCase(Locale.ROOT)
+                        : "MEMBER";
 
         teamMemberRepository.save(ThanhVienNhom.builder()
                 .workspaceId(ws.getId())
@@ -871,8 +956,7 @@ public class TeamWorkspaceService {
                 null,
                 "success",
                 "Thành viên mới tham gia nhóm " + ws.getName(),
-                joinerName + " đã tham gia không gian nhóm " + ws.getName() + " qua mã mời."
-        );
+                joinerName + " đã tham gia không gian nhóm " + ws.getName() + " qua mã mời.");
 
         if (realtimeEventService != null) {
             List<Long> memberIds = teamMemberRepository.findByWorkspaceIdOrderByIdAsc(ws.getId()).stream()
@@ -893,7 +977,8 @@ public class TeamWorkspaceService {
         KhongGianLamViec ws = requireTeamWorkspace(workspaceId);
         String myRole = resolveMyRole(workspaceId, userId, ws);
         if (!"OWNER".equals(myRole)) {
-            throw new IllegalArgumentException("Chỉ Trưởng nhóm (Owner) hiện tại mới có quyền chuyển nhượng quyền sở hữu.");
+            throw new IllegalArgumentException(
+                    "Chỉ Trưởng nhóm (Owner) hiện tại mới có quyền chuyển nhượng quyền sở hữu.");
         }
         if (req == null || req.newOwnerUserId() == null) {
             throw new IllegalArgumentException("Vui lòng chọn thành viên nhận quyền Trưởng nhóm.");
@@ -901,7 +986,8 @@ public class TeamWorkspaceService {
         if (Objects.equals(req.newOwnerUserId(), userId)) {
             throw new IllegalArgumentException("Thành viên này hiện đã là Trưởng nhóm.");
         }
-        ThanhVienNhom targetMembership = teamMemberRepository.findByWorkspaceIdAndUserId(workspaceId, req.newOwnerUserId())
+        ThanhVienNhom targetMembership = teamMemberRepository
+                .findByWorkspaceIdAndUserId(workspaceId, req.newOwnerUserId())
                 .orElseThrow(() -> new ResourceNotFoundException("Thành viên được chọn không thuộc nhóm này."));
 
         targetMembership.setRole("OWNER");
@@ -927,8 +1013,7 @@ public class TeamWorkspaceService {
                 null,
                 "success",
                 "Bạn đã trở thành Trưởng nhóm " + ws.getName(),
-                actorName + " đã chuyển nhượng quyền Trưởng nhóm (Owner) của dự án " + ws.getName() + " cho bạn."
-        );
+                actorName + " đã chuyển nhượng quyền Trưởng nhóm (Owner) của dự án " + ws.getName() + " cho bạn.");
 
         return toWorkspaceSummary(saved, "ADMIN");
     }
@@ -937,9 +1022,11 @@ public class TeamWorkspaceService {
         String prefix = (projectKey != null && !projectKey.isBlank())
                 ? projectKey.replaceAll("[^A-Za-z0-9]", "").toUpperCase(Locale.ROOT)
                 : "TEAM";
-        if (prefix.length() > 6) prefix = prefix.substring(0, 6);
+        if (prefix.length() > 6)
+            prefix = prefix.substring(0, 6);
         for (int i = 0; i < 10; i++) {
-            String candidate = prefix + "-" + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase(Locale.ROOT);
+            String candidate = prefix + "-"
+                    + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase(Locale.ROOT);
             if (workspaceRepository.findByInviteCode(candidate).isEmpty()) {
                 return candidate;
             }
@@ -1007,6 +1094,14 @@ public class TeamWorkspaceService {
     private TeamWorkspaceDto.WorkspaceSummary toWorkspaceSummary(KhongGianLamViec ws, String myRole) {
         List<TeamWorkspaceDto.MemberInfo> members = buildMemberInfos(ws.getId(), ws.getUserId());
         List<CongViec> issues = taskRepository.findByWorkspaceIdOrderByIdDesc(ws.getId());
+        return assembleWorkspaceSummary(ws, myRole, members, issues);
+    }
+
+    private TeamWorkspaceDto.WorkspaceSummary assembleWorkspaceSummary(
+            KhongGianLamViec ws,
+            String myRole,
+            List<TeamWorkspaceDto.MemberInfo> members,
+            List<CongViec> issues) {
         long doneCount = issues.stream()
                 .filter(t -> "DONE".equalsIgnoreCase(t.getBoardStatus()) || "COMPLETED".equalsIgnoreCase(t.getStatus()))
                 .count();
@@ -1026,33 +1121,47 @@ public class TeamWorkspaceService {
                 canViewInviteCode ? ws.getInviteCode() : null,
                 ws.getInviteDefaultRole() != null ? ws.getInviteDefaultRole() : "MEMBER",
                 !Boolean.FALSE.equals(ws.getAiAllowed()),
-                ws.getCreatedAt()
-        );
+                ws.getCreatedAt());
     }
 
     private List<TeamWorkspaceDto.MemberInfo> buildMemberInfos(Long workspaceId, Long ownerId) {
         List<ThanhVienNhom> rows = teamMemberRepository.findByWorkspaceIdOrderByIdAsc(workspaceId);
         Set<Long> userIds = new LinkedHashSet<>();
-        userIds.add(ownerId);
-        for (ThanhVienNhom r : rows) {
-            userIds.add(r.getUserId());
+        if (ownerId != null) {
+            userIds.add(ownerId);
         }
-        Map<Long, NguoiDung> userMap = userRepository.findAllById(userIds).stream()
-                .collect(Collectors.toMap(NguoiDung::getId, u -> u));
+        for (ThanhVienNhom r : rows) {
+            if (r.getUserId() != null) {
+                userIds.add(r.getUserId());
+            }
+        }
+        Map<Long, NguoiDung> userMap = userIds.isEmpty()
+                ? Map.of()
+                : userRepository.findAllById(userIds).stream()
+                        .collect(Collectors.toMap(NguoiDung::getId, u -> u, (a, b) -> a));
+        return buildMemberInfosFromPreloaded(ownerId, rows, userMap);
+    }
 
+    private List<TeamWorkspaceDto.MemberInfo> buildMemberInfosFromPreloaded(
+            Long ownerId,
+            List<ThanhVienNhom> rows,
+            Map<Long, NguoiDung> userMap) {
         List<TeamWorkspaceDto.MemberInfo> result = new ArrayList<>();
         Set<Long> added = new HashSet<>();
         for (ThanhVienNhom r : rows) {
             NguoiDung u = userMap.get(r.getUserId());
-            if (u == null) continue;
+            if (u == null) {
+                continue;
+            }
             added.add(u.getId());
             result.add(new TeamWorkspaceDto.MemberInfo(
                     u.getId(), u.getFullName(), u.getEmail(), u.getAvatarUrl(), r.getRole(), r.getJoinedAt()));
         }
-        if (!added.contains(ownerId) && userMap.containsKey(ownerId)) {
+        if (ownerId != null && !added.contains(ownerId) && userMap.containsKey(ownerId)) {
             NguoiDung owner = userMap.get(ownerId);
             result.add(0, new TeamWorkspaceDto.MemberInfo(
-                    owner.getId(), owner.getFullName(), owner.getEmail(), owner.getAvatarUrl(), "OWNER", OffsetDateTime.now()));
+                    owner.getId(), owner.getFullName(), owner.getEmail(), owner.getAvatarUrl(), "OWNER",
+                    OffsetDateTime.now()));
         }
         return result;
     }
@@ -1098,12 +1207,12 @@ public class TeamWorkspaceService {
                 completedSubtasksCount,
                 commentCount,
                 t.getCreatedAt(),
-                t.getUpdatedAt()
-        );
+                t.getUpdatedAt());
     }
 
     private void createNotification(Long recipientUserId, Long taskId, String type, String title, String message) {
-        if (recipientUserId == null || title == null || title.isBlank()) return;
+        if (recipientUserId == null || title == null || title.isBlank())
+            return;
         String safeTitle = title.length() > 250 ? title.substring(0, 250) : title;
         notificationRepository.save(ThongBao.builder()
                 .userId(recipientUserId)
@@ -1123,13 +1232,13 @@ public class TeamWorkspaceService {
 
     private Map<Long, NguoiDung> loadUserMap(Long... ids) {
         List<Long> validIds = Arrays.stream(ids).filter(Objects::nonNull).distinct().toList();
-        if (validIds.isEmpty()) return Map.of();
+        if (validIds.isEmpty())
+            return Map.of();
         return userRepository.findAllById(validIds).stream()
                 .collect(Collectors.toMap(NguoiDung::getId, u -> u));
     }
 
-    private final java.util.concurrent.ConcurrentHashMap<Long, Object> issueKeyLocks =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<Long, Object> issueKeyLocks = new java.util.concurrent.ConcurrentHashMap<>();
 
     private String generateNextIssueKey(KhongGianLamViec ws) {
         Object lock = issueKeyLocks.computeIfAbsent(ws.getId(), ignored -> new Object());
@@ -1140,13 +1249,16 @@ public class TeamWorkspaceService {
             List<CongViec> existing = taskRepository.findByWorkspaceIdOrderByIdDesc(ws.getId());
             int maxNum = 0;
             for (CongViec t : existing) {
-                if (t.getIssueKey() == null) continue;
+                if (t.getIssueKey() == null)
+                    continue;
                 int dash = t.getIssueKey().lastIndexOf('-');
                 if (dash >= 0 && dash < t.getIssueKey().length() - 1) {
                     try {
                         int n = Integer.parseInt(t.getIssueKey().substring(dash + 1));
-                        if (n > maxNum) maxNum = n;
-                    } catch (NumberFormatException ignored) {}
+                        if (n > maxNum)
+                            maxNum = n;
+                    } catch (NumberFormatException ignored) {
+                    }
                 }
             }
             return prefix + "-" + (maxNum + 1);
@@ -1176,7 +1288,8 @@ public class TeamWorkspaceService {
             if (!cleanWord.isEmpty()) {
                 sb.append(Character.toUpperCase(cleanWord.charAt(0)));
             }
-            if (sb.length() >= 4) break;
+            if (sb.length() >= 4)
+                break;
         }
         if (sb.length() < 2) {
             String fallback = normalized.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "");
@@ -1189,7 +1302,8 @@ public class TeamWorkspaceService {
     }
 
     private String normalizeEnum(String val, Set<String> allowed, String fallback) {
-        if (val == null || val.isBlank()) return fallback;
+        if (val == null || val.isBlank())
+            return fallback;
         String upper = val.trim().toUpperCase(Locale.ROOT);
         return allowed.contains(upper) ? upper : fallback;
     }

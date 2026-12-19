@@ -10,14 +10,14 @@
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: none;
   }
 }
 
 @keyframes nearbyPopoverOut {
   from {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: none;
   }
   to {
     opacity: 0;
@@ -41,7 +41,7 @@
   }
   to {
     opacity: 1;
-    transform: translateX(0) scale(1);
+    transform: none;
   }
 }
 
@@ -79,7 +79,7 @@
     0 6px 16px -4px rgba(15, 23, 42, 0.12),
     0 0 0 1px rgba(66, 108, 103, 0.08);
   overflow: hidden;
-  animation: nearbyPopoverIn 0.16s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: nearbyPopoverIn 0.16s cubic-bezier(0.16, 1, 0.3, 1) backwards;
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
@@ -507,7 +507,7 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
-  animation: nearbySubFloatIn 0.14s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: nearbySubFloatIn 0.14s cubic-bezier(0.16, 1, 0.3, 1) backwards;
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
@@ -642,22 +642,23 @@
 /* ── Manual Area Input ── */
 .nearby-manual-area-form {
   display: flex;
-  align-items: center;
-  gap: 5px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   width: 100%;
-  padding: 6px 9px;
+  padding: 8px 10px;
   border-top: 1px dashed var(--border, #D5DEE7);
 }
 
 .nearby-manual-area-input {
-  flex: 1;
+  width: 100%;
   min-width: 0;
-  padding: 5px 8px;
-  border-radius: 7px;
+  padding: 6px 9px;
+  border-radius: 8px;
   border: 1px solid var(--border, #D5DEE7);
   background: var(--surface, #FFFFFF);
   color: var(--text, #202B37);
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   outline: none;
 }
 
@@ -672,15 +673,22 @@
 }
 
 .nearby-manual-area-btn {
-  padding: 5px 9px;
-  border-radius: 7px;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 8px;
   border: none;
   background: var(--primary, #426C67);
   color: var(--on-primary, #FFFFFF);
-  font-size: 0.69rem;
+  font-size: 0.72rem;
   font-weight: 700;
   white-space: nowrap;
   cursor: pointer;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.nearby-manual-area-btn:hover:not(:disabled) {
+  background: var(--primary-dark, #345954);
+  color: var(--on-primary, #FFFFFF);
 }
 
 .nearby-manual-area-btn:disabled {
