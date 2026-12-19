@@ -19,6 +19,18 @@ public class AutoScheduleDto {
     private Boolean applyImmediately; // if true, saves to TimeBlock directly; if false, previews
     private String breakStartTime; // HH:mm; optional personal break window
     private String breakEndTime;   // HH:mm; optional personal break window
+    private List<PlannedSlot> plannedSlots; // optional AI-previewed slots to apply verbatim
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class PlannedSlot {
+        private Long taskId;
+        private OffsetDateTime startTime;
+        private OffsetDateTime endTime;
+        private String slotRationale;
+    }
 
     @Data
     @Builder

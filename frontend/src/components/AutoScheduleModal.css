@@ -1,0 +1,492 @@
+/* ====================================================== */
+/*  AUTO-SCHEDULE MODAL — Nordic Slate & Sage-Teal        */
+/* ====================================================== */
+
+.asm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(12, 20, 30, 0.58);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  animation: modalBackdropFadeIn 0.2s ease-out both;
+}
+
+.asm-overlay.is-closing {
+  pointer-events: none;
+  animation: modalBackdropFadeOut 0.18s ease-in forwards;
+}
+
+.asm-shell {
+  width: min(580px, 100%);
+  max-height: min(88vh, 720px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 24px 60px rgba(3, 10, 18, 0.34);
+  animation: modalSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.asm-shell.is-closing {
+  pointer-events: none;
+  animation: modalSlideDown 0.18s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+/* Header */
+.asm-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border-light);
+  background: var(--surface);
+}
+
+.asm-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.asm-header-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--primary-bg);
+  border: 1px solid color-mix(in srgb, var(--primary) 24%, transparent);
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.asm-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 750;
+  letter-spacing: -0.015em;
+  color: var(--text);
+  line-height: 1.25;
+}
+
+.asm-subtitle {
+  margin: 2px 0 0;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.asm-close-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.asm-close-btn:hover {
+  background: var(--border-light);
+  color: var(--text);
+}
+
+/* Body */
+.asm-body {
+  padding: 18px 20px;
+  overflow-y: auto;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.asm-section-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+  display: block;
+}
+
+/* Date Controls */
+.asm-date-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 142px;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.asm-date-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+  white-space: nowrap;
+}
+
+.asm-date-btn:hover {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  background: var(--border-light);
+}
+
+.asm-date-btn.is-active {
+  border-color: var(--primary);
+  background: var(--primary-bg);
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.asm-date-sub {
+  font-size: 0.74rem;
+  opacity: 0.82;
+  font-weight: 500;
+}
+
+.asm-date-picker-wrap {
+  display: flex;
+  align-items: stretch;
+}
+
+.asm-date-picker-wrap .date-input-wrapper,
+.asm-date-picker-wrap input {
+  width: 100%;
+  min-height: 38px;
+}
+
+/* Policy Pills (Anti-burnout & Daily Routines only) */
+.asm-policy-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.asm-policy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-3);
+  background: var(--border-light);
+  border: 1px solid var(--border);
+}
+
+.asm-policy-pill svg {
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+/* Primary Generate Action */
+.asm-generate-btn {
+  width: 100%;
+  padding: 11px 18px;
+  border-radius: 11px;
+  border: none;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 0.88rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: filter 0.15s ease, transform 0.12s ease;
+}
+
+.asm-generate-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.asm-generate-btn:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.asm-generate-btn:disabled {
+  opacity: 0.68;
+  cursor: not-allowed;
+}
+
+/* Strategy Summary Box */
+.asm-strategy-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--primary-bg);
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 0.82rem;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.asm-strategy-icon {
+  color: var(--primary);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.asm-strategy-title {
+  font-weight: 700;
+  margin-bottom: 2px;
+  color: var(--text);
+}
+
+/* Proposal List */
+.asm-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 2px;
+}
+
+.asm-list-title {
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.asm-regen-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--primary);
+  font-size: 0.76rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.asm-regen-btn:hover:not(:disabled) {
+  background: var(--primary-bg);
+  border-color: color-mix(in srgb, var(--primary) 25%, transparent);
+}
+
+.asm-empty-box {
+  padding: 26px 16px;
+  border-radius: 12px;
+  border: 1px dashed var(--border);
+  background: color-mix(in srgb, var(--bg) 50%, var(--surface));
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.asm-empty-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--border-light);
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2px;
+}
+
+.asm-empty-title {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.asm-empty-sub {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  max-width: 390px;
+  line-height: 1.45;
+  margin: 0;
+}
+
+.asm-proposals {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.asm-proposal-card {
+  padding: 11px 13px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--bg) 55%, var(--surface));
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.14s ease;
+}
+
+.asm-proposal-card:hover {
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+}
+
+.asm-proposal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.asm-proposal-title {
+  font-weight: 700;
+  font-size: 0.86rem;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asm-time-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.73rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--primary);
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+  flex-shrink: 0;
+}
+
+.asm-proposal-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.asm-quad-badge {
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-weight: 700;
+  font-size: 0.69rem;
+  flex-shrink: 0;
+}
+
+.asm-quad-badge.is-q1 {
+  background: color-mix(in srgb, #ef4444 14%, var(--surface));
+  color: #dc2626;
+}
+
+.asm-quad-badge.is-q2 {
+  background: var(--primary-bg);
+  color: var(--primary);
+}
+
+.asm-quad-badge.is-q3 {
+  background: color-mix(in srgb, #f59e0b 16%, var(--surface));
+  color: #b45309;
+}
+
+.asm-quad-badge.is-q4 {
+  background: var(--border-light);
+  color: var(--text-muted);
+}
+
+/* Footer */
+.asm-footer {
+  padding: 13px 20px;
+  border-top: 1px solid var(--border-light);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  background: var(--surface);
+}
+
+.asm-btn-secondary {
+  padding: 8px 16px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-3);
+  font-weight: 600;
+  font-size: 0.84rem;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.asm-btn-secondary:hover {
+  background: var(--border-light);
+  color: var(--text);
+}
+
+.asm-btn-apply {
+  padding: 8px 18px;
+  border-radius: 9px;
+  border: none;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 700;
+  font-size: 0.84rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: filter 0.15s ease;
+}
+
+.asm-btn-apply:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.asm-btn-apply:disabled {
+  opacity: 0.68;
+  cursor: not-allowed;
+}
+
+@media (max-width: 560px) {
+  .asm-date-row {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .asm-date-picker-wrap {
+    grid-column: 1 / -1;
+  }
+}

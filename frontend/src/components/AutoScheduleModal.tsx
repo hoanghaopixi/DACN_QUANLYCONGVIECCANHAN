@@ -2,14 +2,17 @@ import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useLanguage } from '../i18n/LanguageContext';
 import {
-  X, Sparkles, CheckCircle2,
-  Loader2, Zap
+  X, Sparkles, CheckCircle2, Loader2, Calendar,
+  CalendarDays, Clock, RotateCcw, ShieldCheck, Repeat
 } from 'lucide-react';
 import { AutoScheduleResponse } from '../types';
 import { autoScheduleService } from '../services/autoScheduleService';
 import { aiPrivacyService } from '../services/aiPrivacyService';
 import { useModalAnimation } from '../hooks/useModalAnimation';
 import { formatApiErrorMessage } from '../utils/apiErrorHandler';
+import { formatDateDDMMYYYY } from '../utils/dateTimeFormat';
+import DateInput from './DateInput';
+import './AutoScheduleModal.css';
 
 // The optimizer returns fixed server copy, not Gemini text. Adapt only known
 // templates at display time; leave any unfamiliar response unchanged.
@@ -18,6 +21,28 @@ const timeOfDay: Record<string, string> = {
 };
 
 function englishScheduleSummary(message: string, date: string) {
+  const offDay = /^Ngày \d{2}\/\d{2}\/\d{4} không nằm trong ngày làm việc đã cài đặt và tùy chọn cuối tuần đang tắt, nên chưa xếp thêm hoạt động thường ngày\.$/.test(message);
+  if (offDay) {
+    return `${date} is outside your configured working days and weekend scheduling is turned off, so no daily routines were added.`;
+  }
+  const burnoutEmpty = /^Lịch ngày \d{2}\/\d{2}\/\d{4} đã đủ tải nên AI không xếp thêm hoạt động thường ngày để tránh quá sức\.$/.test(message);
+  if (burnoutEmpty) {
+    return `Your schedule on ${date} is already full, so AI skipped adding more daily routines to prevent overload.`;
+  }
+  const routineEmpty = /^Không còn hoạt động thường ngày nào cần xếp thêm cho ngày \d{2}\/\d{2}\/\d{4} \(các thói quen đã có lịch hoặc chưa có thói quen lặp lại\)\.$/.test(message);
+  if (routineEmpty) {
+    return `No daily routines left to schedule for ${date} (your routines are already on the calendar or none are set up yet).`;
+  }
+  const routinePaused = /^Đã xếp (\d+) hoạt động thường ngày \((\d+) phút\) cho ngày \d{2}\/\d{2}\/\d{4} với khoảng nghỉ tối thiểu (\d+) phút; tạm dừng xếp thêm (\d+) hoạt động để tránh quá sức\.$/.exec(message);
+  if (routinePaused) {
+    const [, scheduled, mins, buffer, remaining] = routinePaused;
+    return `Scheduled ${scheduled} daily ${scheduled === '1' ? 'routine' : 'routines'} (${mins} min) for ${date} with at least ${buffer} min between sessions. Paused ${remaining} more to prevent overload.`;
+  }
+  const routineDone = /^Đã xếp (\d+) hoạt động thường ngày \((\d+) phút\) cho ngày \d{2}\/\d{2}\/\d{4} với khoảng nghỉ tối thiểu (\d+) phút giữa các phiên để giữ nhịp bền bỉ\.$/.exec(message);
+  if (routineDone) {
+    const [, scheduled, mins, buffer] = routineDone;
+    return `Scheduled ${scheduled} daily ${scheduled === '1' ? 'routine' : 'routines'} (${mins} min) for ${date} with at least ${buffer} min between sessions to keep a sustainable pace.`;
+  }
   const weekend = /^Cuối tuần \(\d{2}\/\d{2}\/\d{4}\): đã xếp (\d+) hoạt động cá nhân, sức khỏe hoặc giải trí theo khoảng nghỉ (\d+) phút; còn (\d+) việc chưa có khung phù hợp\.$/.exec(message);
   if (weekend) {
     const [, scheduled, buffer, remaining] = weekend;
@@ -54,6 +79,10 @@ function englishSlotRationale(message: string) {
   const translated = sentences.map((sentence) => {
     const fixed = optimizerSentences.get(sentence);
     if (fixed) return fixed;
+    const recurringRoutine = /^Duy trì thói quen định kỳ vào khung (buổi sáng|buổi chiều|buổi tối)\.$/.exec(sentence);
+    if (recurringRoutine) return `Maintains your recurring habit in the ${timeOfDay[recurringRoutine[1]]}.`;
+    const dailyRoutine = /^Xếp hoạt động thường ngày vào khung (buổi sáng|buổi chiều|buổi tối) cân bằng tải\.$/.exec(sentence);
+    if (dailyRoutine) return `Placed this daily routine in a balanced ${timeOfDay[dailyRoutine[1]]} slot.`;
     const priority = /^Dành khung (buổi sáng|buổi chiều|buổi tối) cho việc quan trọng cần lên lịch \(Q2\)\.$/.exec(sentence);
     if (priority) return `Reserved a ${timeOfDay[priority[1]]} slot for this important task (Q2).`;
     const session = /^Tự động chia nhỏ công việc dài \(Phiên (\d+), (\d+) phút\)\.$/.exec(sentence);
@@ -87,7 +116,7 @@ export default function AutoScheduleModal({
   const isEnglishRef = useRef(isEnglish);
   isEnglishRef.current = isEnglish;
   const trCurrent = (vi: string, en: string) => isEnglishRef.current ? en : vi;
-  const { shouldRender, isClosing } = useModalAnimation(isOpen, 220);
+  const { shouldRender, isClosing } = useModalAnimation(isOpen, 200);
 
   const getTodayStr = () => {
     const d = new Date();
@@ -100,7 +129,10 @@ export default function AutoScheduleModal({
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   };
 
-  const [targetDate, setTargetDate] = useState<string>(getTodayStr());
+  const todayStr = getTodayStr();
+  const tomorrowStr = getTomorrowStr();
+
+  const [targetDate, setTargetDate] = useState<string>(todayStr);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isApplying, setIsApplying] = useState<boolean>(false);
   const [previewResult, setPreviewResult] = useState<AutoScheduleResponse | null>(null);
@@ -125,6 +157,7 @@ export default function AutoScheduleModal({
   };
 
   const handleTargetDateChange = (date: string) => {
+    if (!date) return;
     setTargetDate(date);
     setPreviewResult(null);
     setPreviewContext(null);
@@ -166,7 +199,7 @@ export default function AutoScheduleModal({
 
   const handleGeneratePreview = async () => {
     if (!isWorkspaceAllowed) {
-      onShowToast(trCurrent('Không gian này đang bị khóa quyền riêng tư để bảo vệ dữ liệu bí mật.', "AI access is disabled for this workspace to protect private data."));
+      onShowToast(trCurrent('Không gian này đang bị khóa quyền riêng tư để bảo vệ dữ liệu bí mật.', 'AI access is disabled for this workspace to protect private data.'));
       return;
     }
     setIsLoading(true);
@@ -181,13 +214,13 @@ export default function AutoScheduleModal({
       setPreviewResult(res);
       setPreviewContext(context);
       if (res.proposals.length === 0) {
-        onShowToast(trCurrent('Không có công việc nào cần xếp lịch hoặc không còn khoảng trống phù hợp!', "There are no tasks to schedule or no suitable time slots left."));
+        onShowToast(trCurrent('Không còn hoạt động thường ngày nào cần xếp hoặc lịch ngày đã đủ tải.', 'No daily routines left to schedule or your day is already balanced.'));
       } else {
-        onShowToast(trCurrent(`Đã tìm thấy ${res.proposals.length} vị trí sắp xếp tối ưu!`, `Found ${res.proposals.length} suitable time ${res.proposals.length === 1 ? 'slot' : 'slots'}!`));
+        onShowToast(trCurrent(`Đã đề xuất ${res.proposals.length} hoạt động thường ngày cân bằng tải!`, `Suggested ${res.proposals.length} balanced daily ${res.proposals.length === 1 ? 'routine' : 'routines'}!`));
       }
     } catch (err) {
       console.error('Lỗi khi chạy tự động xếp lịch:', err);
-      onShowToast(formatApiErrorMessage(err, trCurrent('Lỗi khi gọi trợ lý AI xếp lịch!', "Could not generate an AI schedule preview.")));
+      onShowToast(formatApiErrorMessage(err, trCurrent('Lỗi khi gọi trợ lý AI xếp lịch!', 'Could not generate an AI schedule preview.')));
     } finally {
       setIsLoading(false);
     }
@@ -201,20 +234,26 @@ export default function AutoScheduleModal({
         ...previewContext,
         targetDate: previewResult.targetDate,
         taskIds: previewResult.proposals.map((proposal) => proposal.taskId),
+        plannedSlots: previewResult.proposals.map((proposal) => ({
+          taskId: proposal.taskId,
+          startTime: proposal.startTime,
+          endTime: proposal.endTime,
+          slotRationale: proposal.slotRationale,
+        })),
         applyImmediately: true,
       });
       if (!appliedResult.applied || !appliedResult.scheduledCount) {
         setPreviewResult(null);
         setPreviewContext(null);
-        onShowToast(trCurrent('Lịch đã thay đổi nên kế hoạch cũ không còn áp dụng được. Hãy tạo bản xem trước mới nhé.', "Your calendar changed, so this plan no longer applies. Generate a new preview."));
+        onShowToast(trCurrent('Lịch đã thay đổi nên kế hoạch cũ không còn áp dụng được. Hãy tạo bản xem trước mới nhé.', 'Your calendar changed, so this plan no longer applies. Generate a new preview.'));
         return;
       }
-      onShowToast(trCurrent(`🎉 Đã áp dụng ${appliedResult.scheduledCount || 0} công việc vào lịch trình thành công!`, `🎉 Scheduled ${appliedResult.scheduledCount || 0} ${appliedResult.scheduledCount === 1 ? 'task' : 'tasks'} successfully!`));
+      onShowToast(trCurrent(`Đã áp dụng ${appliedResult.scheduledCount || 0} hoạt động thường ngày vào lịch trình!`, `Scheduled ${appliedResult.scheduledCount || 0} daily ${appliedResult.scheduledCount === 1 ? 'routine' : 'routines'} successfully!`));
       onApplied();
       onClose();
     } catch (err) {
       console.error('Lỗi khi áp dụng lịch trình:', err);
-      onShowToast(formatApiErrorMessage(err, trCurrent('Không thể áp dụng lịch trình lúc này. Vui lòng thử lại!', "Could not apply the schedule. Please try again.")));
+      onShowToast(formatApiErrorMessage(err, trCurrent('Không thể áp dụng lịch trình lúc này. Vui lòng thử lại!', 'Could not apply the schedule. Please try again.')));
     } finally {
       setIsApplying(false);
     }
@@ -222,7 +261,7 @@ export default function AutoScheduleModal({
 
   const displayDate = (date: string) => isEnglish
     ? new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
-    : date;
+    : formatDateDDMMYYYY(date);
 
   const formatSlotTime = (startStr: string, endStr: string) => {
     const s = new Date(startStr);
@@ -230,8 +269,23 @@ export default function AutoScheduleModal({
     return `${s.getHours().toString().padStart(2, '0')}:${s.getMinutes().toString().padStart(2, '0')} – ${e.getHours().toString().padStart(2, '0')}:${e.getMinutes().toString().padStart(2, '0')}`;
   };
 
+  const getQuadrantBadge = (quadrant?: string) => {
+    switch (quadrant) {
+      case 'DO_FIRST':
+        return { label: tr('Q1 · Làm ngay', 'Q1 · Do first'), cls: 'is-q1' };
+      case 'DELEGATE':
+        return { label: tr('Q3 · Xử lý nhanh', 'Q3 · Delegate'), cls: 'is-q3' };
+      case 'DONT_DO':
+        return { label: tr('Q4 · Nhẹ nhàng', 'Q4 · Light'), cls: 'is-q4' };
+      case 'SCHEDULE':
+      default:
+        return { label: tr('Q2 · Lên lịch', 'Q2 · Schedule'), cls: 'is-q2' };
+    }
+  };
+
   return createPortal(
     <div
+      className={`asm-overlay${isClosing ? ' is-closing' : ''}`}
       onMouseDown={(e) => {
         backdropMouseDownRef.current = e.target === e.currentTarget;
       }}
@@ -242,344 +296,227 @@ export default function AutoScheduleModal({
           onClose();
         }
       }}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        backgroundColor: 'rgba(15, 23, 42, 0.65)',
-        backdropFilter: 'blur(5px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 9999,
-        padding: 16,
-        animation: isClosing ? 'modalBackdropFadeOut 0.2s ease-in forwards' : 'modalBackdropFadeIn 0.2s ease-out both',
-        pointerEvents: isClosing ? 'none' : 'auto',
-      }}
     >
       <div
+        className={`asm-shell${isClosing ? ' is-closing' : ''}`}
         onMouseDown={() => {
           backdropMouseDownRef.current = false;
         }}
         role="dialog"
         aria-modal="true"
-        aria-label={tr('Tự động xếp lịch thông minh 1 chạm', 'One-click AI scheduling')}
+        aria-label={tr('Tự động xếp lịch hoạt động thường ngày', 'Auto-schedule daily routines')}
         onClick={(e) => e.stopPropagation()}
-        style={{
-          background: 'var(--surface)',
-          borderRadius: 20,
-          border: '1px solid var(--border)',
-          width: '100%',
-          maxWidth: 620,
-          maxHeight: '90vh',
-          display: 'flex',
-          flexDirection: 'column',
-          boxShadow: 'var(--shadow-lg)',
-          overflow: 'hidden',
-          animation: isClosing
-            ? 'modalSlideDown 0.2s cubic-bezier(0.4, 0, 1, 1) forwards'
-            : 'modalSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both',
-        }}
       >
         {/* Header */}
-        <div
-          style={{
-            padding: '18px 24px',
-            borderBottom: '1px solid var(--border)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            background: 'linear-gradient(135deg, rgba(108, 92, 231, 0.08), rgba(59, 130, 246, 0.05))',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 10,
-                background: 'linear-gradient(135deg, #6C5CE7, #3B82F6)',
-                color: '#fff',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <Zap size={20} />
+        <div className="asm-header">
+          <div className="asm-header-left">
+            <div className="asm-header-icon">
+              <Sparkles size={18} />
             </div>
             <div>
-              <h2 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--text)' }}>
-                {tr("Tự động xếp lịch thông minh 1 chạm", "One-click AI scheduling")}
+              <h2 className="asm-title">
+                {tr('Tự động xếp lịch hoạt động thường ngày', 'Auto-schedule daily routines')}
               </h2>
-              <p style={{ fontSize: '0.78rem', color: 'var(--text-3)' }}>
-                {tr("AI phân tích thời gian trống và xếp việc theo Ma trận Eisenhower & Giờ làm việc.", "AI finds open time slots and schedules tasks based on the Eisenhower Matrix and your working hours.")}
+              <p className="asm-subtitle">
+                {tr(
+                  'AI phân tích lịch sử 30 ngày gần nhất để xếp thói quen & hoạt động thường ngày vào khung giờ phù hợp, tự giới hạn tải tránh đuối việc.',
+                  'AI analyzes your past 30 days of history to schedule daily routines into optimal slots with anti-burnout workload caps.',
+                )}
               </p>
             </div>
           </div>
 
           <button
             type="button"
+            className="asm-close-btn"
             onClick={onClose}
             aria-label={tr('Đóng', 'Close')}
-            style={{
-              padding: 6,
-              borderRadius: 8,
-              border: 'none',
-              background: 'transparent',
-              color: 'var(--text-muted)',
-              cursor: 'pointer',
-            }}
           >
             <X size={18} />
           </button>
         </div>
 
-        {/* Body content */}
-        <div style={{ padding: '20px 24px', overflowY: 'auto', flex: 1 }}>
-          {/* Target Date Selector */}
-          <div style={{ marginBottom: 18 }}>
-            <label style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text)', display: 'block', marginBottom: 8 }}>
-              {tr("CHỌN NGÀY CẦN XẾP LỊCH:", "SELECT A DAY TO SCHEDULE:")}
-            </label>
-            <div style={{ display: 'flex', gap: 10 }}>
+        {/* Body */}
+        <div className="asm-body">
+          {/* Date Selector */}
+          <div>
+            <span className="asm-section-label">
+              {tr('Chọn ngày cần xếp lịch', 'Select a day to schedule')}
+            </span>
+            <div className="asm-date-row">
               <button
                 type="button"
-                onClick={() => handleTargetDateChange(getTodayStr())}
-                style={{
-                  flex: 1,
-                  padding: '10px 14px',
-                  borderRadius: 10,
-                  border: targetDate === getTodayStr() ? '1.5px solid var(--primary)' : '1px solid var(--border)',
-                  background: targetDate === getTodayStr() ? 'var(--primary-bg)' : 'var(--surface)',
-                  color: targetDate === getTodayStr() ? 'var(--primary)' : 'var(--text)',
-                  fontWeight: 700,
-                  fontSize: '0.84rem',
-                  cursor: 'pointer',
-                }}
+                className={`asm-date-btn${targetDate === todayStr ? ' is-active' : ''}`}
+                onClick={() => handleTargetDateChange(todayStr)}
               >
-                {tr("📅 Hôm nay (", "📅 Today (")}{displayDate(getTodayStr())})
+                <Calendar size={14} />
+                <span>{tr('Hôm nay', 'Today')}</span>
+                <span className="asm-date-sub">({displayDate(todayStr)})</span>
               </button>
               <button
                 type="button"
-                onClick={() => handleTargetDateChange(getTomorrowStr())}
-                style={{
-                  flex: 1,
-                  padding: '10px 14px',
-                  borderRadius: 10,
-                  border: targetDate === getTomorrowStr() ? '1.5px solid var(--primary)' : '1px solid var(--border)',
-                  background: targetDate === getTomorrowStr() ? 'var(--primary-bg)' : 'var(--surface)',
-                  color: targetDate === getTomorrowStr() ? 'var(--primary)' : 'var(--text)',
-                  fontWeight: 700,
-                  fontSize: '0.84rem',
-                  cursor: 'pointer',
-                }}
+                className={`asm-date-btn${targetDate === tomorrowStr ? ' is-active' : ''}`}
+                onClick={() => handleTargetDateChange(tomorrowStr)}
               >
-                {tr("🚀 Ngày mai (", "🚀 Tomorrow (")}{displayDate(getTomorrowStr())})
+                <CalendarDays size={14} />
+                <span>{tr('Ngày mai', 'Tomorrow')}</span>
+                <span className="asm-date-sub">({displayDate(tomorrowStr)})</span>
               </button>
+              <div className="asm-date-picker-wrap">
+                <DateInput
+                  value={targetDate}
+                  onChange={handleTargetDateChange}
+                  ariaLabel={tr('Chọn ngày khác', 'Pick another date')}
+                />
+              </div>
             </div>
           </div>
 
-          {/* Action Trigger Button */}
+          {/* Workload Guard Summary Pills */}
+          <div className="asm-policy-bar">
+            <span className="asm-policy-pill">
+              <Sparkles size={12} />
+              <span>{tr('AI phân tích lịch sử 30 ngày', '30-day history AI analysis')}</span>
+            </span>
+            <span className="asm-policy-pill">
+              <Repeat size={12} />
+              <span>{tr('Chỉ hoạt động thường ngày', 'Daily routines only')}</span>
+            </span>
+            <span className="asm-policy-pill">
+              <ShieldCheck size={12} />
+              <span>{tr('Giới hạn tải chống đuối việc', 'Anti-burnout daily cap')}</span>
+            </span>
+            <span className="asm-policy-pill">
+              <Clock size={12} />
+              <span>{tr('Nghỉ tối thiểu 15p/phiên', 'Min 15 min buffer')}</span>
+            </span>
+          </div>
+
+          {/* Primary Action Button */}
           {!previewResult && (
             <button
               type="button"
+              className="asm-generate-btn"
               onClick={handleGeneratePreview}
               disabled={isLoading}
-              style={{
-                width: '100%',
-                padding: '12px 20px',
-                borderRadius: 12,
-                background: 'var(--primary)',
-                color: 'var(--on-primary)',
-                fontSize: '0.92rem',
-                fontWeight: 700,
-                border: 'none',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 10,
-                cursor: isLoading ? 'not-allowed' : 'pointer',
-                marginBottom: 16,
-              }}
             >
               {isLoading ? (
                 <>
-                  <Loader2 size={18} className="spin-animate" />
-                  <span>{tr("AI đang tìm khoảng trống & tối ưu ma trận...", "AI is finding open time slots and prioritizing tasks...")}</span>
+                  <Loader2 size={17} className="spin-animate" />
+                  <span>{tr('AI đang phân tích lịch sử 30 ngày & cân bằng tải...', 'AI is analyzing your 30-day history & workload...')}</span>
                 </>
               ) : (
                 <>
-                  <Sparkles size={18} />
-                  <span>{tr("Phân tích & Tự động tạo lịch trình", "Generate AI schedule")}</span>
+                  <Sparkles size={17} />
+                  <span>{tr('Phân tích lịch sử 30 ngày & Đề xuất lịch', 'Analyze 30-day history & suggest schedule')}</span>
                 </>
               )}
             </button>
           )}
 
-          {/* AI Strategy Preview */}
+          {/* Preview Result */}
           {previewResult && (
-            <div>
-              <div
-                style={{
-                  padding: '12px 16px',
-                  borderRadius: 12,
-                  background: 'var(--primary-bg)',
-                  border: '1px solid color-mix(in srgb, var(--primary) 26%, var(--border))',
-                  marginBottom: 16,
-                  fontSize: '0.84rem',
-                  color: 'var(--text)',
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: 10,
-                }}
-              >
-                <Sparkles size={18} style={{ flexShrink: 0, marginTop: 2, color: 'var(--primary)' }} />
+            <>
+              <div className="asm-strategy-card">
+                <Sparkles size={17} className="asm-strategy-icon" />
                 <div>
-                  <div style={{ fontWeight: 700, marginBottom: 2 }}>{tr("Kế hoạch xếp lịch của AI:", "AI scheduling plan:")}</div>
-                  <div>{isEnglish ? englishScheduleSummary(previewResult.aiStrategySummary, displayDate(previewResult.targetDate)) : previewResult.aiStrategySummary}</div>
+                  <div className="asm-strategy-title">
+                    {tr('Kế hoạch cân bằng của AI', 'Balanced AI plan')}
+                  </div>
+                  <div>
+                    {isEnglish
+                      ? englishScheduleSummary(previewResult.aiStrategySummary, displayDate(previewResult.targetDate))
+                      : previewResult.aiStrategySummary}
+                  </div>
                 </div>
               </div>
 
-              <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text)', marginBottom: 8, display: 'flex', justifyContent: 'space-between' }}>
-                <span>{tr(
-                  `DANH SÁCH ${previewResult.proposals.length} CÔNG VIỆC ĐƯỢC XẾP:`,
-                  `${previewResult.proposals.length} ${previewResult.proposals.length === 1 ? 'TASK' : 'TASKS'} TO SCHEDULE:`,
-                )}</span>
+              <div className="asm-list-head">
+                <span className="asm-list-title">
+                  {tr(
+                    `Danh sách ${previewResult.proposals.length} hoạt động đề xuất`,
+                    `${previewResult.proposals.length} suggested ${previewResult.proposals.length === 1 ? 'routine' : 'routines'}`,
+                  )}
+                </span>
                 <button
                   type="button"
+                  className="asm-regen-btn"
                   onClick={handleGeneratePreview}
-                  style={{ color: 'var(--primary)', cursor: 'pointer', fontSize: '0.78rem' }}
+                  disabled={isLoading || isApplying}
                 >
-                  {tr("Xếp lại", "Regenerate")}
+                  <RotateCcw size={13} />
+                  <span>{tr('Xếp lại', 'Regenerate')}</span>
                 </button>
               </div>
 
               {previewResult.proposals.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: '24px 0', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
-                  {tr("Không còn công việc chờ xử lý trong danh sách.", "No pending tasks to schedule.")}
+                <div className="asm-empty-box">
+                  <div className="asm-empty-icon">
+                    <Repeat size={18} />
+                  </div>
+                  <div className="asm-empty-title">
+                    {tr('Chưa có hoạt động thường ngày nào cần xếp thêm', 'No daily routines to add')}
+                  </div>
+                  <p className="asm-empty-sub">
+                    {tr(
+                      'Các thói quen của ngày này đã nằm trên lịch, ngày đã đủ tải, hoặc bạn chưa bật lặp lại / tạo hoạt động thường ngày (vd: Đọc sách, Tập gym, Học tiếng Anh...).',
+                      'Your routines for this day are already scheduled, your daily load is full, or you have not added recurring/daily routines yet.',
+                    )}
+                  </p>
                 </div>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 300, overflowY: 'auto', paddingRight: 4 }}>
-                  {previewResult.proposals.map((p, idx) => (
-                    <div
-                      key={idx}
-                      style={{
-                        padding: '12px 14px',
-                        borderRadius: 12,
-                        background: 'var(--border-light)',
-                        border: '1px solid var(--border)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 6,
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <div style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--text)' }}>
-                          {p.title}
+                <div className="asm-proposals">
+                  {previewResult.proposals.map((p, idx) => {
+                    const quad = getQuadrantBadge(p.eisenhowerQuadrant);
+                    return (
+                      <div key={`${p.taskId}-${idx}`} className="asm-proposal-card">
+                        <div className="asm-proposal-top">
+                          <div className="asm-proposal-title" title={p.title}>{p.title}</div>
+                          <span className="asm-time-badge">
+                            <Clock size={12} />
+                            <span>{formatSlotTime(p.startTime, p.endTime)} ({p.durationMinutes}{tr('p', ' min')})</span>
+                          </span>
                         </div>
-                        <div
-                          style={{
-                            fontSize: '0.74rem',
-                            fontWeight: 700,
-                            padding: '3px 8px',
-                            borderRadius: 6,
-                            background: 'var(--surface)',
-                            color: 'var(--primary)',
-                            border: '1px solid var(--border)',
-                          }}
-                        >
-                          ⏰ {formatSlotTime(p.startTime, p.endTime)} ({p.durationMinutes}{tr('p', ' min')})
+                        <div className="asm-proposal-meta">
+                          <span className={`asm-quad-badge ${quad.cls}`}>{quad.label}</span>
+                          <span>{isEnglish ? englishSlotRationale(p.slotRationale) : p.slotRationale}</span>
                         </div>
                       </div>
-
-                      <div style={{ fontSize: '0.76rem', color: 'var(--text-3)', display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <span
-                          style={{
-                            padding: '2px 7px',
-                            borderRadius: 5,
-                            background: p.eisenhowerQuadrant === 'DO_FIRST'
-                              ? 'color-mix(in srgb, #EF4444 15%, var(--surface))'
-                              : 'color-mix(in srgb, #6366F1 15%, var(--surface))',
-                            color: p.eisenhowerQuadrant === 'DO_FIRST' ? '#EF4444' : 'var(--primary)',
-                            fontWeight: 700,
-                            fontSize: '0.7rem',
-                          }}
-                        >
-                          {p.eisenhowerQuadrant === 'DO_FIRST'
-                            ? tr('Q1: Làm ngay', 'Q1: Do first')
-                            : isEnglish && p.eisenhowerQuadrant === 'DELEGATE'
-                              ? 'Q3: Delegate'
-                              : isEnglish && p.eisenhowerQuadrant === 'DONT_DO'
-                                ? 'Q4: Do not do'
-                                : tr('Q2: Lên lịch', 'Q2: Schedule')}
-                        </span>
-                        <span>• {isEnglish ? englishSlotRationale(p.slotRationale) : p.slotRationale}</span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
-            </div>
+            </>
           )}
         </div>
 
         {/* Footer */}
-        <div
-          style={{
-            padding: '14px 24px',
-            borderTop: '1px solid var(--border)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'flex-end',
-            gap: 12,
-            background: 'var(--surface)',
-          }}
-        >
+        <div className="asm-footer">
           <button
             type="button"
+            className="asm-btn-secondary"
             onClick={onClose}
-            style={{
-              padding: '9px 18px',
-              borderRadius: 10,
-              border: '1px solid var(--border)',
-              background: 'transparent',
-              color: 'var(--text-3)',
-              fontWeight: 600,
-              fontSize: '0.86rem',
-              cursor: 'pointer',
-            }}
+            disabled={isApplying}
           >
-            {tr("Đóng", "Close")}
+            {tr('Đóng', 'Close')}
           </button>
 
           {previewResult && previewResult.proposals.length > 0 && (
             <button
               type="button"
+              className="asm-btn-apply"
               onClick={handleApplySchedule}
               disabled={isApplying || isLoading}
-              style={{
-                padding: '9px 24px',
-                borderRadius: 10,
-                border: 'none',
-                background: '#10B981',
-                color: '#fff',
-                fontWeight: 700,
-                fontSize: '0.88rem',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                cursor: isApplying || isLoading ? 'not-allowed' : 'pointer',
-                boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)',
-              }}
             >
               {isApplying ? (
                 <>
-                  <Loader2 size={16} className="spin-animate" />
-                  <span>{tr("Đang ghi vào lịch trình...", "Saving to your calendar...")}</span>
+                  <Loader2 size={15} className="spin-animate" />
+                  <span>{tr('Đang áp dụng...', 'Applying...')}</span>
                 </>
               ) : (
                 <>
-                  <CheckCircle2 size={16} />
-                  <span>{tr("Xác nhận áp dụng vào Lịch trình", "Confirm and apply schedule")}</span>
+                  <CheckCircle2 size={15} />
+                  <span>{tr('Áp dụng vào lịch trình', 'Apply to calendar')}</span>
                 </>
               )}
             </button>
