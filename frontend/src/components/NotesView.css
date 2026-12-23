@@ -324,7 +324,7 @@
 }
 
 .notes-toolbar-select.is-font {
-  max-width: 132px;
+  max-width: 150px;
 }
 
 .notes-toolbar-select.is-size {
@@ -647,14 +647,6 @@
   font-size: 0.84rem;
   font-weight: 700;
   color: var(--primary);
-}
-
-.notes-summary-model-pill {
-  font-size: 0.68rem;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
 }
 
 .notes-summary-drawer-actions {

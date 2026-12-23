@@ -54,15 +54,33 @@ const englishNoteDate = new Intl.DateTimeFormat('en-GB', {
 });
 
 const FONT_FAMILIES = [
-  { label: 'Inter (Mặc định)', value: 'Inter' },
-  { label: 'Be Vietnam Pro', value: 'Be Vietnam Pro' },
-  { label: 'Merriweather', value: 'Merriweather' },
-  { label: 'Lora', value: 'Lora' },
-  { label: 'JetBrains Mono', value: 'JetBrains Mono' },
-  { label: 'Georgia', value: 'Georgia' },
+  { label: 'Inter (Mặc định)', value: 'Inter', css: "'Inter', sans-serif" },
+  { label: 'Times New Roman', value: 'Times New Roman', css: "'Times New Roman', Times, serif" },
+  { label: 'Arial', value: 'Arial', css: 'Arial, Helvetica, sans-serif' },
+  { label: 'Georgia', value: 'Georgia', css: "Georgia, 'Times New Roman', serif" },
+  { label: 'Verdana', value: 'Verdana', css: 'Verdana, Geneva, sans-serif' },
+  { label: 'Be Vietnam Pro', value: 'Be Vietnam Pro', css: "'Be Vietnam Pro', sans-serif" },
+  { label: 'Merriweather', value: 'Merriweather', css: "'Merriweather', Georgia, serif" },
+  { label: 'Lora', value: 'Lora', css: "'Lora', Georgia, serif" },
+  { label: 'JetBrains Mono', value: 'JetBrains Mono', css: "'JetBrains Mono', Consolas, monospace" },
 ];
 
-const FONT_SIZES = [12, 13, 14, 15, 16, 18, 20, 24, 28];
+function getFontCssStack(family: string): string {
+  const found = FONT_FAMILIES.find((f) => f.value.toLowerCase() === family.trim().toLowerCase());
+  return found ? found.css : `'${family.replace(/['"<>]/g, '')}', 'Inter', sans-serif`;
+}
+
+function matchKnownFontFamily(computedFamily: string, fallback: string): string {
+  const lower = computedFamily.toLowerCase();
+  for (const font of FONT_FAMILIES) {
+    if (lower.includes(font.value.toLowerCase())) {
+      return font.value;
+    }
+  }
+  return fallback;
+}
+
+const FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20, 24, 28, 32, 36];
 
 const TEXT_COLORS = [
   { label: 'Mặc định', englishLabel: 'Default', value: '#1e293b' },
@@ -177,6 +195,8 @@ function WorkspaceNotes({
   const [draftHtml, setDraftHtml] = useState('');
   const [draftFontFamily, setDraftFontFamily] = useState('Inter');
   const [draftFontSize, setDraftFontSize] = useState(15);
+  const [activeFontFamily, setActiveFontFamily] = useState('Inter');
+  const [activeFontSize, setActiveFontSize] = useState(15);
   const [draftColorTag, setDraftColorTag] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<'idle' | 'dirty' | 'saving' | 'saved' | 'error'>('idle');
   const [mobileShowEditor, setMobileShowEditor] = useState(false);
@@ -205,6 +225,7 @@ function WorkspaceNotes({
   });
 
   const editorRef = useRef<HTMLDivElement>(null);
+  const savedRangeRef = useRef<Range | null>(null);
   const loadedNoteIdRef = useRef<number | null>(null);
   const wasLockedCurtainRef = useRef<boolean>(false);
   const saveTimerRef = useRef<number | null>(null);
@@ -361,6 +382,8 @@ function WorkspaceNotes({
       setDraftHtml(safeHtml);
       setDraftFontFamily(font);
       setDraftFontSize(size);
+      setActiveFontFamily(font);
+      setActiveFontSize(size);
       setDraftColorTag(color);
       draftRef.current = {
         id: selectedNote.id,
@@ -408,10 +431,40 @@ function WorkspaceNotes({
         unorderedList: document.queryCommandState('insertUnorderedList'),
         orderedList: document.queryCommandState('insertOrderedList'),
       });
+      const editor = editorRef.current;
+      const sel = window.getSelection();
+      if (editor && sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+        savedRangeRef.current = sel.getRangeAt(0).cloneRange();
+        const anchorEl = sel.anchorNode?.nodeType === Node.TEXT_NODE
+          ? sel.anchorNode.parentElement
+          : (sel.anchorNode as HTMLElement | null);
+        if (anchorEl && editor.contains(anchorEl)) {
+          const computed = window.getComputedStyle(anchorEl);
+          const matchedFont = matchKnownFontFamily(computed.fontFamily || '', draftRef.current.fontFamily);
+          setActiveFontFamily(matchedFont);
+          const parsedSize = Math.round(parseFloat(computed.fontSize || ''));
+          if (Number.isFinite(parsedSize) && parsedSize >= 8 && parsedSize <= 72) {
+            setActiveFontSize(parsedSize);
+          }
+        }
+      }
     } catch {
       // ignore outside contentEditable selection
     }
   }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onSelectionChange = () => {
+      const editor = editorRef.current;
+      const sel = window.getSelection();
+      if (editor && sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+        syncToolbarStates();
+      }
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => document.removeEventListener('selectionchange', onSelectionChange);
+  }, [syncToolbarStates]);
 
   const handleSelectNote = async (noteId: number) => {
     const selection = ++selectionSeqRef.current;
@@ -489,43 +542,114 @@ function WorkspaceNotes({
     syncToolbarStates();
   };
 
-  const applyFontSizeToSelection = (sizePx: number) => {
-    setDraftFontSize(sizePx);
-    if (editorRef.current && !isSelectedLocked) {
-      const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0 && !sel.isCollapsed && editorRef.current.contains(sel.anchorNode)) {
-        const range = sel.getRangeAt(0);
-        const span = document.createElement('span');
-        span.style.fontSize = `${sizePx}px`;
-        try {
-          range.surroundContents(span);
-        } catch {
-          const fragment = range.extractContents();
-          span.appendChild(fragment);
-          range.insertNode(span);
-        }
-        const nextHtml = sanitizeClientHtml(editorRef.current.innerHTML);
-        setDraftHtml(nextHtml);
-        scheduleAutoSave({ html: nextHtml, fontSize: sizePx });
-        return;
-      }
+  const applyWordStyle = (kind: 'fontFamily' | 'fontSize', value: string | number) => {
+    const editor = editorRef.current;
+    if (kind === 'fontFamily') {
+      setActiveFontFamily(String(value));
+    } else {
+      setActiveFontSize(Number(value));
     }
-    scheduleAutoSave({ fontSize: sizePx });
+    if (!editor || isSelectedLocked) return;
+
+    const sel = window.getSelection();
+    let range: Range | null = null;
+    if (sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+      range = sel.getRangeAt(0);
+    } else if (savedRangeRef.current && editor.contains(savedRangeRef.current.startContainer)) {
+      range = savedRangeRef.current.cloneRange();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    }
+
+    const cssProp = kind === 'fontFamily' ? 'font-family' : 'font-size';
+    const cssVal = kind === 'fontFamily' ? getFontCssStack(String(value)) : `${Number(value)}px`;
+
+    // Case 1: Text is highlighted -> apply style strictly to selected text (like MS Word)
+    if (range && !range.collapsed) {
+      editor.focus();
+      const span = document.createElement('span');
+      if (kind === 'fontFamily') {
+        span.style.fontFamily = cssVal;
+      } else {
+        span.style.fontSize = cssVal;
+      }
+
+      const fragment = range.extractContents();
+      // Remove conflicting inline font-family / font-size on inner elements so new choice always wins
+      const descendants = fragment.querySelectorAll<HTMLElement>('*');
+      descendants.forEach((el) => {
+        el.style.removeProperty(cssProp);
+        if (kind === 'fontFamily' && el.tagName === 'FONT') {
+          el.removeAttribute('face');
+        }
+        if (kind === 'fontSize' && el.tagName === 'FONT') {
+          el.removeAttribute('size');
+        }
+      });
+      span.appendChild(fragment);
+      range.insertNode(span);
+
+      // Keep the newly styled text highlighted so user can chain bold/size/color immediately
+      const newRange = document.createRange();
+      newRange.selectNodeContents(span);
+      sel?.removeAllRanges();
+      sel?.addRange(newRange);
+      savedRangeRef.current = newRange.cloneRange();
+
+      const nextHtml = sanitizeClientHtml(editor.innerHTML);
+      setDraftHtml(nextHtml);
+      scheduleAutoSave({ html: nextHtml });
+      return;
+    }
+
+    // Case 2: No text selected -> if note is empty, update whole note default font/size
+    const hasText = htmlToPlainText(editor.innerHTML).replace(/\u200B/g, '').length > 0;
+    if (!hasText) {
+      if (kind === 'fontFamily') {
+        setDraftFontFamily(String(value));
+        scheduleAutoSave({ fontFamily: String(value) });
+      } else {
+        setDraftFontSize(Number(value));
+        scheduleAutoSave({ fontSize: Number(value) });
+      }
+      editor.focus();
+      return;
+    }
+
+    // Case 3: Note has text and caret is collapsed -> start typing from caret in new font/size (like MS Word)
+    editor.focus();
+    const activeSel = window.getSelection();
+    if (!range) {
+      range = document.createRange();
+      range.selectNodeContents(editor);
+      range.collapse(false);
+      activeSel?.removeAllRanges();
+      activeSel?.addRange(range);
+    }
+    const typingSpan = document.createElement('span');
+    if (kind === 'fontFamily') {
+      typingSpan.style.fontFamily = cssVal;
+    } else {
+      typingSpan.style.fontSize = cssVal;
+    }
+    const zwsp = document.createTextNode('\u200B');
+    typingSpan.appendChild(zwsp);
+    range.insertNode(typingSpan);
+
+    const caretRange = document.createRange();
+    caretRange.setStart(zwsp, 1);
+    caretRange.collapse(true);
+    activeSel?.removeAllRanges();
+    activeSel?.addRange(caretRange);
+    savedRangeRef.current = caretRange.cloneRange();
+  };
+
+  const applyFontSizeToSelection = (sizePx: number) => {
+    applyWordStyle('fontSize', sizePx);
   };
 
   const applyFontFamily = (family: string) => {
-    setDraftFontFamily(family);
-    if (editorRef.current && !isSelectedLocked) {
-      const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0 && !sel.isCollapsed && editorRef.current.contains(sel.anchorNode)) {
-        document.execCommand('fontName', false, family);
-        const nextHtml = sanitizeClientHtml(editorRef.current.innerHTML);
-        setDraftHtml(nextHtml);
-        scheduleAutoSave({ html: nextHtml, fontFamily: family });
-        return;
-      }
-    }
-    scheduleAutoSave({ fontFamily: family });
+    applyWordStyle('fontFamily', family);
   };
 
   const handleTogglePin = async (note: NoteItem) => {
@@ -819,25 +943,34 @@ function WorkspaceNotes({
 
                 <HoverSelect
                   className="notes-toolbar-select is-font"
-                  style={{ width: 132 }}
-                  value={draftFontFamily}
+                  style={{ width: 146 }}
+                  value={activeFontFamily}
+                  preserveFocus
                   onChange={(e) => applyFontFamily(e.target.value)}
                   disabled={isSelectedLocked}
-                  title={tr('Chọn font chữ', 'Choose a font')}
+                  title={tr('Chọn font chữ (bôi đen để đổi từng đoạn như Word)', 'Choose font (select text to format like Word)')}
                   aria-label={tr('Chọn font chữ', 'Choose a font')}
                 >
                   {FONT_FAMILIES.map((f) => (
-                    <option key={f.value} value={f.value}>{f.value === 'Inter' ? tr(f.label, 'Inter (Default)') : f.label}</option>
+                    <option
+                      key={f.value}
+                      value={f.value}
+                      className="notes-font-preview"
+                      style={{ fontFamily: f.css }}
+                    >
+                      {f.value === 'Inter' ? tr(f.label, 'Inter (Default)') : f.label}
+                    </option>
                   ))}
                 </HoverSelect>
 
                 <HoverSelect
                   className="notes-toolbar-select is-size"
                   style={{ width: 68 }}
-                  value={draftFontSize}
+                  value={activeFontSize}
+                  preserveFocus
                   onChange={(e) => applyFontSizeToSelection(Number(e.target.value))}
                   disabled={isSelectedLocked}
-                  title={tr('Cỡ chữ', 'Font size')}
+                  title={tr('Cỡ chữ (bôi đen để đổi từng đoạn như Word)', 'Font size (select text to format like Word)')}
                   aria-label={tr('Cỡ chữ', 'Font size')}
                 >
                   {FONT_SIZES.map((sz) => (
@@ -1002,9 +1135,6 @@ function WorkspaceNotes({
                   <div className="notes-summary-drawer-title">
                     <Sparkles size={15} />
                     <span>{tr('Tổng hợp AI', 'AI summary')}</span>
-                    {noteSummaryResult.modelUsed && noteSummaryResult.modelUsed !== 'none' && (
-                      <span className="notes-summary-model-pill">{noteSummaryResult.modelUsed}</span>
-                    )}
                   </div>
                   <div className="notes-summary-drawer-actions">
                     <button
@@ -1127,11 +1257,11 @@ function WorkspaceNotes({
                     suppressContentEditableWarning
                     data-placeholder={tr('Viết ghi chú của bạn tại đây... (Hỗ trợ Ctrl+B, Ctrl+I, Ctrl+U, danh sách đánh số)', 'Write your note here… (Supports Ctrl+B, Ctrl+I, Ctrl+U, and numbered lists)')}
                     style={{
-                      fontFamily: `'${draftFontFamily}', 'Inter', sans-serif`,
+                      fontFamily: getFontCssStack(draftFontFamily),
                       fontSize: `${draftFontSize}px`,
                     }}
                     onInput={(e) => {
-                      const rawHtml = (e.currentTarget as HTMLDivElement).innerHTML;
+                      const rawHtml = (e.currentTarget as HTMLDivElement).innerHTML.replace(/\u200B/g, '');
                       setDraftHtml(rawHtml);
                       scheduleAutoSave({ html: rawHtml });
                       syncToolbarStates();
