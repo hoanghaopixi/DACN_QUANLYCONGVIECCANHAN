@@ -68,6 +68,9 @@
   margin: 0;
   padding: 0;
   box-sizing: border-box;
+}
+
+*:not(.notes-editor-content):not(.notes-editor-content *):not(.notes-font-preview) {
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif !important;
 }
 

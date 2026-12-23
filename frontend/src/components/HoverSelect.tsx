@@ -6,6 +6,8 @@ interface SelectOptionProps {
   value?: string | number;
   children?: ReactNode;
   disabled?: boolean;
+  className?: string;
+  style?: React.CSSProperties;
 }
 
 interface HoverSelectProps {
@@ -15,6 +17,7 @@ interface HoverSelectProps {
   className?: string;
   style?: React.CSSProperties;
   disabled?: boolean;
+  preserveFocus?: boolean;
   id?: string;
   title?: string;
   'aria-label'?: string;
@@ -27,6 +30,7 @@ export default function HoverSelect({
   className = '',
   style,
   disabled = false,
+  preserveFocus = false,
   id,
   title,
   'aria-label': ariaLabel,
@@ -48,6 +52,8 @@ export default function HoverSelect({
       value: String(option.props.value ?? option.props.children ?? ''),
       label: option.props.children,
       disabled: option.props.disabled ?? false,
+      className: option.props.className,
+      style: option.props.style,
     }));
   const selectedOption = options.find((option) => option.value === String(value));
 
@@ -238,11 +244,17 @@ export default function HoverSelect({
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         aria-controls={menuId}
+        onMouseDown={preserveFocus ? (event) => event.preventDefault() : undefined}
         onFocus={openFromHover}
-        onClick={() => setIsOpen(true)}
+        onClick={() => setIsOpen((prev) => (preserveFocus ? !prev : true))}
         onKeyDown={handleTriggerKeyDown}
       >
-        <span className="hover-select-value">{selectedOption?.label ?? String(value)}</span>
+        <span
+          className={`hover-select-value${selectedOption?.className ? ` ${selectedOption.className}` : ''}`}
+          style={selectedOption?.style}
+        >
+          {selectedOption?.label ?? String(value)}
+        </span>
         <ChevronDown className={`hover-select-chevron${isOpen ? ' is-open' : ''}`} size={14} />
       </button>
 
@@ -276,7 +288,7 @@ export default function HoverSelect({
                   setIsOpen(false);
                 }}
               >
-                <span>{option.label}</span>
+                <span className={option.className} style={option.style}>{option.label}</span>
                 {isSelected && <Check size={14} aria-hidden="true" />}
               </button>
             );
